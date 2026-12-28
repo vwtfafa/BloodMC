@@ -2,10 +2,12 @@ mod ipc;
 mod paper_api;
 mod server_metadata;
 mod content_manager;
+mod updater;
 
 use paper_api::{PaperApi, PaperBuild};
 use server_metadata::{ServerMetadata, ServerMetadataScanner};
 use content_manager::{ContentKind, ContentManager, InstalledContent, ModrinthProject};
+use updater::{AppUpdater, UpdateInfo};
 
 use gpui::{
     App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, QuitMode,
@@ -89,6 +91,9 @@ struct BloodMcApp {
     content_message: String,
     content_loading: bool,
     content_server_stopped_confirmed: bool,
+    update_loading: bool,
+    update_message: String,
+    update_info: Option<UpdateInfo>,
 }
 
 impl BloodMcApp {
@@ -145,6 +150,9 @@ impl BloodMcApp {
                     content_message: "Select a server, then scan its installed content.".to_string(),
                     content_loading: false,
                     content_server_stopped_confirmed: false,
+                    update_loading: false,
+                    update_message: "Check GitHub for the newest BloodMC build.".to_string(),
+                    update_info: None,
                     }
                 },
                 Err(error) => Self {
@@ -217,6 +225,77 @@ impl BloodMcApp {
                 content_server_stopped_confirmed: false,
             },
         }
+    }
+
+
+    fn check_app_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update_loading { return; }
+        self.update_loading = true;
+        self.update_message = "Checking the latest GitHub build and its checksum...".to_string();
+        self.update_info = None;
+        cx.notify();
+
+        let task = cx.background_spawn(async move {
+            AppUpdater::new()?.check_latest()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.update_loading = false;
+                match result {
+                    Ok(Some(update)) => {
+                        app.update_message = format!(
+                            "Build {} is available · commit {}",
+                            update.tag,
+                            &update.commit[..update.commit.len().min(12)]
+                        );
+                        app.update_info = Some(update);
+                    }
+                    Ok(None) => {
+                        app.update_message = format!(
+                            "BloodMC is up to date · {}",
+                            AppUpdater::current_commit()
+                        );
+                    }
+                    Err(error) => app.update_message = format!("Update check failed: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn install_app_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_loading { return; }
+        let Some(update) = self.update_info.clone() else {
+            self.update_message = "Check for updates first.".to_string();
+            cx.notify();
+            return;
+        };
+        self.update_loading = true;
+        self.update_message = "Downloading and verifying BloodMC.exe...".to_string();
+        cx.notify();
+
+        let task = cx.background_spawn(async move {
+            let updater = AppUpdater::new()?;
+            updater.download_and_launch(&update)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.update_loading = false;
+                match result {
+                    Ok(()) => {
+                        app.update_message = "Verified update staged. Restarting BloodMC...".to_string();
+                        cx.notify();
+                        std::process::exit(0);
+                    }
+                    Err(error) => {
+                        app.update_message = format!("Update failed safely: {error}");
+                        cx.notify();
+                    }
+                }
+            });
+        }).detach();
     }
 
     fn refresh_servers(&mut self) {
@@ -856,6 +935,9 @@ impl Render for BloodMcApp {
         let content_message = self.content_message.clone();
         let content_loading = self.content_loading;
         let content_server_stopped_confirmed = self.content_server_stopped_confirmed;
+        let update_loading = self.update_loading;
+        let update_message = self.update_message.clone();
+        let update_info = self.update_info.clone();
 
         let main_panel = if selected == Page::Dashboard {
             div()
@@ -875,9 +957,9 @@ impl Render for BloodMcApp {
                         .flex_col()
                         .gap_2()
                         .p_4()
-                        .bg(rgb(0x191b25))
+                        .bg(rgb(0x1d171b))
                         .border_1()
-                        .border_color(rgb(0x303342))
+                        .border_color(rgb(0x453039))
                         .rounded_lg()
                         .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Backend connection"))
                         .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(connection.clone()))
@@ -889,7 +971,7 @@ impl Render for BloodMcApp {
                                 .py_2()
                                 .mt_2()
                                 .w(px(150.0))
-                                .bg(rgb(0xa51f35))
+                                .bg(rgb(0xb9233e))
                                 .hover(|style| style.bg(rgb(0xc12b43)))
                                 .rounded_md()
                                 .cursor_pointer()
@@ -907,9 +989,9 @@ impl Render for BloodMcApp {
                 .flex_col()
                 .gap_3()
                 .p_4()
-                .bg(rgb(0x191b25))
+                .bg(rgb(0x1d171b))
                 .border_1()
-                .border_color(rgb(0x303342))
+                .border_color(rgb(0x453039))
                 .rounded_lg()
                 .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Register a local Paper profile"))
                 .child(div().text_sm().text_color(rgb(0x9296a8)).child("Metadata only: BMC-001 does not inspect or modify the selected directory. Click a field, type, then press Tab to switch."))
@@ -919,7 +1001,7 @@ impl Render for BloodMcApp {
                         .px_3()
                         .py_2()
                         .w(px(220.0))
-                        .bg(rgb(0x8f2032))
+                        .bg(rgb(0xa8213a))
                         .hover(|style| style.bg(rgb(0xb52f43)))
                         .rounded_md()
                         .cursor_pointer()
@@ -946,10 +1028,10 @@ impl Render for BloodMcApp {
                     let version = metadata.minecraft_version.as_deref().unwrap_or("unknown");
                     div().flex().flex_col().gap_2().p_3().bg(rgb(0x24171b)).border_1().border_color(rgb(0x77303a)).rounded_md()
                         .child(div().text_sm().text_color(rgb(0xffd5dc)).child(format!("Installed Paper: {version} · build {installed}")))
-                        .child(div().id("confirm-server-stopped").px_3().py_2().bg(if update_confirmed_stopped { rgb(0x6f202e) } else { rgb(0x3a1821) }).rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                        .child(div().id("confirm-server-stopped").px_3().py_2().bg(if update_confirmed_stopped { rgb(0x6f202e) } else { rgb(0x451b27) }).rounded_md().cursor_pointer().text_color(rgb(0xffffff))
                             .on_click(cx.listener(|this, _, _, cx| { this.update_confirmed_stopped = !this.update_confirmed_stopped; cx.notify(); }))
                             .child(if update_confirmed_stopped { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" }))
-                        .child(div().id("update-paper-build").px_3().py_2().bg(rgb(0xa51f35)).hover(|style| style.bg(rgb(0xc12b43))).rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                        .child(div().id("update-paper-build").px_3().py_2().bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xc12b43))).rounded_md().cursor_pointer().text_color(rgb(0xffffff))
                             .on_click(cx.listener(|this, _, _, cx| this.update_paper_server(cx)))
                             .child(if paper_loading { "Updating Paper..." } else { "Update to latest stable build" }))
                 }))
@@ -960,7 +1042,7 @@ impl Render for BloodMcApp {
                     div()
                         .id(format!("paper-version-{version}"))
                         .p_2()
-                        .bg(if selected { rgb(0x3a1821) } else { rgb(0x222431) })
+                        .bg(if selected { rgb(0x451b27) } else { rgb(0x292026) })
                         .rounded_md()
                         .cursor_pointer()
                         .text_sm()
@@ -982,7 +1064,7 @@ impl Render for BloodMcApp {
                     div()
                         .id(format!("paper-build-{build_id}"))
                         .p_2()
-                        .bg(if selected { rgb(0x3a1821) } else { rgb(0x222431) })
+                        .bg(if selected { rgb(0x451b27) } else { rgb(0x292026) })
                         .rounded_md()
                         .cursor_pointer()
                         .text_sm()
@@ -1017,7 +1099,7 @@ impl Render for BloodMcApp {
                         .px_3()
                         .py_2()
                         .w(px(240.0))
-                        .bg(rgb(0xa51f35))
+                        .bg(rgb(0xb9233e))
                         .rounded_md()
                         .cursor_pointer()
                         .text_color(rgb(0xffffff))
@@ -1031,7 +1113,7 @@ impl Render for BloodMcApp {
                         .flex_col()
                         .gap_1()
                         .p_3()
-                        .bg(if active_input == InputTarget::Name { rgb(0x3a1821) } else { rgb(0x222431) })
+                        .bg(if active_input == InputTarget::Name { rgb(0x451b27) } else { rgb(0x292026) })
                         .border_1()
                         .border_color(if active_input == InputTarget::Name { rgb(0xd43b52) } else { rgb(0x383b4b) })
                         .rounded_md()
@@ -1046,7 +1128,7 @@ impl Render for BloodMcApp {
                         .flex_col()
                         .gap_1()
                         .p_3()
-                        .bg(if active_input == InputTarget::Directory { rgb(0x3a1821) } else { rgb(0x222431) })
+                        .bg(if active_input == InputTarget::Directory { rgb(0x451b27) } else { rgb(0x292026) })
                         .border_1()
                         .border_color(if active_input == InputTarget::Directory { rgb(0xd43b52) } else { rgb(0x383b4b) })
                         .rounded_md()
@@ -1060,7 +1142,7 @@ impl Render for BloodMcApp {
                         .px_3()
                         .py_2()
                         .w(px(230.0))
-                        .bg(rgb(0x9b2638))
+                        .bg(rgb(0xb9233e))
                         .hover(|style| style.bg(rgb(0xb52f43)))
                         .rounded_md()
                         .cursor_pointer()
@@ -1074,7 +1156,7 @@ impl Render for BloodMcApp {
                         .px_3()
                         .py_2()
                         .w(px(180.0))
-                        .bg(rgb(0xa51f35))
+                        .bg(rgb(0xb9233e))
                         .hover(|style| style.bg(rgb(0xc12b43)))
                         .rounded_md()
                         .cursor_pointer()
@@ -1089,7 +1171,7 @@ impl Render for BloodMcApp {
                         .flex_col()
                         .gap_1()
                         .p_3()
-                        .bg(rgb(0x222431))
+                        .bg(rgb(0x292026))
                         .rounded_md()
                         .child(div().text_sm().text_color(rgb(0xffffff)).child(profile.name.clone()))
                         .child(div().text_xs().text_color(rgb(0x9296a8)).child(profile.directory.clone()))
@@ -1102,15 +1184,15 @@ impl Render for BloodMcApp {
                 .flex_col()
                 .gap_3()
                 .p_4()
-                .bg(rgb(0x191b25))
+                .bg(rgb(0x1d171b))
                 .border_1()
-                .border_color(rgb(0x303342))
+                .border_color(rgb(0x453039))
                 .rounded_lg()
                 .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Content manager · Modrinth"))
                 .child(div().text_xs().text_color(rgb(0x9296a8)).child("Choose the server whose plugins and datapacks you want to manage."))
                 .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Install and update actions require the server to be stopped."))
                 .child(div().id("confirm-content-server-stopped").px_3().py_2().w(px(250.0))
-                    .bg(if content_server_stopped_confirmed { rgb(0x26734b) } else { rgb(0x34384a) })
+                    .bg(if content_server_stopped_confirmed { rgb(0x26734b) } else { rgb(0x39252d) })
                     .rounded_md().cursor_pointer().text_color(rgb(0xffffff))
                     .on_click(cx.listener(|this, _, _, cx| { this.content_server_stopped_confirmed = !this.content_server_stopped_confirmed; cx.notify(); }))
                     .child(if content_server_stopped_confirmed { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" }))
@@ -1118,7 +1200,7 @@ impl Render for BloodMcApp {
                     let directory = profile.directory.clone();
                     let is_selected = content_server_directory == directory;
                     div().id(format!("content-server-{}", profile.name)).p_2().rounded_md()
-                        .bg(if is_selected { rgb(0x3a1821) } else { rgb(0x222431) })
+                        .bg(if is_selected { rgb(0x451b27) } else { rgb(0x292026) })
                         .cursor_pointer().text_sm().text_color(rgb(0xe8e8ee))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.content_server_directory = directory.clone();
@@ -1130,34 +1212,34 @@ impl Render for BloodMcApp {
                         }))
                         .child(format!("{} · {}", profile.name, profile.directory))
                 }))
-                .child(div().id("scan-content").px_3().py_2().w(px(190.0)).bg(rgb(0x34384a)).rounded_md().cursor_pointer()
+                .child(div().id("scan-content").px_3().py_2().w(px(190.0)).bg(rgb(0x39252d)).rounded_md().cursor_pointer()
                     .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.scan_content_inventory(cx)))
                     .child(if content_loading { "Working..." } else { "Scan installed content" }))
                 .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Search type"))
                 .child(div().flex().gap_2()
                     .child(div().id("content-kind-plugin").px_3().py_2().rounded_md().cursor_pointer()
-                        .bg(if content_kind == ContentKind::Plugin { rgb(0x8f2032) } else { rgb(0x292b38) })
+                        .bg(if content_kind == ContentKind::Plugin { rgb(0xa8213a) } else { rgb(0x292b38) })
                         .text_sm().text_color(rgb(0xffffff))
                         .on_click(cx.listener(|this, _, _, cx| { this.content_kind = ContentKind::Plugin; cx.notify(); }))
                         .child("Plugins"))
                     .child(div().id("content-kind-datapack").px_3().py_2().rounded_md().cursor_pointer()
-                        .bg(if content_kind == ContentKind::Datapack { rgb(0x8f2032) } else { rgb(0x292b38) })
+                        .bg(if content_kind == ContentKind::Datapack { rgb(0xa8213a) } else { rgb(0x292b38) })
                         .text_sm().text_color(rgb(0xffffff))
                         .on_click(cx.listener(|this, _, _, cx| { this.content_kind = ContentKind::Datapack; cx.notify(); }))
                         .child("Datapacks")))
-                .child(div().id("content-query-input").p_3().bg(if active_input == InputTarget::ContentQuery { rgb(0x3a1821) } else { rgb(0x222431) })
+                .child(div().id("content-query-input").p_3().bg(if active_input == InputTarget::ContentQuery { rgb(0x451b27) } else { rgb(0x292026) })
                     .border_1().border_color(if active_input == InputTarget::ContentQuery { rgb(0xd43b52) } else { rgb(0x383b4b) })
                     .rounded_md().cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::ContentQuery; cx.notify(); }))
                     .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("MODRINTH SEARCH"))
                     .child(div().text_sm().text_color(rgb(0xffffff)).child(if content_query.is_empty() { "Click and type a project name".to_string() } else { content_query.clone() })))
-                .child(div().id("content-world-input").p_3().bg(if active_input == InputTarget::ContentWorld { rgb(0x3a1821) } else { rgb(0x222431) })
+                .child(div().id("content-world-input").p_3().bg(if active_input == InputTarget::ContentWorld { rgb(0x451b27) } else { rgb(0x292026) })
                     .border_1().border_color(if active_input == InputTarget::ContentWorld { rgb(0xd43b52) } else { rgb(0x383b4b) })
                     .rounded_md().cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::ContentWorld; cx.notify(); }))
                     .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("DATAPACK WORLD FOLDER"))
                     .child(div().text_sm().text_color(rgb(0xffffff)).child(content_world.clone())))
-                .child(div().id("search-modrinth").px_3().py_2().w(px(180.0)).bg(rgb(0xa51f35)).rounded_md().cursor_pointer()
+                .child(div().id("search-modrinth").px_3().py_2().w(px(180.0)).bg(rgb(0xb9233e)).rounded_md().cursor_pointer()
                     .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.search_modrinth(cx)))
                     .child(if content_loading { "Searching..." } else { "Search Modrinth" }))
                 .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(content_message.clone()))
@@ -1165,7 +1247,7 @@ impl Render for BloodMcApp {
                 .children(content_results.iter().map(|project| {
                     let id = project.id.clone();
                     let kind = project.kind;
-                    div().flex().flex_col().gap_1().p_3().bg(rgb(0x222431)).rounded_md()
+                    div().flex().flex_col().gap_1().p_3().bg(rgb(0x292026)).rounded_md()
                         .child(div().text_sm().text_color(rgb(0xffffff)).child(project.title.clone()))
                         .child(div().text_xs().text_color(rgb(0x9296a8)).child(project.description.clone()))
                         .child(div().text_xs().text_color(rgb(0x9296a8)).child(format!("{} downloads · {}", project.downloads, project.slug)))
@@ -1179,29 +1261,69 @@ impl Render for BloodMcApp {
                     let id = item.id.clone();
                     let selected_item = selected_content_ids.iter().any(|selected| selected == &id);
                     let can_update = item.managed && item.update_available;
-                    div().flex().flex_col().gap_1().p_3().bg(rgb(0x222431)).rounded_md()
+                    div().flex().flex_col().gap_1().p_3().bg(rgb(0x292026)).rounded_md()
                         .child(div().flex().items_center().justify_between()
                             .child(div().text_sm().text_color(rgb(0xffffff)).child(item.project_title.clone()))
                             .child(div().text_xs().text_color(rgb(0x9296a8)).child(if item.managed { if item.update_available { "Update available" } else { "Managed · current" } } else { "Detected" })))
                         .child(div().text_xs().text_color(rgb(0x9296a8)).child(format!("{} · {} · {}", item.kind.as_str(), item.version_number.as_deref().unwrap_or("version unknown"), item.install_path)))
                         .children(if can_update { Some(div().id(format!("select-content-{id}")).px_2().py_1().w(px(150.0))
-                            .bg(if selected_item { rgb(0x6f202e) } else { rgb(0x34384a) }).rounded_md().cursor_pointer()
+                            .bg(if selected_item { rgb(0x6f202e) } else { rgb(0x39252d) }).rounded_md().cursor_pointer()
                             .text_sm().text_color(rgb(0xffffff))
                             .on_click(cx.listener(move |this, _, _, cx| { this.toggle_content_selection(id.clone()); cx.notify(); }))
                             .child(if selected_item { "✓ Selected" } else { "Select for update" })) } else { None })
                 }))
-                .child(div().id("check-content-updates").px_3().py_2().w(px(190.0)).bg(rgb(0x34384a)).rounded_md().cursor_pointer()
+                .child(div().id("check-content-updates").px_3().py_2().w(px(190.0)).bg(rgb(0x39252d)).rounded_md().cursor_pointer()
                     .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.check_content_updates(cx)))
                     .child(if content_loading { "Checking..." } else { "Check for updates" }))
-                .child(div().id("update-selected-content").px_3().py_2().w(px(210.0)).bg(rgb(0xa51f35)).rounded_md().cursor_pointer()
+                .child(div().id("update-selected-content").px_3().py_2().w(px(210.0)).bg(rgb(0xb9233e)).rounded_md().cursor_pointer()
                     .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.update_selected_content(cx)))
                     .child(format!("Update selected ({})", selected_content_ids.len())))
+        } else if selected == Page::Settings {
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div().flex().flex_col().gap_2().p_5()
+                        .bg(rgb(0x1d171b)).border_1().border_color(rgb(0x453039)).rounded_lg()
+                        .child(div().text_lg().text_color(rgb(0xffffff)).child("BloodMC updater"))
+                        .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(format!("Installed build · {}", AppUpdater::current_commit())))
+                        .child(div().text_sm().text_color(rgb(0xd8d9e2)).child(update_message.clone()))
+                        .child(div().flex().gap_2()
+                            .child(div().id("check-app-updates").px_4().py_2().bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xd3324e)))
+                                .rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                                .on_click(cx.listener(|this, _, _, cx| this.check_app_updates(cx)))
+                                .child(if update_loading { "Checking..." } else { "Check for latest build" }))
+                            .children(update_info.iter().map(|_| div().id("install-app-update").px_4().py_2()
+                                .bg(rgb(0x7d2638)).hover(|style| style.bg(rgb(0xa52b43)))
+                                .rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                                .on_click(cx.listener(|this, _, _, cx| this.install_app_update(cx)))
+                                .child(if update_loading { "Installing..." } else { "Download & restart" }))))
+                )
+                .children(update_info.iter().map(|info| {
+                    let commit = info.commit.clone();
+                    let tag = info.tag.clone();
+                    let changelog = info.changelog.clone();
+                    div().flex().flex_col().gap_2().p_5()
+                        .bg(rgb(0x1d171b)).border_1().border_color(rgb(0x453039)).rounded_lg()
+                        .child(div().text_md().text_color(rgb(0xffffff)).child(format!("Latest build · {tag}")))
+                        .child(div().text_xs().text_color(rgb(0xe38a99)).child(format!("Commit {commit} · {} MB", info.size / 1024 / 1024)))
+                        .child(div().text_sm().text_color(rgb(0xd8d9e2)).child("What's changed"))
+                        .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(changelog))
+                        .child(div().text_xs().text_color(rgb(0x8f8990)).child("The updater checks SHA-256 before replacing the running executable. The previous EXE is kept as a backup."))
+                }))
+                .child(
+                    div().flex().flex_col().gap_2().p_5()
+                        .bg(rgb(0x1d171b)).border_1().border_color(rgb(0x453039)).rounded_lg()
+                        .child(div().text_lg().text_color(rgb(0xffffff)).child("Update behavior"))
+                        .child(div().text_sm().text_color(rgb(0xa6a9ba)).child("BloodMC compares the installed executable hash with the release manifest. If the file is already identical, nothing is downloaded. Only changed release files are fetched; the executable is currently distributed as one signed-by-checksum file, so a changed EXE itself must be downloaded in full."))
+                )
         } else {
             div()
                 .p_5()
-                .bg(rgb(0x191b25))
+                .bg(rgb(0x1d171b))
                 .border_1()
-                .border_color(rgb(0x303342))
+                .border_color(rgb(0x453039))
                 .rounded_lg()
                 .child(div().text_color(rgb(0xd8d9e2)).child(description))
         };
@@ -1209,7 +1331,7 @@ impl Render for BloodMcApp {
         div()
             .size_full()
             .flex()
-            .bg(rgb(0x101116))
+            .bg(rgb(0x100d10))
             .text_color(rgb(0xe8e8ee))
             .child(
                 div()
@@ -1219,7 +1341,7 @@ impl Render for BloodMcApp {
                     .flex_col()
                     .gap_5()
                     .p_4()
-                    .bg(rgb(0x171820))
+                    .bg(rgb(0x191216))
                     .border_r_1()
                     .border_color(rgb(0x2b2d39))
                     .child(
@@ -1228,7 +1350,7 @@ impl Render for BloodMcApp {
                             .items_center()
                             .gap_2()
                             .child(div().text_xl().text_color(rgb(0xffffff)).child("Blood"))
-                            .child(div().text_xl().text_color(rgb(0xe04a60)).child("MC")),
+                            .child(div().text_xl().text_color(rgb(0xf04b65)).child("MC")),
                     )
                     .child(div().text_xs().text_color(rgb(0x777b8e)).child("PAPER SERVER MANAGER"))
                     .child(
@@ -1238,7 +1360,7 @@ impl Render for BloodMcApp {
                             .gap_1()
                             .child(
                                 div().id("nav-dashboard").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Dashboard { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .bg(if selected == Page::Dashboard { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Dashboard { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Dashboard; cx.notify(); }))
@@ -1246,7 +1368,7 @@ impl Render for BloodMcApp {
                             )
                             .child(
                                 div().id("nav-servers").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Servers { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .bg(if selected == Page::Servers { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Servers { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Servers; cx.notify(); }))
@@ -1254,7 +1376,7 @@ impl Render for BloodMcApp {
                             )
                             .child(
                                 div().id("nav-plugins").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Plugins { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .bg(if selected == Page::Plugins { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Plugins { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Plugins; cx.notify(); }))
@@ -1262,7 +1384,7 @@ impl Render for BloodMcApp {
                             )
                             .child(
                                 div().id("nav-console").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Console { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .bg(if selected == Page::Console { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Console { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Console; cx.notify(); }))
@@ -1270,7 +1392,7 @@ impl Render for BloodMcApp {
                             )
                             .child(
                                 div().id("nav-backups").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Backups { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .bg(if selected == Page::Backups { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Backups { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Backups; cx.notify(); }))
@@ -1278,7 +1400,7 @@ impl Render for BloodMcApp {
                             )
                             .child(
                                 div().id("nav-settings").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Settings { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .bg(if selected == Page::Settings { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Settings { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Settings; cx.notify(); }))
@@ -1312,7 +1434,7 @@ impl Render for BloodMcApp {
                                 div()
                                     .px_3()
                                     .py_2()
-                                    .bg(rgb(0x222431))
+                                    .bg(rgb(0x292026))
                                     .rounded_md()
                                     .text_sm()
                                     .text_color(rgb(0xffa8b5))
@@ -1331,9 +1453,9 @@ fn stat_card(label: &'static str, value: impl IntoElement) -> impl IntoElement {
         .flex_col()
         .gap_2()
         .p_4()
-        .bg(rgb(0x191b25))
+        .bg(rgb(0x1d171b))
         .border_1()
-        .border_color(rgb(0x303342))
+        .border_color(rgb(0x453039))
         .rounded_lg()
         .child(div().text_sm().text_color(rgb(0x9296a8)).child(label))
         .child(div().text_2xl().text_color(rgb(0xffffff)).child(value))
