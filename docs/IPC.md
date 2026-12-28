@@ -2,23 +2,25 @@
 
 ## Transport
 
-JSON-RPC 2.0 messages are newline-delimited. Each request or response occupies one UTF-8 line. Backend stdout must not contain non-protocol output; diagnostics belong on stderr.
+JSON-RPC 2.0 messages are newline-delimited. Each request and response occupies one UTF-8 line. Backend stdout must not contain non-protocol output; diagnostics belong on stderr.
 
-## Initial methods
+The Rust desktop sends one request and reads one response at a time. The Blood backend accepts multiple requests until stdin closes.
 
-- `system.health` — report backend readiness and protocol version.
-- `server.list` — list registered server profiles.
-- `server.register` — register a server directory/profile.
-- `server.get` — retrieve one registered profile.
+## Implemented methods
 
-## Initial events
+- `system.health` — returns backend status and version.
+- `server.list` — returns the in-memory server profile array.
+- `server.register` — accepts `{ "name": "...", "directory": "..." }`, validates non-empty fields and rejects duplicate directories, then returns the new profile.
+- `server.get` — accepts `{ "id": 1 }` and returns a profile or JSON null.
 
-- `system.ready`
-- `system.error`
-- `server.registered`
+Registration is metadata-only in BMC-001. The backend does not verify that a directory exists, start a process, or modify server files.
+
+## Events
+
+Asynchronous event delivery is not implemented yet. `protocol/events-schema.json` reserves an envelope for a later milestone.
 
 ## Error handling
 
-Malformed JSON must not crash the backend. Invalid requests receive a JSON-RPC error response where a response can be safely correlated. The desktop must handle backend exit, broken pipes, and incomplete lines.
+The backend uses JSON-RPC 2.0 error responses for malformed requests, invalid parameters, and unknown methods. The desktop reports backend process exit, broken pipes, invalid JSON, and RPC errors.
 
-The machine-readable request envelope is in `protocol/rpc-schema.json`. This schema is an initial contract, not a complete JSON-RPC implementation specification.
+Machine-readable request and event envelopes are in `protocol/rpc-schema.json` and `protocol/events-schema.json`.
