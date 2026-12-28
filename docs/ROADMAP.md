@@ -13,7 +13,7 @@ BloodMC is a local-first Paper server manager. The desktop is built with Rust + 
 - [x] Persist server profile metadata as JSON and load it on startup.
 - [x] Add pollable backend lifecycle events and display them in the desktop UI.
 - [x] Add Rust dependency/build caching to the Windows CI job.
-- [ ] Pass the complete GitHub Actions run, including Windows desktop tests.
+- [x] Pass the complete GitHub Actions run, including Windows desktop tests (run #72).
 - [ ] Verify a local end-to-end run on Windows 11 with the Blood backend executable.
 - [ ] Replace the temporary keyboard-driven fields with proper GPUI text inputs.
 
