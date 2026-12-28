@@ -3,10 +3,11 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+use zip::ZipArchive;
 
 const API: &str = "https://api.modrinth.com/v2";
 const USER_AGENT: &str = "BloodMC/0.1.0 (https://github.com/vwtfafa/BloodMC)";
@@ -145,14 +146,15 @@ impl ContentManager {
                 let relative = relative_string(&root, &path)?;
                 if known_paths.iter().any(|known| known == &relative) { continue; }
                 let filename = entry.file_name().to_string_lossy().to_string();
+                let (detected_name, detected_version) = read_plugin_metadata(&path);
                 records.push(InstalledContent {
                     id: format!("unmanaged:{}", relative),
                     project_id: None,
                     project_slug: None,
-                    project_title: filename.trim_end_matches(".jar").to_string(),
+                    project_title: detected_name.unwrap_or_else(|| filename.trim_end_matches(".jar").to_string()),
                     kind: ContentKind::Plugin,
                     version_id: None,
-                    version_number: None,
+                    version_number: detected_version,
                     filename,
                     install_path: relative.clone(),
                     sha512: None,
@@ -176,14 +178,15 @@ impl ContentManager {
                 let relative = relative_string(&root, &path)?;
                 if known_paths.iter().any(|known| known == &relative) { continue; }
                 let filename = entry.file_name().to_string_lossy().to_string();
+                let (description, pack_format) = read_datapack_metadata(&path);
                 records.push(InstalledContent {
                     id: format!("unmanaged:{}", relative),
                     project_id: None,
                     project_slug: None,
-                    project_title: filename.trim_end_matches(".zip").to_string(),
+                    project_title: description.unwrap_or_else(|| filename.trim_end_matches(".zip").to_string()),
                     kind: ContentKind::Datapack,
                     version_id: None,
-                    version_number: None,
+                    version_number: pack_format.map(|format| format!("pack_format {format}")),
                     filename,
                     install_path: relative.clone(),
                     sha512: None,
@@ -522,6 +525,47 @@ fn parse_record(value: &Value) -> Result<InstalledContent, String> {
         managed: value.get("managed").and_then(Value::as_bool).unwrap_or(false),
         update_available: false,
     })
+}
+
+
+fn read_plugin_metadata(path: &Path) -> (Option<String>, Option<String>) {
+    let file = match fs::File::open(path) { Ok(file) => file, Err(_) => return (None, None) };
+    let mut archive = match ZipArchive::new(file) { Ok(archive) => archive, Err(_) => return (None, None) };
+    let mut content = String::new();
+    let mut metadata_file = archive.by_name("paper-plugin.yml").or_else(|_| archive.by_name("plugin.yml"));
+    if metadata_file.as_mut().is_err() { return (None, None); }
+    if metadata_file.as_mut().unwrap().read_to_string(&mut content).is_err() { return (None, None); }
+    let field = |key: &str| content.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim() != key { return None; }
+        Some(value.trim().trim_matches('"').trim_matches('\'').to_string())
+    });
+    (field("name").filter(|value| !value.is_empty()), field("version").filter(|value| !value.is_empty()))
+}
+
+fn read_datapack_metadata(path: &Path) -> (Option<String>, Option<u64>) {
+    let text = if path.is_dir() {
+        fs::read_to_string(path.join("pack.mcmeta")).ok()
+    } else {
+        let file = fs::File::open(path).ok();
+        file.and_then(|file| {
+            let mut archive = ZipArchive::new(file).ok()?;
+            let mut metadata = archive.by_name("pack.mcmeta").ok()?;
+            let mut text = String::new();
+            metadata.read_to_string(&mut text).ok()?;
+            Some(text)
+        })
+    };
+    let Some(text) = text else { return (None, None) };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else { return (None, None) };
+    let pack = value.get("pack");
+    let description = pack.and_then(|pack| pack.get("description")).and_then(|description| {
+        description.as_str().map(str::to_string).or_else(|| {
+            description.as_array().map(|parts| parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(""))
+        })
+    }).filter(|value| !value.is_empty());
+    let format = pack.and_then(|pack| pack.get("pack_format")).and_then(Value::as_u64);
+    (description, format)
 }
 
 fn registry_path(root: &Path) -> PathBuf { root.join(".bloodmc").join("managed-content.json") }
