@@ -2,7 +2,7 @@
 
 A local-first Minecraft Paper server manager built with **Blood**, **GPUI**, and **MCP**.
 
-> **Status:** BMC-001 bootstrap implementation in progress. The first GPUI shell, Blood JSON-RPC backend, and initial CI checks are now in the repository. CI results are the source of truth for build status.
+> **Status:** BMC-001 implementation in progress. The desktop now has a server-profile registration view, and the Blood backend persists the registry. CI results are the source of truth for build status.
 
 ## Goals
 
@@ -32,14 +32,15 @@ The desktop process launches the Blood backend as a child process. stdout is res
 - **Blood:** application core, server management, Modrinth integration, MCP transports.
 - **Rust + GPUI:** desktop UI and the minimal process/IPC host needed to launch Blood.
 - **No Node.js, Python, or Java backend.**
-- The initial server registry is in-memory. Persistence will be added only after the backend storage APIs are verified.
+- The BMC-001 server registry is persisted by the Blood backend. Set `BLOODMC_DATA_DIR` to choose its data directory; the default is `.bloodmc` relative to the backend working directory.
 
 ## BMC-001 implementation
 
 - GPUI desktop shell with Dashboard, Servers, Plugins, Console, Backups, and Settings navigation.
 - Blood backend using the official Blood JSON-RPC package.
 - Implemented RPC methods: `system.health`, `server.list`, `server.register`, and `server.get`.
-- Registration currently stores profile metadata in memory only. It does not inspect, start, or modify a Minecraft server.
+- The Servers view registers and lists profiles through JSON-RPC. Profiles persist between backend launches.
+- Registration is metadata-only. BMC-001 does not inspect, start, or modify a Minecraft server.
 - Rust desktop launches the backend and performs health/list requests over newline-delimited JSON-RPC.
 
 ## Development
