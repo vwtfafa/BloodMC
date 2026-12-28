@@ -98,9 +98,6 @@ impl BloodMcApp {
                         server_name_input: String::new(),
                         server_directory_input: String::new(),
                         active_input: InputTarget::None,
-                    paper_versions: Vec::new(),
-                    paper_loading: false,
-                    paper_message: String::new(),
                         paper_versions: Vec::new(),
                         paper_loading: false,
                         paper_message: String::new(),
@@ -131,6 +128,9 @@ impl BloodMcApp {
                 server_name_input: String::new(),
                 server_directory_input: String::new(),
                 active_input: InputTarget::None,
+                paper_versions: Vec::new(),
+                paper_loading: false,
+                paper_message: String::new(),
             },
         }
     }
