@@ -277,7 +277,7 @@ impl PaperApi {
             if read == 0 { break; }
             hasher.update(&buffer[..read]);
         }
-        let actual = format!("{:x}", hasher.finalize());
+        let actual = sha256_hex(&hasher.finalize());
         if !actual.eq_ignore_ascii_case(&fresh.download.sha256) {
             let _ = fs::remove_file(&temp);
             return Err("Paper update failed SHA-256 verification; installed JAR was not changed.".to_string());
