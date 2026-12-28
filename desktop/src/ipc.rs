@@ -6,6 +6,12 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
+#[derive(Debug, Clone)]
+pub struct BackendEvent {
+    pub event: String,
+    pub payload: Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerProfile {
     pub id: u64,
@@ -132,6 +138,11 @@ impl BackendClient {
         parse_server_profiles(&result)
     }
 
+    pub fn poll_events(&mut self) -> Result<Vec<BackendEvent>, String> {
+        let result = self.request("system.events.poll", None)?;
+        parse_backend_events(&result)
+    }
+
     pub fn register_server(
         &mut self,
         name: &str,
@@ -143,6 +154,29 @@ impl BackendClient {
         )?;
         parse_server_profile(&result)
     }
+}
+
+fn parse_backend_events(value: &Value) -> Result<Vec<BackendEvent>, String> {
+    let events = value
+        .as_array()
+        .ok_or_else(|| "system.events.poll did not return an array".to_string())?;
+    events
+        .iter()
+        .map(|event| {
+            let name = event
+                .get("event")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Backend event did not contain an event name".to_string())?;
+            let payload = event
+                .get("payload")
+                .cloned()
+                .ok_or_else(|| "Backend event did not contain a payload".to_string())?;
+            Ok(BackendEvent {
+                event: name.to_owned(),
+                payload,
+            })
+        })
+        .collect()
 }
 
 fn parse_server_profiles(value: &Value) -> Result<Vec<ServerProfile>, String> {
@@ -181,8 +215,25 @@ impl Drop for BackendClient {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_server_profiles, parse_server_profile};
+    use super::{parse_backend_events, parse_server_profiles, parse_server_profile};
     use serde_json::json;
+
+    #[test]
+    fn parses_backend_events() {
+        let events = parse_backend_events(&json!([{
+            "event": "server.registered",
+            "payload": { "server_id": 4, "name": "Test", "directory": "C:/Test" }
+        }]))
+        .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event, "server.registered");
+        assert_eq!(events[0].payload["server_id"], 4);
+    }
+
+    #[test]
+    fn rejects_malformed_backend_events() {
+        assert!(parse_backend_events(&json!([{"payload": {}}])).is_err());
+    }
 
     #[test]
     fn parses_registered_server_profiles() {
