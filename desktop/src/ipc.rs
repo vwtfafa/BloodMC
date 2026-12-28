@@ -181,7 +181,36 @@ impl Drop for BackendClient {
 
 #[cfg(test)]
 mod tests {
+    use super::{parse_server_profiles, parse_server_profile};
     use serde_json::json;
+
+    #[test]
+    fn parses_registered_server_profiles() {
+        let profiles = parse_server_profiles(&json!([{
+            "id": 3,
+            "name": "Paper Test",
+            "directory": "C:/Minecraft/Test"
+        }]))
+        .unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].id, 3);
+        assert_eq!(profiles[0].name, "Paper Test");
+        assert_eq!(profiles[0].directory, "C:/Minecraft/Test");
+    }
+
+    #[test]
+    fn rejects_incomplete_server_profiles() {
+        let result = parse_server_profile(&json!({
+            "id": 1,
+            "name": "Missing directory"
+        }));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn rejects_non_array_server_lists() {
+        assert!(parse_server_profiles(&json!({})).is_err());
+    }
 
     #[test]
     fn rpc_request_shape_is_json_rpc_2() {
