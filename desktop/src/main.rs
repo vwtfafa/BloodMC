@@ -88,6 +88,7 @@ struct BloodMcApp {
     selected_content_ids: Vec<String>,
     content_message: String,
     content_loading: bool,
+    content_server_stopped_confirmed: bool,
 }
 
 impl BloodMcApp {
@@ -143,6 +144,8 @@ impl BloodMcApp {
                     selected_content_ids: Vec::new(),
                     content_message: "Select a server, then scan its installed content.".to_string(),
                     content_loading: false,
+                content_server_stopped_confirmed: false,
+                    content_server_stopped_confirmed: false,
                     }
                 },
                 Err(error) => Self {
@@ -546,6 +549,11 @@ impl BloodMcApp {
 
     fn scan_content_inventory(&mut self, cx: &mut Context<Self>) {
         if self.content_loading { return; }
+        if !self.content_server_stopped_confirmed {
+            self.content_message = "Confirm that the Minecraft server is fully stopped before installing content.".to_string();
+            cx.notify();
+            return;
+        }
         let directory = if self.content_server_directory.is_empty() {
             self.server_profiles.first().map(|profile| profile.directory.clone()).unwrap_or_default()
         } else { self.content_server_directory.clone() };
@@ -618,6 +626,7 @@ impl BloodMcApp {
         let scanner = self.metadata_scanner.clone();
         let path = std::path::PathBuf::from(directory.clone());
         self.content_loading = true;
+        self.content_server_stopped_confirmed = false;
         self.content_message = "Resolving a compatible version and verifying its SHA-512 hash...".to_string();
         cx.notify();
         let task = cx.background_spawn(async move {
@@ -710,6 +719,11 @@ impl BloodMcApp {
 
     fn update_selected_content(&mut self, cx: &mut Context<Self>) {
         if self.content_loading { return; }
+        if !self.content_server_stopped_confirmed {
+            self.content_message = "Confirm that the Minecraft server is fully stopped before updating plugins or datapacks.".to_string();
+            cx.notify();
+            return;
+        }
         if self.selected_content_ids.is_empty() {
             self.content_message = "Select one or more BloodMC-managed entries first.".to_string();
             cx.notify();
@@ -720,6 +734,7 @@ impl BloodMcApp {
         let scanner = self.metadata_scanner.clone();
         let path = std::path::PathBuf::from(directory);
         self.content_loading = true;
+        self.content_server_stopped_confirmed = false;
         self.content_message = format!("Preparing {} update(s); downloads are verified before replacement...", selected.len());
         cx.notify();
         let task = cx.background_spawn(async move {
@@ -830,6 +845,7 @@ impl Render for BloodMcApp {
         let selected_content_ids = self.selected_content_ids.clone();
         let content_message = self.content_message.clone();
         let content_loading = self.content_loading;
+        let content_server_stopped_confirmed = self.content_server_stopped_confirmed;
 
         let main_panel = if selected == Page::Dashboard {
             div()
@@ -1082,6 +1098,12 @@ impl Render for BloodMcApp {
                 .rounded_lg()
                 .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Content manager · Modrinth"))
                 .child(div().text_xs().text_color(rgb(0x9296a8)).child("Choose the server whose plugins and datapacks you want to manage."))
+                .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Install and update actions require the server to be stopped."))
+                .child(div().id("confirm-content-server-stopped").px_3().py_2().w(px(250.0))
+                    .bg(if content_server_stopped_confirmed { rgb(0x26734b) } else { rgb(0x34384a) })
+                    .rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                    .on_click(cx.listener(|this, _, _, cx| { this.content_server_stopped_confirmed = !this.content_server_stopped_confirmed; cx.notify(); }))
+                    .child(if content_server_stopped_confirmed { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" }))
                 .children(server_profiles.iter().map(|profile| {
                     let directory = profile.directory.clone();
                     let is_selected = content_server_directory == directory;
