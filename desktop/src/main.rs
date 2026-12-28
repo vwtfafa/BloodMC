@@ -145,6 +145,7 @@ impl BloodMcApp {
                     metadata_scanner: ServerMetadataScanner::default(),
                     detected_metadata: None,
                     loading_frame: 0,
+                    update_confirmed_stopped: false,
                 },
             },
             Err(error) => Self {
@@ -169,6 +170,7 @@ impl BloodMcApp {
                 metadata_scanner: ServerMetadataScanner::default(),
                 detected_metadata: None,
                 loading_frame: 0,
+                update_confirmed_stopped: false,
             },
         }
     }
@@ -447,6 +449,7 @@ impl BloodMcApp {
                 match result {
                     Ok(build) => {
                         app.metadata_scanner.invalidate(std::path::Path::new(&app.server_directory_input));
+                        app.detected_metadata = app.metadata_scanner.scan(std::path::Path::new(&app.server_directory_input)).ok();
                         app.paper_message = format!(
                             "Paper updated to build {}. The previous JAR was kept as a .bloodmc-backup file.",
                             build.id
