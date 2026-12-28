@@ -117,8 +117,8 @@ impl jsonrpc.Handler for Core {
                 event: "server.registered",
                 payload: EventPayload {
                     server_id: profile.id,
-                    name: profile.name,
-                    directory: profile.directory,
+                    name: profile.name.clone(),
+                    directory: profile.directory.clone(),
                     message: "Server profile registered",
                     status: "ok",
                 },
