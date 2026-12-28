@@ -31,7 +31,7 @@ impl BackendClient {
                 })
         });
 
-        let command = if executable.is_file() {
+        let mut command = if executable.is_file() {
             let mut command = Command::new(executable);
             command
         } else {
