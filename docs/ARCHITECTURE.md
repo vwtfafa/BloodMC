@@ -2,37 +2,37 @@
 
 ## Process model
 
-The GPUI desktop application launches the Blood backend as a child process. The two processes communicate through newline-delimited JSON-RPC on stdin/stdout.
+The GPUI desktop application launches the Blood backend as a child process. The two processes communicate through JSON-RPC 2.0 messages framed as newline-delimited JSON on stdin/stdout.
 
 - stdout is reserved exclusively for protocol messages.
-- stderr carries diagnostics and logs.
-- The desktop monitors process exit and reports disconnects.
-- Requests and events are versioned and documented under `protocol/`.
+- stderr carries backend diagnostics.
+- The desktop owns the child process and terminates it when the application closes.
+- The backend currently keeps server profiles in memory; no server files are touched in BMC-001.
 
 ## Responsibilities
 
 ### Desktop (Rust + GPUI)
 
 - Window, navigation, views, and presentation state.
-- Start/stop the backend process.
-- Encode requests and decode responses/events.
-- Surface backend errors and process termination.
+- Start the backend executable, or use `blood run` as a development fallback.
+- Encode JSON-RPC requests and decode responses.
+- Display connection errors and server registry counts.
 
 ### Backend (Blood)
 
-- Application core and server registry.
-- Paper server lifecycle and log streaming.
-- Modrinth API client.
-- MCP stdio and localhost HTTP transports.
-- Backup operations and persistence.
+- JSON-RPC request dispatch using the official `jsonrpc` package.
+- Health endpoint and in-memory server profile registry.
+- Newline-delimited stdio framing.
 
-## Implementation rule
+## Verified toolchain decisions
 
-Blood and GPUI are both subject to active API/toolchain validation. Do not invent syntax, APIs, crate versions, or compiler commands. Record verified versions and commands in the implementation report before depending on them.
+- GPUI crates are pinned together at 0.3.0. The official quick start uses `gpui_platform::application()`, `Application::run`, `open_window`, and a `Render` root view.
+- Blood package pins compiler 0.0.25 and uses the official `jsonrpc` package.
+- The GitHub workflow builds the Blood backend on Linux and checks the GPUI desktop on Windows. Windows Blood runtime/build remains experimental and is not claimed as verified by this CI.
 
 ## Security boundaries
 
-- No arbitrary command execution exposed to MCP.
-- Validate all filesystem paths before operating on server directories.
-- Keep HTTP MCP bound to loopback by default.
-- Require explicit confirmation for stop/restart/update/backup actions as appropriate.
+- No arbitrary command execution is exposed over RPC or MCP.
+- BMC-001 only stores profile metadata in memory.
+- Future filesystem operations must constrain paths to explicitly registered server roots.
+- HTTP MCP must remain loopback-only by default and require authentication before remote exposure.
