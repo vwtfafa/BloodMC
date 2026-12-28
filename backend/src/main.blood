@@ -193,6 +193,23 @@ test "empty server profile fields are rejected" {
     assert response.contains("\"code\":-32602")
 }
 
+test "server registry persists across backend restarts" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("data")?
+        let core = Core {
+            servers: [ServerProfile { id: 1, name: "Persisted".to_string(), directory: "C:/Minecraft/Persisted".to_string() }],
+            next_id: 2,
+        }
+        save_core(core, "data/servers.json")?
+        let restored = load_core("data/servers.json")?
+        assert restored.next_id == 2
+        assert restored.servers.len() == 1
+        let .Some(profile) = restored.servers.get_cloned(0) else { fail "persisted profile was missing" }
+        assert profile.name == "Persisted"
+        assert profile.directory == "C:/Minecraft/Persisted"
+    }
+}
+
 test "unknown methods return method not found" {
     let server = jsonrpc.Server.new<Core>(Core { servers: [], next_id: 1 })
     let response = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"unknown\"}") ?? ""
