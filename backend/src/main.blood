@@ -106,7 +106,7 @@ priv fn serve() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { s
     let data_dir = std.sys.Env.var("BLOODMC_DATA_DIR") ?? ".bloodmc"
     std.sys.Fs.make_dir_all(data_dir)?
     let registry_path = data_dir + "/servers.json"
-    let mut server = jsonrpc.Server.new<Core>(load_core(registry_path)?)
+    let server = jsonrpc.Server.new<Core>(load_core(registry_path)?)
     let pending = std.bytes.Bytes.with_capacity(4096)
 
     loop {
