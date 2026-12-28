@@ -40,6 +40,7 @@ The desktop process launches the Blood backend as a child process. stdout is res
 - Blood backend using the official Blood JSON-RPC package.
 - Implemented RPC methods: `system.health`, `server.list`, `server.register`, and `server.get`.
 - The Servers view registers and lists profiles through JSON-RPC. Profiles persist between backend launches.
+- The desktop consumes `system.ready`, `system.error`, and `server.registered` events through `system.events.poll`.
 - Registration is metadata-only. BMC-001 does not inspect, start, or modify a Minecraft server.
 - Rust desktop launches the backend and performs health/list requests over newline-delimited JSON-RPC.
 
