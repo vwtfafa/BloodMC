@@ -127,7 +127,7 @@ impl Render for BloodMcApp {
                         .border_color(rgb(0x303342))
                         .rounded_lg()
                         .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Backend connection"))
-                        .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(connection))
+                        .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(connection.clone()))
                         .child(div().text_sm().text_color(rgb(0x85899b)).child(detail))
                         .child(
                             div()
