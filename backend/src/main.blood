@@ -46,7 +46,8 @@ impl jsonrpc.Handler for Core {
             if params.name.trim().is_empty() || params.directory.trim().is_empty() {
                 fail jsonrpc.RpcError.invalid_params("name and directory must not be empty")
             }
-            for existing in h.servers {
+            for i in 0..h.servers.len() {
+                let .Some(existing) = h.servers.get_cloned(i) else { continue }
                 if existing.directory == params.directory {
                     fail jsonrpc.RpcError.invalid_params("that directory is already registered")
                 }
@@ -64,9 +65,10 @@ impl jsonrpc.Handler for Core {
 
         if req.method_eq("server.get") {
             let params: GetParams = req.decode_params<GetParams>()?
-            for existing in h.servers {
+            for i in 0..h.servers.len() {
+                let .Some(existing) = h.servers.get_cloned(i) else { continue }
                 if existing.id == params.id {
-                    out.value<ServerProfile>(existing.clone())
+                    out.value<ServerProfile>(existing)
                     return
                 }
             }
@@ -95,7 +97,7 @@ priv fn serve() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
 
         loop {
             let all = pending.view_of()
-            let newline = std.bytes.find_byte(all, 0, all.len, '\n')
+            let newline = std.bytes.find_byte(all, 0, all.len(), '\n')
             if newline == all.len {
                 break
             }
@@ -109,7 +111,7 @@ priv fn serve() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
             }
 
             let tail = pending.view_range(newline + 1, pending.len())
-            let rest = std.bytes.Bytes.with_capacity(tail.len)
+            let rest = std.bytes.Bytes.with_capacity(tail.len())
             rest.push_bytes(tail)
             pending = move rest
         }
