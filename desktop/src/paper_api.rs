@@ -208,6 +208,91 @@ impl PaperApi {
         Ok(build)
     }
 
+    /// Installs the newest stable build for the same Minecraft version.
+    /// The previous JAR is retained as a rollback backup.
+    pub fn update_server_jar(
+        &self,
+        version: &str,
+        installed_build: u64,
+        jar_name: &str,
+        directory: &Path,
+    ) -> Result<PaperBuild, String> {
+        if Path::new(jar_name).file_name().and_then(|name| name.to_str()) != Some(jar_name)
+            || !jar_name.to_ascii_lowercase().ends_with(".jar")
+        {
+            return Err("The installed server JAR name is invalid.".to_string());
+        }
+        let latest = self.builds(version)?
+            .into_iter()
+            .find(|build| build.channel.eq_ignore_ascii_case("STABLE"))
+            .ok_or_else(|| "No stable Paper build is currently available.".to_string())?;
+        if latest.id <= installed_build {
+            return Err(format!("Paper is already up to date (build {installed_build})."));
+        }
+        let fresh = self.resolve_build(version, latest.id)?;
+        let url = reqwest::Url::parse(&fresh.download.url)
+            .map_err(|error| format!("Paper API returned an invalid download URL: {error}"))?;
+        if url.scheme() != "https" || url.host_str() != Some("fill-data.papermc.io") {
+            return Err("Paper API returned an unexpected download host.".to_string());
+        }
+        if fresh.download.sha256.len() != 64
+            || !fresh.download.sha256.chars().all(|character| character.is_ascii_hexdigit())
+        {
+            return Err("Paper API returned an invalid SHA-256 checksum.".to_string());
+        }
+
+        let target = directory.join(jar_name);
+        if !target.is_file() {
+            return Err("The installed Paper JAR could not be found; scan the server again.".to_string());
+        }
+        let temp = directory.join(format!(".{jar_name}.bloodmc-update"));
+        let backup = directory.join(format!("{jar_name}.bloodmc-backup"));
+        if backup.exists() {
+            return Err(format!("A backup already exists at {}. Move it before updating again.", backup.display()));
+        }
+        let mut response = self.client.get(url).send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|error| format!("Paper update download failed: {error}"))?;
+        let mut output = OpenOptions::new().write(true).create_new(true).open(&temp)
+            .map_err(|error| format!("Could not create update file: {error}"))?;
+        if let Err(error) = std::io::copy(&mut response, &mut output) {
+            let _ = fs::remove_file(&temp);
+            return Err(format!("Could not write Paper update: {error}"));
+        }
+        output.flush().map_err(|error| format!("Could not flush Paper update: {error}"))?;
+        drop(output);
+
+        let metadata = fs::metadata(&temp).map_err(|error| format!("Could not inspect update file: {error}"))?;
+        if let Some(expected) = fresh.download.size {
+            if metadata.len() != expected {
+                let _ = fs::remove_file(&temp);
+                return Err(format!("Paper update size mismatch: expected {expected}, got {}.", metadata.len()));
+            }
+        }
+        let mut file = File::open(&temp).map_err(|error| format!("Could not verify update file: {error}"))?;
+        let mut hasher = Sha256::new();
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let read = file.read(&mut buffer).map_err(|error| format!("Could not read update file: {error}"))?;
+            if read == 0 { break; }
+            hasher.update(&buffer[..read]);
+        }
+        let actual = format!("{:x}", hasher.finalize());
+        if !actual.eq_ignore_ascii_case(&fresh.download.sha256) {
+            let _ = fs::remove_file(&temp);
+            return Err("Paper update failed SHA-256 verification; installed JAR was not changed.".to_string());
+        }
+
+        fs::rename(&target, &backup)
+            .map_err(|error| { let _ = fs::remove_file(&temp); format!("Could not back up current JAR: {error}") })?;
+        if let Err(error) = fs::rename(&temp, &target) {
+            let _ = fs::rename(&backup, &target);
+            let _ = fs::remove_file(&temp);
+            return Err(format!("Could not install update; previous JAR was restored: {error}"));
+        }
+        Ok(fresh)
+    }
+
     fn get_json(&self, path: &str, ttl: Duration) -> Result<Value, String> {
         {
             let cache = self
