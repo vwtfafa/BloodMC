@@ -314,6 +314,9 @@ impl ContentManager {
         }
 
         let target = if let Some(record) = existing {
+            if filename != record.filename {
+                return Err(format!("The upstream filename for '{}' changed; refusing an ambiguous in-place update.", title));
+            }
             safe_join(root, &record.install_path)?
         } else {
             let directory = if kind == ContentKind::Plugin {
@@ -377,7 +380,6 @@ fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
     }
 
     let mut registry = load_registry(root)?;
-    let registry_path = registry_path(root);
     let mut backups: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let mut committed = Vec::new();
     for (index, plan) in plans.iter().enumerate() {
@@ -385,10 +387,10 @@ fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
             let backup = plan.target.with_file_name(format!(
                 "{}.bloodmc-backup-{}", plan.target.file_name().unwrap_or_default().to_string_lossy(), now()
             ));
-            if let Err(error) = fs::copy(&plan.target, &backup) {
+            if let Err(error) = fs::rename(&plan.target, &backup) {
                 rollback_files(&committed, &backups);
                 let _ = fs::remove_dir_all(&transaction);
-                return Err(format!("Could not back up {}: {error}", plan.target.display()));
+                return Err(format!("Could not move the old file into its backup: {error}"));
             }
             Some(backup)
         } else { None };
@@ -430,7 +432,6 @@ fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
     }
     let _ = fs::remove_dir_all(&transaction);
     // Keep backup files after success so the user can manually restore previous versions.
-    let _ = registry_path;
     Ok(())
 }
 
@@ -480,7 +481,19 @@ fn save_registry(root: &Path, records: &[InstalledContent]) -> Result<(), String
     let mut file = fs::File::create(&temp).map_err(|error| error.to_string())?;
     file.write_all(&data).map_err(|error| error.to_string())?;
     file.sync_all().map_err(|error| error.to_string())?;
-    fs::rename(&temp, &path).map_err(|error| format!("Could not atomically save registry: {error}"))?;
+    let old = directory.join("managed-content.json.previous");
+    if old.exists() {
+        fs::remove_file(&old).map_err(|error| format!("Could not clear previous registry snapshot: {error}"))?;
+    }
+    let had_previous = path.exists();
+    if had_previous {
+        fs::rename(&path, &old).map_err(|error| format!("Could not stage previous registry: {error}"))?;
+    }
+    if let Err(error) = fs::rename(&temp, &path) {
+        if had_previous { let _ = fs::rename(&old, &path); }
+        return Err(format!("Could not atomically save registry: {error}"));
+    }
+    if had_previous { let _ = fs::remove_file(old); }
     Ok(())
 }
 
