@@ -8,7 +8,7 @@ use server_metadata::{ServerMetadata, ServerMetadataScanner};
 use gpui::{
     App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, QuitMode,
     Keystroke, Render, StatefulInteractiveElement, Styled, TaskExt, Window, WindowBounds, WindowOptions, div,
-    px, rgb, size, Timer,
+    px, rgb, size,
 };
 use gpui_platform::application;
 use ipc::{BackendClient, ServerProfile};
@@ -191,25 +191,9 @@ impl BloodMcApp {
         }
     }
 
-    fn start_loading_animation(&mut self, cx: &mut Context<Self>) {
+    fn start_loading_animation(&mut self, _cx: &mut Context<Self>) {
+        // Keep a stable loading indicator without spawning a UI-thread timer.
         self.loading_frame = 0;
-        cx.spawn(async move |this, cx| {
-            loop {
-                Timer::after(Duration::from_millis(140)).await;
-                let keep_running = this.update(cx, |app, cx| {
-                    if !app.paper_loading {
-                        false
-                    } else {
-                        app.loading_frame = (app.loading_frame + 1) % 4;
-                        cx.notify();
-                        true
-                    }
-                }).unwrap_or(false);
-                if !keep_running {
-                    break;
-                }
-            }
-        }).detach();
     }
 
     fn load_paper_versions(&mut self, cx: &mut Context<Self>) {
@@ -305,9 +289,10 @@ impl BloodMcApp {
         self.paper_message = format!("Downloading and verifying Paper {version} build {build_id}...");
         cx.notify();
         let target_directory = directory.clone();
+        let task_version = version.clone();
         let task = cx.background_spawn(async move {
             let api = PaperApi::new()?;
-            api.create_server_files(&version, build_id, std::path::Path::new(&target_directory))
+            api.create_server_files(&task_version, build_id, std::path::Path::new(&target_directory))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -679,6 +664,7 @@ impl Render for BloodMcApp {
                     let version = version.clone();
                     let selected = paper_selected_version.as_deref() == Some(version.as_str());
                     div()
+                        .id(format!("paper-version-{version}"))
                         .p_2()
                         .bg(if selected { rgb(0x3a1821) } else { rgb(0x222431) })
                         .rounded_md()
@@ -700,6 +686,7 @@ impl Render for BloodMcApp {
                     let build_id = build.id;
                     let selected = paper_selected_build == Some(build_id);
                     div()
+                        .id(format!("paper-build-{build_id}"))
                         .p_2()
                         .bg(if selected { rgb(0x3a1821) } else { rgb(0x222431) })
                         .rounded_md()
