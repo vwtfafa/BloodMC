@@ -188,6 +188,9 @@ impl BloodMcApp {
                     content_message: "Select a server, then scan its installed content.".to_string(),
                     content_loading: false,
                     content_server_stopped_confirmed: false,
+                    update_loading: false,
+                    update_message: "Check GitHub for the newest BloodMC build.".to_string(),
+                    update_info: None,
                 },
             },
             Err(error) => Self {
@@ -223,6 +226,9 @@ impl BloodMcApp {
                 content_message: "Select a server, then scan its installed content.".to_string(),
                 content_loading: false,
                 content_server_stopped_confirmed: false,
+                update_loading: false,
+                update_message: "Check GitHub for the newest BloodMC build.".to_string(),
+                update_info: None,
             },
         }
     }
@@ -1306,7 +1312,7 @@ impl Render for BloodMcApp {
                     let changelog = info.changelog.clone();
                     div().flex().flex_col().gap_2().p_5()
                         .bg(rgb(0x1d171b)).border_1().border_color(rgb(0x453039)).rounded_lg()
-                        .child(div().text_md().text_color(rgb(0xffffff)).child(format!("Latest build · {tag}")))
+                        .child(div().text_lg().text_color(rgb(0xffffff)).child(format!("Latest build · {tag}")))
                         .child(div().text_xs().text_color(rgb(0xe38a99)).child(format!("Commit {commit} · {} MB", info.size / 1024 / 1024)))
                         .child(div().text_sm().text_color(rgb(0xd8d9e2)).child("What's changed"))
                         .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(changelog))
