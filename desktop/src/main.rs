@@ -711,7 +711,7 @@ impl BloodMcApp {
     }
 
     fn handle_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        if self.page != Page::Servers || self.active_input == InputTarget::None {
+        if !matches!(self.page, Page::Servers | Page::Plugins) || self.active_input == InputTarget::None {
             return;
         }
 
@@ -719,12 +719,16 @@ impl BloodMcApp {
             self.active_input = match self.active_input {
                 InputTarget::Name => InputTarget::Directory,
                 InputTarget::Directory => InputTarget::Name,
+                InputTarget::ContentQuery => InputTarget::ContentWorld,
+                InputTarget::ContentWorld => InputTarget::ContentQuery,
                 InputTarget::None => InputTarget::Name,
             };
         } else if keystroke.key == "enter" {
             self.active_input = match self.active_input {
                 InputTarget::Name => InputTarget::Directory,
                 InputTarget::Directory => InputTarget::None,
+                InputTarget::ContentQuery => InputTarget::None,
+                InputTarget::ContentWorld => InputTarget::None,
                 InputTarget::None => InputTarget::Name,
             };
         } else if keystroke.key == "escape" {
@@ -733,6 +737,8 @@ impl BloodMcApp {
             match self.active_input {
                 InputTarget::Name => { self.server_name_input.pop(); }
                 InputTarget::Directory => { self.server_directory_input.pop(); }
+                InputTarget::ContentQuery => { self.content_query.pop(); }
+                InputTarget::ContentWorld => { self.content_world.pop(); }
                 InputTarget::None => {}
             }
         } else if let Some(character) = keystroke.key_char.as_ref() {
@@ -740,6 +746,8 @@ impl BloodMcApp {
                 match self.active_input {
                     InputTarget::Name => self.server_name_input.push_str(character),
                     InputTarget::Directory => self.server_directory_input.push_str(character),
+                    InputTarget::ContentQuery => self.content_query.push_str(character),
+                    InputTarget::ContentWorld => self.content_world.push_str(character),
                     InputTarget::None => {}
                 }
             }
@@ -770,6 +778,15 @@ impl Render for BloodMcApp {
         let update_confirmed_stopped = self.update_confirmed_stopped;
         let paper_message = self.paper_message.clone();
         let detected_metadata = self.detected_metadata.clone();
+        let content_query = self.content_query.clone();
+        let content_world = self.content_world.clone();
+        let content_kind = self.content_kind;
+        let content_server_directory = self.content_server_directory.clone();
+        let content_results = self.content_results.clone();
+        let installed_content = self.installed_content.clone();
+        let selected_content_ids = self.selected_content_ids.clone();
+        let content_message = self.content_message.clone();
+        let content_loading = self.content_loading;
 
         let main_panel = if selected == Page::Dashboard {
             div()
@@ -1009,6 +1026,97 @@ impl Render for BloodMcApp {
                         .child(div().text_xs().text_color(rgb(0x9296a8)).child(profile.directory.clone()))
                 }))
                 .child(div().text_xs().text_color(rgb(0x85899b)).child(detail.clone()))
+
+        } else if selected == Page::Plugins {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .bg(rgb(0x191b25))
+                .border_1()
+                .border_color(rgb(0x303342))
+                .rounded_lg()
+                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Content manager · Modrinth"))
+                .child(div().text_xs().text_color(rgb(0x9296a8)).child("Choose the server whose plugins and datapacks you want to manage."))
+                .children(server_profiles.iter().map(|profile| {
+                    let directory = profile.directory.clone();
+                    let is_selected = content_server_directory == directory;
+                    div().id(format!("content-server-{}", profile.name)).p_2().rounded_md()
+                        .bg(if is_selected { rgb(0x3a1821) } else { rgb(0x222431) })
+                        .cursor_pointer().text_sm().text_color(rgb(0xe8e8ee))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.content_server_directory = directory.clone();
+                            this.installed_content.clear();
+                            this.selected_content_ids.clear();
+                            this.content_message = "Server selected. Scan its content to refresh the inventory.".to_string();
+                            cx.notify();
+                        }))
+                        .child(format!("{} · {}", profile.name, profile.directory))
+                }))
+                .child(div().id("scan-content").px_3().py_2().w(px(190.0)).bg(rgb(0x34384a)).rounded_md().cursor_pointer()
+                    .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.scan_content_inventory(cx)))
+                    .child(if content_loading { "Working..." } else { "Scan installed content" }))
+                .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Search type"))
+                .child(div().flex().gap_2()
+                    .child(div().id("content-kind-plugin").px_3().py_2().rounded_md().cursor_pointer()
+                        .bg(if content_kind == ContentKind::Plugin { rgb(0x8f2032) } else { rgb(0x292b38) })
+                        .text_sm().text_color(rgb(0xffffff))
+                        .on_click(cx.listener(|this, _, _, cx| { this.content_kind = ContentKind::Plugin; cx.notify(); }))
+                        .child("Plugins"))
+                    .child(div().id("content-kind-datapack").px_3().py_2().rounded_md().cursor_pointer()
+                        .bg(if content_kind == ContentKind::Datapack { rgb(0x8f2032) } else { rgb(0x292b38) })
+                        .text_sm().text_color(rgb(0xffffff))
+                        .on_click(cx.listener(|this, _, _, cx| { this.content_kind = ContentKind::Datapack; cx.notify(); }))
+                        .child("Datapacks")))
+                .child(div().id("content-query-input").p_3().bg(if active_input == InputTarget::ContentQuery { rgb(0x3a1821) } else { rgb(0x222431) })
+                    .border_1().border_color(if active_input == InputTarget::ContentQuery { rgb(0xd43b52) } else { rgb(0x383b4b) })
+                    .rounded_md().cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::ContentQuery; cx.notify(); }))
+                    .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("MODRINTH SEARCH"))
+                    .child(div().text_sm().text_color(rgb(0xffffff)).child(if content_query.is_empty() { "Click and type a project name".to_string() } else { content_query.clone() })))
+                .child(div().id("content-world-input").p_3().bg(if active_input == InputTarget::ContentWorld { rgb(0x3a1821) } else { rgb(0x222431) })
+                    .border_1().border_color(if active_input == InputTarget::ContentWorld { rgb(0xd43b52) } else { rgb(0x383b4b) })
+                    .rounded_md().cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::ContentWorld; cx.notify(); }))
+                    .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("DATAPACK WORLD FOLDER"))
+                    .child(div().text_sm().text_color(rgb(0xffffff)).child(content_world.clone())))
+                .child(div().id("search-modrinth").px_3().py_2().w(px(180.0)).bg(rgb(0xa51f35)).rounded_md().cursor_pointer()
+                    .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.search_modrinth(cx)))
+                    .child(if content_loading { "Searching..." } else { "Search Modrinth" }))
+                .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(content_message.clone()))
+                .child(div().text_md().text_color(rgb(0xf0f0f5)).child("Search results"))
+                .children(content_results.iter().map(|project| {
+                    let id = project.id.clone();
+                    let kind = project.kind;
+                    div().flex().flex_col().gap_1().p_3().bg(rgb(0x222431)).rounded_md()
+                        .child(div().text_sm().text_color(rgb(0xffffff)).child(project.title.clone()))
+                        .child(div().text_xs().text_color(rgb(0x9296a8)).child(project.description.clone()))
+                        .child(div().text_xs().text_color(rgb(0x9296a8)).child(format!("{} downloads · {}", project.downloads, project.slug)))
+                        .child(div().id(format!("install-content-{id}")).px_3().py_2().w(px(150.0)).bg(rgb(0x26734b)).rounded_md().cursor_pointer()
+                            .text_sm().text_color(rgb(0xffffff))
+                            .on_click(cx.listener(move |this, _, _, cx| this.install_modrinth_project(id.clone(), kind, cx)))
+                            .child("Install & verify"))
+                }))
+                .child(div().text_md().text_color(rgb(0xf0f0f5)).child(format!("Installed content ({})", installed_content.len())))
+                .children(installed_content.iter().map(|item| {
+                    let id = item.id.clone();
+                    let selected_item = selected_content_ids.iter().any(|selected| selected == &id);
+                    let can_update = item.managed;
+                    div().flex().flex_col().gap_1().p_3().bg(rgb(0x222431)).rounded_md()
+                        .child(div().flex().items_center().justify_between()
+                            .child(div().text_sm().text_color(rgb(0xffffff)).child(item.project_title.clone()))
+                            .child(div().text_xs().text_color(rgb(0x9296a8)).child(if item.managed { "Managed" } else { "Detected" })))
+                        .child(div().text_xs().text_color(rgb(0x9296a8)).child(format!("{} · {} · {}", item.kind.as_str(), item.version_number.as_deref().unwrap_or("version unknown"), item.install_path)))
+                        .children(if can_update { Some(div().id(format!("select-content-{id}")).px_2().py_1().w(px(150.0))
+                            .bg(if selected_item { rgb(0x6f202e) } else { rgb(0x34384a) }).rounded_md().cursor_pointer()
+                            .text_sm().text_color(rgb(0xffffff))
+                            .on_click(cx.listener(move |this, _, _, cx| { this.toggle_content_selection(id.clone()); cx.notify(); }))
+                            .child(if selected_item { "✓ Selected" } else { "Select for update" })) } else { None })
+                }))
+                .child(div().id("update-selected-content").px_3().py_2().w(px(210.0)).bg(rgb(0xa51f35)).rounded_md().cursor_pointer()
+                    .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.update_selected_content(cx)))
+                    .child(format!("Update selected ({})", selected_content_ids.len())))
         } else {
             div()
                 .p_5()
