@@ -550,11 +550,6 @@ impl BloodMcApp {
 
     fn scan_content_inventory(&mut self, cx: &mut Context<Self>) {
         if self.content_loading { return; }
-        if !self.content_server_stopped_confirmed {
-            self.content_message = "Confirm that the Minecraft server is fully stopped before installing content.".to_string();
-            cx.notify();
-            return;
-        }
         let directory = if self.content_server_directory.is_empty() {
             self.server_profiles.first().map(|profile| profile.directory.clone()).unwrap_or_default()
         } else { self.content_server_directory.clone() };
@@ -615,6 +610,11 @@ impl BloodMcApp {
 
     fn install_modrinth_project(&mut self, project_id: String, kind: ContentKind, cx: &mut Context<Self>) {
         if self.content_loading { return; }
+        if !self.content_server_stopped_confirmed {
+            self.content_message = "Confirm that the Minecraft server is fully stopped before installing content.".to_string();
+            cx.notify();
+            return;
+        }
         let directory = if self.content_server_directory.is_empty() {
             self.server_profiles.first().map(|profile| profile.directory.clone()).unwrap_or_default()
         } else { self.content_server_directory.clone() };
