@@ -1161,7 +1161,7 @@ impl Render for BloodMcApp {
                     .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.search_modrinth(cx)))
                     .child(if content_loading { "Searching..." } else { "Search Modrinth" }))
                 .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(content_message.clone()))
-                .child(div().text_md().text_color(rgb(0xf0f0f5)).child("Search results"))
+                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Search results"))
                 .children(content_results.iter().map(|project| {
                     let id = project.id.clone();
                     let kind = project.kind;
@@ -1174,7 +1174,7 @@ impl Render for BloodMcApp {
                             .on_click(cx.listener(move |this, _, _, cx| this.install_modrinth_project(id.clone(), kind, cx)))
                             .child("Install & verify"))
                 }))
-                .child(div().text_md().text_color(rgb(0xf0f0f5)).child(format!("Installed content ({})", installed_content.len())))
+                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child(format!("Installed content ({})", installed_content.len())))
                 .children(installed_content.iter().map(|item| {
                     let id = item.id.clone();
                     let selected_item = selected_content_ids.iter().any(|selected| selected == &id);
