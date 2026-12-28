@@ -260,8 +260,7 @@ impl Render for BloodMcApp {
                         .border_1()
                         .border_color(if active_input == InputTarget::Name { rgb(0x8065e8) } else { rgb(0x383b4b) })
                         .rounded_md()
-                        .cursor_text()
-                        .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Name; cx.notify(); }))
+                                        .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Name; cx.notify(); }))
                         .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER NAME"))
                         .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_name_input.is_empty() { "e.g. Survival" } else { server_name_input.as_str() })),
                 )
@@ -456,12 +455,19 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(1120.0), px(720.0)), cx);
+            let app = cx.new(|_| BloodMcApp::new());
+            let keyboard_app = app.clone();
+            cx.observe_keystrokes(move |event, _, cx| {
+                let keystroke = event.keystroke.clone();
+                keyboard_app.update(cx, |app, cx| app.handle_keystroke(&keystroke, cx))
+            })
+            .detach();
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
                 },
-                |_, cx| cx.new(|_| BloodMcApp::new()),
+                move |_, _| app,
             )
             .detach_and_log_err(cx);
             cx.activate(true);
