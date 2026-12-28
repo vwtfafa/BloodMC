@@ -1,0 +1,285 @@
+use serde_json::Value;
+use std::{
+    cmp::Ordering,
+    collections::HashMap,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+const API_BASE: &str = "https://fill.papermc.io/v3";
+const USER_AGENT: &str = "BloodMC/0.1.0 (https://github.com/vwtfafa/BloodMC)";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaperDownload {
+    pub name: String,
+    pub url: String,
+    pub sha256: String,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaperBuild {
+    pub id: u64,
+    pub channel: String,
+    pub download: PaperDownload,
+}
+
+struct CacheEntry {
+    expires_at: Instant,
+    value: Value,
+}
+
+/// Small in-memory TTL cache for Paper metadata. Download actions must still
+/// resolve the selected build again immediately before downloading it.
+pub struct PaperApi {
+    client: reqwest::blocking::Client,
+    cache: Mutex<HashMap<String, CacheEntry>>,
+}
+
+impl PaperApi {
+    pub fn new() -> Result<Self, String> {
+        let client = reqwest::blocking::Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(Duration::from_secs(12))
+            .build()
+            .map_err(|error| format!("Could not initialize Paper API client: {error}"))?;
+        Ok(Self {
+            client,
+            cache: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn versions(&self) -> Result<Vec<String>, String> {
+        let value = self.get_json("projects/paper", Duration::from_secs(600))?;
+        parse_versions(&value)
+    }
+
+    pub fn builds(&self, version: &str) -> Result<Vec<PaperBuild>, String> {
+        if version.is_empty()
+            || !version
+                .chars()
+                .all(|character| character.is_ascii_digit() || character == '.')
+        {
+            return Err("Invalid Minecraft version.".to_string());
+        }
+        let path = format!("projects/paper/versions/{version}/builds");
+        let value = self.get_json(&path, Duration::from_secs(120))?;
+        parse_builds(&value)
+    }
+
+    /// Re-fetches a selected build without using the browsing cache.
+    pub fn resolve_build(&self, version: &str, build: u64) -> Result<PaperBuild, String> {
+        if version.is_empty()
+            || !version
+                .chars()
+                .all(|character| character.is_ascii_digit() || character == '.')
+        {
+            return Err("Invalid Minecraft version.".to_string());
+        }
+        let path = format!("projects/paper/versions/{version}/builds/{build}");
+        let url = format!("{API_BASE}/{path}");
+        let value = self
+            .client
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::json::<Value>)
+            .map_err(|error| format!("Paper API request failed: {error}"))?;
+        parse_build(&value)
+    }
+
+    fn get_json(&self, path: &str, ttl: Duration) -> Result<Value, String> {
+        {
+            let cache = self
+                .cache
+                .lock()
+                .map_err(|_| "Paper API cache is unavailable.".to_string())?;
+            if let Some(entry) = cache.get(path) {
+                if entry.expires_at > Instant::now() {
+                    return Ok(entry.value.clone());
+                }
+            }
+        }
+
+        let url = format!("{API_BASE}/{path}");
+        let value = self
+            .client
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::json::<Value>)
+            .map_err(|error| format!("Paper API request failed: {error}"))?;
+
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| "Paper API cache is unavailable.".to_string())?;
+        cache.insert(
+            path.to_string(),
+            CacheEntry {
+                expires_at: Instant::now() + ttl,
+                value: value.clone(),
+            },
+        );
+        Ok(value)
+    }
+}
+
+fn parse_versions(value: &Value) -> Result<Vec<String>, String> {
+    let groups = value
+        .get("versions")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "Paper API response did not contain version groups.".to_string())?;
+
+    let mut versions = Vec::new();
+    for group in groups.values() {
+        let entries = group
+            .as_array()
+            .ok_or_else(|| "Paper API returned an invalid version group.".to_string())?;
+        for entry in entries {
+            let version = entry
+                .as_str()
+                .ok_or_else(|| "Paper API returned a non-string version.".to_string())?;
+            if !versions.iter().any(|existing| existing == version) {
+                versions.push(version.to_string());
+            }
+        }
+    }
+    versions.sort_by(|left, right| compare_versions(right, left));
+    Ok(versions)
+}
+
+fn compare_versions(left: &str, right: &str) -> Ordering {
+    let left_parts = left.split('.').filter_map(|part| part.parse::<u64>().ok());
+    let right_parts = right.split('.').filter_map(|part| part.parse::<u64>().ok());
+    let mut left_parts = left_parts;
+    let mut right_parts = right_parts;
+    loop {
+        match (left_parts.next(), right_parts.next()) {
+            (Some(left), Some(right)) => match left.cmp(&right) {
+                Ordering::Equal => continue,
+                ordering => return ordering,
+            },
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return Ordering::Equal,
+        }
+    }
+}
+
+fn parse_builds(value: &Value) -> Result<Vec<PaperBuild>, String> {
+    let builds = value
+        .as_array()
+        .ok_or_else(|| "Paper API did not return a build list.".to_string())?;
+    let mut parsed = builds.iter().map(parse_build).collect::<Result<Vec<_>, _>>()?;
+    parsed.sort_by_key(|build| std::cmp::Reverse(build.id));
+    Ok(parsed)
+}
+
+fn parse_build(value: &Value) -> Result<PaperBuild, String> {
+    let id = value
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "Paper build did not contain a numeric ID.".to_string())?;
+    let channel = value
+        .get("channel")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Paper build did not contain a channel.".to_string())?;
+    let download = value
+        .get("downloads")
+        .and_then(|downloads| downloads.get("server:default"))
+        .ok_or_else(|| "Paper build did not contain the default server download.".to_string())?;
+    let name = download
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Paper download did not contain a filename.".to_string())?;
+    let url = download
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Paper download did not contain a URL.".to_string())?;
+    let sha256 = download
+        .get("checksums")
+        .and_then(|checksums| checksums.get("sha256"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Paper download did not contain a SHA-256 checksum.".to_string())?;
+    let size = download.get("size").and_then(Value::as_u64);
+
+    Ok(PaperBuild {
+        id,
+        channel: channel.to_string(),
+        download: PaperDownload {
+            name: name.to_string(),
+            url: url.to_string(),
+            sha256: sha256.to_string(),
+            size,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_build, parse_builds, parse_versions};
+
+    #[test]
+    fn parses_and_sorts_paper_versions_numerically() {
+        let value = serde_json::json!({
+            "versions": {
+                "26": ["26.1", "26.3", "26.2"],
+                "1.21": ["1.21.1", "1.21.11"]
+            }
+        });
+        let versions = parse_versions(&value).unwrap();
+        assert_eq!(versions, ["26.3", "26.2", "26.1", "1.21.11", "1.21.1"]);
+    }
+
+    #[test]
+    fn parses_build_download_metadata_and_checksum() {
+        let value = serde_json::json!({
+            "id": 232,
+            "channel": "STABLE",
+            "downloads": {
+                "server:default": {
+                    "name": "paper-1.21.4-232.jar",
+                    "url": "https://fill-data.papermc.io/example.jar",
+                    "size": 1234,
+                    "checksums": { "sha256": "abc123" }
+                }
+            }
+        });
+        let build = parse_build(&value).unwrap();
+        assert_eq!(build.id, 232);
+        assert_eq!(build.channel, "STABLE");
+        assert_eq!(build.download.sha256, "abc123");
+        assert_eq!(build.download.size, Some(1234));
+    }
+
+    #[test]
+    fn sorts_builds_newest_first() {
+        let build = |id| serde_json::json!({
+            "id": id,
+            "channel": "STABLE",
+            "downloads": { "server:default": {
+                "name": "paper.jar",
+                "url": "https://example.invalid/paper.jar",
+                "checksums": { "sha256": "abc" }
+            }}
+        });
+        let builds = parse_builds(&serde_json::json!([build(4), build(12), build(8)])).unwrap();
+        assert_eq!(builds.iter().map(|item| item.id).collect::<Vec<_>>(), [12, 8, 4]);
+    }
+
+    #[test]
+    fn rejects_build_without_checksum() {
+        let value = serde_json::json!({
+            "id": 1,
+            "channel": "STABLE",
+            "downloads": { "server:default": {
+                "name": "paper.jar",
+                "url": "https://example.invalid/paper.jar"
+            }}
+        });
+        assert!(parse_build(&value).is_err());
+    }
+}
