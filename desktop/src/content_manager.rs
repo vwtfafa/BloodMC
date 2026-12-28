@@ -527,10 +527,9 @@ fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
 fn rollback_files(committed: &[PathBuf], backups: &[(PathBuf, Option<PathBuf>)]) {
     for target in committed.iter().rev() {
         if let Some((_, Some(backup))) = backups.iter().find(|(path, _)| path == target) {
-            let restore = target.with_extension("bloodmc-restore.tmp");
-            if fs::copy(backup, &restore).is_ok() {
-                let _ = fs::rename(restore, target);
-            }
+            // Copying over the destination also works on Windows, where rename
+            // cannot replace an existing file.
+            let _ = fs::copy(backup, target);
         } else {
             let _ = fs::remove_file(target);
         }
