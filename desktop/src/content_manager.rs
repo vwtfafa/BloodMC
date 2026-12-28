@@ -218,6 +218,39 @@ impl ContentManager {
             .ok_or_else(|| "Installed content was written, but its registry entry could not be reloaded.".to_string())
     }
 
+    pub fn check_updates(
+        &self,
+        server: &Path,
+        minecraft_version: Option<&str>,
+        loader: Option<&str>,
+    ) -> Result<Vec<InstalledContent>, String> {
+        let root = server.canonicalize().map_err(|error| error.to_string())?;
+        let mut records = load_registry(&root)?;
+        for record in records.iter_mut().filter(|record| record.managed) {
+            let Some(project_id) = record.project_id.as_deref() else { continue };
+            let url = format!("{API}/project/{project_id}/version");
+            let versions: Vec<Value> = self.client.get(&url).send()
+                .map_err(|error| format!("Could not check updates for {}: {error}", record.project_title))?
+                .error_for_status().map_err(|error| error.to_string())?
+                .json().map_err(|error| error.to_string())?;
+            if let Some(latest) = versions.iter().find(|version| {
+                let game_ok = minecraft_version.map(|wanted| {
+                    version.get("game_versions").and_then(Value::as_array)
+                        .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(wanted)))
+                }).unwrap_or(true);
+                let loader_ok = loader.map(|wanted| {
+                    version.get("loaders").and_then(Value::as_array)
+                        .is_some_and(|values| values.iter().any(|value| value.as_str().is_some_and(|value| value.eq_ignore_ascii_case(wanted))))
+                }).unwrap_or(true);
+                game_ok && loader_ok && version.get("files").and_then(Value::as_array).is_some_and(|files| !files.is_empty())
+            }) {
+                let latest_id = latest.get("id").and_then(Value::as_str);
+                record.update_available = latest_id.is_some() && latest_id != record.version_id.as_deref();
+            }
+        }
+        Ok(records)
+    }
+
     pub fn update_many(
         &self,
         server: &Path,
