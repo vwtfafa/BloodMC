@@ -746,6 +746,9 @@ impl BloodMcApp {
         cx.notify();
         let task = cx.background_spawn(async move {
             let metadata = scanner.scan(&path)?;
+            if metadata.minecraft_version.is_none() {
+                return Err("BloodMC could not detect the server's Minecraft version. Identify it before updating.".to_string());
+            }
             let loader = match metadata.server_type.as_str() {
                 "Paper" => Some("paper"),
                 "Purpur" => Some("purpur"),
