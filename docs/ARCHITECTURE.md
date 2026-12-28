@@ -8,6 +8,7 @@ The GPUI desktop application launches the Blood backend as a child process. The 
 - stderr carries backend diagnostics.
 - The desktop owns the child process and terminates it when the application closes.
 - The backend persists server-profile metadata as JSON through Blood's filesystem capability. The registry directory is configurable with `BLOODMC_DATA_DIR` and defaults to `.bloodmc` relative to the backend working directory.
+- Lifecycle events are queued by the Blood core and consumed through the `system.events.poll` JSON-RPC method.
 - BMC-001 does not inspect, start, stop, or modify Minecraft server files.
 
 ## Responsibilities
@@ -22,7 +23,7 @@ The GPUI desktop application launches the Blood backend as a child process. The 
 ### Backend (Blood)
 
 - JSON-RPC request dispatch using the official `jsonrpc` package.
-- Health endpoint and persistent server profile registry.
+- Health endpoint, persistent server profile registry, and pollable lifecycle events.
 - Newline-delimited stdio framing.
 
 ## Verified toolchain decisions
