@@ -11,6 +11,7 @@ pub struct ServerMetadata {
     pub server_type: String,
     pub minecraft_version: Option<String>,
     pub jar_name: Option<String>,
+    pub paper_build: Option<u64>,
     pub plugin_count: usize,
     pub has_server_properties: bool,
     pub eula_accepted: bool,
@@ -103,7 +104,7 @@ fn fingerprint(directory: &Path) -> Result<Fingerprint, String> {
 
 fn inspect(directory: &Path, fingerprint: &Fingerprint) -> Result<ServerMetadata, String> {
     let jar_name = fingerprint.jar.as_ref().map(|(name, _, _)| name.clone());
-    let (server_type, minecraft_version) = detect_jar(jar_name.as_deref());
+    let (server_type, minecraft_version, paper_build) = detect_jar(jar_name.as_deref());
     let plugin_count = fs::read_dir(directory.join("plugins")).ok()
         .map(|entries| entries.filter_map(Result::ok)
             .filter(|entry| entry.path().is_file()
@@ -119,6 +120,7 @@ fn inspect(directory: &Path, fingerprint: &Fingerprint) -> Result<ServerMetadata
         server_type,
         minecraft_version,
         jar_name,
+        paper_build,
         plugin_count,
         has_server_properties: fingerprint.properties.is_some(),
         eula_accepted,
@@ -126,8 +128,8 @@ fn inspect(directory: &Path, fingerprint: &Fingerprint) -> Result<ServerMetadata
     })
 }
 
-fn detect_jar(name: Option<&str>) -> (String, Option<String>) {
-    let Some(name) = name else { return ("Unknown".to_string(), None) };
+fn detect_jar(name: Option<&str>) -> (String, Option<String>, Option<u64>) {
+    let Some(name) = name else { return ("Unknown".to_string(), None, None) };
     let lower = name.to_ascii_lowercase();
     let server_type = if lower.starts_with("paper") { "Paper" }
         else if lower.starts_with("purpur") { "Purpur" }
@@ -139,7 +141,12 @@ fn detect_jar(name: Option<&str>) -> (String, Option<String>) {
         .find(|part| part.matches('.').count() >= 1 && part.chars().all(|c| c.is_ascii_digit() || c == '.'))
         .filter(|part| part.split('.').all(|segment| !segment.is_empty()))
         .map(str::to_string);
-    (server_type.to_string(), version)
+    let build = if server_type == "Paper" {
+        name.strip_suffix(".jar")
+            .and_then(|stem| stem.rsplit('-').next())
+            .and_then(|part| part.parse::<u64>().ok())
+    } else { None };
+    (server_type.to_string(), version, build)
 }
 
 #[cfg(test)]
@@ -156,9 +163,9 @@ mod tests {
 
     #[test]
     fn detects_server_types_and_versions_from_jar_names() {
-        assert_eq!(detect_jar(Some("paper-1.21.4-232.jar")), ("Paper".into(), Some("1.21.4".into())));
-        assert_eq!(detect_jar(Some("purpur-1.20.6.jar")), ("Purpur".into(), Some("1.20.6".into())));
-        assert_eq!(detect_jar(Some("server.jar")), ("Vanilla".into(), None));
+        assert_eq!(detect_jar(Some("paper-1.21.4-232.jar")), ("Paper".into(), Some("1.21.4".into()), Some(232)));
+        assert_eq!(detect_jar(Some("purpur-1.20.6.jar")), ("Purpur".into(), Some("1.20.6".into()), None));
+        assert_eq!(detect_jar(Some("server.jar")), ("Vanilla".into(), None, None));
     }
 
     #[test]
