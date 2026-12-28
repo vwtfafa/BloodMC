@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/vwtfafa/BloodMC/blob/main/protocol/events-schema.json",
+  "title": "BloodMC backend event envelope",
+  "description": "Reserved event envelope for asynchronous backend notifications; BMC-001 currently uses request/response only.",
+  "type": "object",
+  "required": ["event", "payload"],
+  "properties": {
+    "event": {
+      "type": "string",
+      "minLength": 1
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false
+}
