@@ -65,6 +65,8 @@ struct BloodMcApp {
     paper_versions: Vec<String>,
     paper_builds: Vec<PaperBuild>,
     paper_selected_version: Option<String>,
+    paper_selected_build: Option<u64>,
+    created_server_directory: Option<String>,
     paper_loading: bool,
     paper_message: String,
 }
@@ -105,6 +107,8 @@ impl BloodMcApp {
                         paper_builds: Vec::new(),
 
                         paper_selected_version: None,
+                        paper_selected_build: None,
+                        created_server_directory: None,
                         paper_loading: false,
                         paper_message: String::new(),
                     }
@@ -124,6 +128,8 @@ impl BloodMcApp {
                     paper_builds: Vec::new(),
 
                     paper_selected_version: None,
+                    paper_selected_build: None,
+                    created_server_directory: None,
                     paper_loading: false,
                     paper_message: String::new(),
                 },
@@ -143,6 +149,8 @@ impl BloodMcApp {
                 paper_builds: Vec::new(),
 
                 paper_selected_version: None,
+                paper_selected_build: None,
+                created_server_directory: None,
                 paper_loading: false,
                 paper_message: String::new(),
             },
@@ -200,6 +208,7 @@ impl BloodMcApp {
             return;
         }
         self.paper_selected_version = Some(version.clone());
+        self.paper_selected_build = None;
         self.paper_builds.clear();
         self.paper_loading = true;
         self.paper_message = format!("Loading Paper builds for {version}...");
@@ -227,6 +236,89 @@ impl BloodMcApp {
                 cx.notify();
             });
         }).detach();
+    }
+
+    fn create_paper_server(&mut self, cx: &mut Context<Self>) {
+        if self.paper_loading {
+            return;
+        }
+        let name = self.server_name_input.trim().to_owned();
+        let directory = self.server_directory_input.trim().to_owned();
+        let Some(version) = self.paper_selected_version.clone() else {
+            self.paper_message = "Select a Minecraft version first.".to_string();
+            cx.notify();
+            return;
+        };
+        let Some(build_id) = self.paper_selected_build else {
+            self.paper_message = "Select a Paper build first.".to_string();
+            cx.notify();
+            return;
+        };
+        if name.is_empty() || directory.is_empty() {
+            self.paper_message = "Enter a server name and an empty target directory.".to_string();
+            cx.notify();
+            return;
+        }
+
+        self.paper_loading = true;
+        self.paper_message = format!("Downloading and verifying Paper {version} build {build_id}...");
+        cx.notify();
+        let target_directory = directory.clone();
+        let task = cx.background_spawn(async move {
+            let api = PaperApi::new()?;
+            api.create_server_files(&version, build_id, std::path::Path::new(&target_directory))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.paper_loading = false;
+                match result {
+                    Ok(build) => {
+                        let registration = app.backend.as_mut().ok_or_else(|| {
+                            "Paper files were installed, but the backend is offline; register this directory after reconnecting.".to_string()
+                        }).and_then(|backend| backend.register_server(&name, &directory));
+                        match registration {
+                            Ok(profile) => {
+                                app.server_profiles.push(profile);
+                                app.server_count = app.server_profiles.len();
+                                app.created_server_directory = Some(directory.clone());
+                                app.paper_message = format!(
+                                    "Paper {} build {} installed and verified. eula.txt was created with eula=false.",
+                                    version, build.id
+                                );
+                            }
+                            Err(error) => {
+                                app.created_server_directory = Some(directory.clone());
+                                app.paper_message = format!("Paper files installed, but profile registration failed: {error}");
+                            }
+                        }
+                    }
+                    Err(error) => app.paper_message = format!("Server creation failed: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn accept_server_eula(&mut self, cx: &mut Context<Self>) {
+        let Some(directory) = self.created_server_directory.as_ref() else {
+            self.paper_message = "Create a Paper server before accepting its EULA.".to_string();
+            cx.notify();
+            return;
+        };
+        let eula_path = std::path::Path::new(directory).join("eula.txt");
+        let temp_path = std::path::Path::new(directory).join(".eula.txt.bloodmc-tmp");
+        let content = "# By changing the setting below to TRUE you are indicating your agreement to the EULA (https://aka.ms/MinecraftEULA).\neula=true\n";
+        let result = std::fs::write(&temp_path, content)
+            .and_then(|_| std::fs::rename(&temp_path, &eula_path));
+        self.paper_message = match result {
+            Ok(()) => "EULA acceptance saved. You confirmed that you agree to the Minecraft EULA.".to_string(),
+            Err(error) => {
+                let _ = std::fs::remove_file(&temp_path);
+                format!("Could not update eula.txt: {error}")
+            }
+        };
+        cx.notify();
     }
 
     fn register_server(&mut self) {
@@ -323,6 +415,8 @@ impl Render for BloodMcApp {
         let paper_versions = self.paper_versions.clone();
         let paper_builds = self.paper_builds.clone();
         let paper_selected_version = self.paper_selected_version.clone();
+        let paper_selected_build = self.paper_selected_build;
+        let created_server_directory = self.created_server_directory.clone();
         let paper_loading = self.paper_loading;
         let paper_message = self.paper_message.clone();
 
@@ -421,13 +515,51 @@ impl Render for BloodMcApp {
                         .unwrap_or_else(|| "Select a Minecraft version to load its builds.".to_string())
                 ))
                 .children(paper_builds.iter().map(|build| {
+                    let build_id = build.id;
+                    let selected = paper_selected_build == Some(build_id);
                     div()
                         .p_2()
-                        .bg(rgb(0x222431))
+                        .bg(if selected { rgb(0x30264f) } else { rgb(0x222431) })
                         .rounded_md()
+                        .cursor_pointer()
                         .text_sm()
                         .text_color(if build.channel == "STABLE" { rgb(0x8ed6a2) } else { rgb(0xe4c17a) })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.paper_selected_build = Some(build_id);
+                            this.paper_message = format!("Selected Paper build {build_id}.");
+                            cx.notify();
+                        }))
                         .child(format!("Build {} · {}", build.id, build.channel))
+                }))
+                .child(
+                    div()
+                        .id("create-paper-server")
+                        .px_3()
+                        .py_2()
+                        .w(px(220.0))
+                        .bg(rgb(0x26734b))
+                        .hover(|style| style.bg(rgb(0x318d5e)))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(rgb(0xffffff))
+                        .on_click(cx.listener(|this, _, _, cx| this.create_paper_server(cx)))
+                        .child(if paper_loading { "Working..." } else { "Create Paper server" }),
+                )
+                .child(div().text_xs().text_color(rgb(0x9296a8)).child(
+                    "New servers start with eula=false. Read the Minecraft EULA before accepting it."
+                ))
+                .children(created_server_directory.iter().map(|_| {
+                    div()
+                        .id("accept-paper-eula")
+                        .px_3()
+                        .py_2()
+                        .w(px(240.0))
+                        .bg(rgb(0x7657e8))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(rgb(0xffffff))
+                        .on_click(cx.listener(|this, _, _, cx| this.accept_server_eula(cx)))
+                        .child("I accept the Minecraft EULA"),
                 }))
                 .child(
                     div()
