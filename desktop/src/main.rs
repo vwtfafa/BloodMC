@@ -297,7 +297,7 @@ impl Render for BloodMcApp {
                         .rounded_md()
                                         .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Name; cx.notify(); }))
                         .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER NAME"))
-                        .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_name_input.is_empty() { "e.g. Survival" } else { server_name_input.as_str() })),
+                        .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_name_input.is_empty() { "e.g. Survival".to_string() } else { server_name_input.clone() })),
                 )
                 .child(
                     div()
@@ -312,7 +312,7 @@ impl Render for BloodMcApp {
                         .rounded_md()
                         .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Directory; cx.notify(); }))
                         .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER DIRECTORY"))
-                        .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_directory_input.is_empty() { "e.g. C:\\Minecraft\\Survival" } else { server_directory_input.as_str() })),
+                        .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_directory_input.is_empty() { "e.g. C:\\Minecraft\\Survival".to_string() } else { server_directory_input.clone() })),
                 )
                 .child(
                     div()
