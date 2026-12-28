@@ -1,5 +1,9 @@
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
     cmp::Ordering,
     collections::HashMap,
     sync::Mutex,
@@ -87,6 +91,121 @@ impl PaperApi {
             .and_then(reqwest::blocking::Response::json::<Value>)
             .map_err(|error| format!("Paper API request failed: {error}"))?;
         parse_build(&value)
+    }
+
+    /// Downloads a freshly resolved Paper build into an empty directory,
+    /// verifies the published SHA-256, and writes an unaccepted EULA file.
+    pub fn create_server_files(
+        &self,
+        version: &str,
+        build_id: u64,
+        directory: &Path,
+    ) -> Result<PaperBuild, String> {
+        let build = self.resolve_build(version, build_id)?;
+        let file_name = Path::new(&build.download.name)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| "Paper API returned an invalid JAR filename.".to_string())?;
+        if file_name != build.download.name || file_name.is_empty() {
+            return Err("Paper API returned an unsafe JAR filename.".to_string());
+        }
+
+        let download_url = reqwest::Url::parse(&build.download.url)
+            .map_err(|error| format!("Paper API returned an invalid download URL: {error}"))?;
+        if download_url.scheme() != "https"
+            || download_url.host_str() != Some("fill-data.papermc.io")
+        {
+            return Err("Paper API returned an unexpected download host.".to_string());
+        }
+        if build.download.sha256.len() != 64
+            || !build.download.sha256.chars().all(|character| character.is_ascii_hexdigit())
+        {
+            return Err("Paper API returned an invalid SHA-256 checksum.".to_string());
+        }
+
+        if directory.exists() {
+            if !directory.is_dir() {
+                return Err("The selected server path is not a directory.".to_string());
+            }
+            let mut entries = fs::read_dir(directory)
+                .map_err(|error| format!("Could not inspect server directory: {error}"))?;
+            if entries.next().is_some() {
+                return Err("Choose an empty directory to create a new server.".to_string());
+            }
+        } else {
+            fs::create_dir_all(directory)
+                .map_err(|error| format!("Could not create server directory: {error}"))?;
+        }
+
+        let jar_path = directory.join(file_name);
+        let temp_path = directory.join(format!(".{file_name}.bloodmc-download"));
+        let mut response = self
+            .client
+            .get(download_url)
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|error| format!("Paper download failed: {error}"))?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .map_err(|error| format!("Could not create temporary JAR: {error}"))?;
+        if let Err(error) = std::io::copy(&mut response, &mut output) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(format!("Could not write Paper download: {error}"));
+        }
+        output
+            .flush()
+            .map_err(|error| format!("Could not flush Paper download: {error}"))?;
+        drop(output);
+
+        let metadata = fs::metadata(&temp_path)
+            .map_err(|error| format!("Could not inspect downloaded JAR: {error}"))?;
+        if let Some(expected_size) = build.download.size {
+            if metadata.len() != expected_size {
+                let _ = fs::remove_file(&temp_path);
+                return Err(format!(
+                    "Paper download size mismatch: expected {expected_size} bytes, got {}.",
+                    metadata.len()
+                ));
+            }
+        }
+
+        let mut file = File::open(&temp_path)
+            .map_err(|error| format!("Could not verify downloaded JAR: {error}"))?;
+        let mut hasher = Sha256::new();
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let read = file
+                .read(&mut buffer)
+                .map_err(|error| format!("Could not read downloaded JAR: {error}"))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        let actual_hash = format!("{:x}", hasher.finalize());
+        if !actual_hash.eq_ignore_ascii_case(&build.download.sha256) {
+            let _ = fs::remove_file(&temp_path);
+            return Err("Paper download failed SHA-256 verification; the server JAR was not installed.".to_string());
+        }
+
+        fs::rename(&temp_path, &jar_path)
+            .map_err(|error| format!("Could not install verified Paper JAR: {error}"))?;
+
+        let eula_path = directory.join("eula.txt");
+        let eula_temp = directory.join(".eula.txt.bloodmc-tmp");
+        if let Err(error) = fs::write(&eula_temp, "# By changing the setting below to TRUE you are indicating your agreement to the EULA (https://aka.ms/MinecraftEULA).\neula=false\n") {
+            let _ = fs::remove_file(&jar_path);
+            return Err(format!("Could not create EULA file: {error}"));
+        }
+        if let Err(error) = fs::rename(&eula_temp, &eula_path) {
+            let _ = fs::remove_file(&eula_temp);
+            let _ = fs::remove_file(&jar_path);
+            return Err(format!("Could not install EULA file: {error}"));
+        }
+
+        Ok(build)
     }
 
     fn get_json(&self, path: &str, ttl: Duration) -> Result<Value, String> {
