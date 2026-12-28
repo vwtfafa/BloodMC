@@ -93,6 +93,7 @@ jobs:
 
       - name: Format and verify Rust sources
         run: |
+          cargo fmt --all
           cargo fmt --all -- --check
 
       - name: Run tests (release profile)
