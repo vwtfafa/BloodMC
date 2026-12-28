@@ -326,7 +326,11 @@ impl ContentManager {
                 if world_name.contains('/') || world_name.contains('\\') || world_name == "." || world_name == ".." {
                     return Err("Invalid world name.".to_string());
                 }
-                root.join(world_name).join(kind.install_dir())
+                let world_dir = root.join(world_name);
+                if !world_dir.join("level.dat").is_file() {
+                    return Err("The selected datapack world does not exist or has no level.dat.".to_string());
+                }
+                world_dir.join(kind.install_dir())
             };
             directory.join(&filename)
         };
@@ -395,13 +399,12 @@ fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
             Some(backup)
         } else { None };
         backups.push((plan.target.clone(), backup));
+        committed.push(plan.target.clone());
         if let Err(error) = fs::rename(&staged[index], &plan.target) {
             rollback_files(&committed, &backups);
             let _ = fs::remove_dir_all(&transaction);
             return Err(format!("Could not replace {}: {error}", plan.target.display()));
         }
-        committed.push(plan.target.clone());
-
         let relative = relative_string(root, &plan.target)?;
         let record = InstalledContent {
             id: plan.record_id.clone(),
