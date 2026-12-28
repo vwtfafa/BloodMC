@@ -553,7 +553,7 @@ impl Render for BloodMcApp {
                         .cursor_pointer()
                         .text_color(rgb(0xffffff))
                         .on_click(cx.listener(|this, _, _, cx| this.accept_server_eula(cx)))
-                        .child("I accept the Minecraft EULA"),
+                        .child("I accept the Minecraft EULA")
                 }))
                 .child(
                     div()
