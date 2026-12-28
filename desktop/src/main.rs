@@ -66,10 +66,18 @@ impl BloodMcApp {
         match BackendClient::spawn() {
             Ok(mut backend) => match backend.health() {
                 Ok(status) => {
+                    let ready_event_received = backend
+                        .poll_events()
+                        .map(|events| events.iter().any(|event| event.event == "system.ready"))
+                        .unwrap_or(false);
                     let (server_profiles, detail) = match backend.servers() {
                         Ok(profiles) => (
                             profiles,
-                            "Blood backend connected and server registry loaded.".to_string(),
+                            if ready_event_received {
+                                "Blood backend ready event received; server registry loaded.".to_string()
+                            } else {
+                                "Blood backend connected and server registry loaded.".to_string()
+                            },
                         ),
                         Err(error) => (Vec::new(), error),
                     };
@@ -139,14 +147,31 @@ impl BloodMcApp {
         match self.backend.as_mut() {
             Some(backend) => match backend.register_server(&name, &directory) {
                 Ok(profile) => {
+                    let events = backend.poll_events().unwrap_or_default();
+                    let registered_event_received = events
+                        .iter()
+                        .any(|event| event.event == "server.registered");
                     self.server_profiles.push(profile);
                     self.server_count = self.server_profiles.len();
                     self.server_name_input.clear();
                     self.server_directory_input.clear();
                     self.active_input = InputTarget::None;
-                    self.detail = "Server profile registered. No server files were changed.".to_string();
+                    self.detail = if registered_event_received {
+                        "server.registered event received. Profile saved; no server files were changed.".to_string()
+                    } else {
+                        "Server profile registered. No server files were changed.".to_string()
+                    };
                 }
-                Err(error) => self.detail = error,
+                Err(error) => {
+                    let events = backend.poll_events().unwrap_or_default();
+                    let event_message = events
+                        .iter()
+                        .find(|event| event.event == "system.error")
+                        .and_then(|event| event.payload.get("message"))
+                        .and_then(|message| message.as_str())
+                        .map(str::to_owned);
+                    self.detail = event_message.unwrap_or(error);
+                },
             },
             None => self.detail = "Backend is offline. Start the Blood backend before registering servers.".to_string(),
         }
