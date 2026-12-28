@@ -6,6 +6,13 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerProfile {
+    pub id: u64,
+    pub name: String,
+    pub directory: String,
+}
+
 pub struct BackendClient {
     child: Child,
     stdin: ChildStdin,
@@ -120,13 +127,49 @@ impl BackendClient {
             .ok_or_else(|| "Backend health response had no status".to_string())
     }
 
-    pub fn server_count(&mut self) -> Result<usize, String> {
+    pub fn servers(&mut self) -> Result<Vec<ServerProfile>, String> {
         let result = self.request("server.list", None)?;
-        result
-            .as_array()
-            .map(|servers| servers.len())
-            .ok_or_else(|| "server.list did not return an array".to_string())
+        parse_server_profiles(&result)
     }
+
+    pub fn register_server(
+        &mut self,
+        name: &str,
+        directory: &str,
+    ) -> Result<ServerProfile, String> {
+        let result = self.request(
+            "server.register",
+            Some(json!({ "name": name, "directory": directory })),
+        )?;
+        parse_server_profile(&result)
+    }
+}
+
+fn parse_server_profiles(value: &Value) -> Result<Vec<ServerProfile>, String> {
+    let profiles = value
+        .as_array()
+        .ok_or_else(|| "server.list did not return an array".to_string())?;
+    profiles.iter().map(parse_server_profile).collect()
+}
+
+fn parse_server_profile(value: &Value) -> Result<ServerProfile, String> {
+    let id = value
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "Server profile did not contain a numeric id".to_string())?;
+    let name = value
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Server profile did not contain a name".to_string())?;
+    let directory = value
+        .get("directory")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Server profile did not contain a directory".to_string())?;
+    Ok(ServerProfile {
+        id,
+        name: name.to_owned(),
+        directory: directory.to_owned(),
+    })
 }
 
 impl Drop for BackendClient {
