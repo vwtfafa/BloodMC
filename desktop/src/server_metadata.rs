@@ -1,0 +1,179 @@
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::SystemTime,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerMetadata {
+    pub server_type: String,
+    pub minecraft_version: Option<String>,
+    pub jar_name: Option<String>,
+    pub plugin_count: usize,
+    pub has_server_properties: bool,
+    pub eula_accepted: bool,
+    pub worlds: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Fingerprint {
+    jar: Option<(String, u64, u128)>,
+    properties: Option<(u64, u128)>,
+    eula: Option<(u64, u128)>,
+    plugins: Option<(u64, u128)>,
+    world_markers: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct ServerMetadataScanner {
+    cache: Arc<Mutex<HashMap<PathBuf, (Fingerprint, ServerMetadata)>>>,
+}
+
+impl ServerMetadataScanner {
+    pub fn scan(&self, directory: &Path) -> Result<ServerMetadata, String> {
+        let canonical = directory.canonicalize()
+            .map_err(|error| format!("Could not open server directory: {error}"))?;
+        if !canonical.is_dir() {
+            return Err("The selected path is not a directory.".to_string());
+        }
+        let fingerprint = fingerprint(&canonical)?;
+        if let Ok(cache) = self.cache.lock() {
+            if let Some((cached_fingerprint, metadata)) = cache.get(&canonical) {
+                if cached_fingerprint == &fingerprint {
+                    return Ok(metadata.clone());
+                }
+            }
+        }
+        let metadata = inspect(&canonical, &fingerprint)?;
+        if let Ok(mut cache) = self.cache.lock() {
+            cache.insert(canonical, (fingerprint, metadata.clone()));
+        }
+        Ok(metadata)
+    }
+
+    pub fn invalidate(&self, directory: &Path) {
+        if let Ok(path) = directory.canonicalize() {
+            if let Ok(mut cache) = self.cache.lock() {
+                cache.remove(&path);
+            }
+        }
+    }
+}
+
+fn stamp(path: &Path) -> Option<(u64, u128)> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)
+        .duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    Some((metadata.len(), modified))
+}
+
+fn fingerprint(directory: &Path) -> Result<Fingerprint, String> {
+    let entries = fs::read_dir(directory)
+        .map_err(|error| format!("Could not inspect server directory: {error}"))?;
+    let mut jar = None;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("Could not read directory entry: {error}"))?;
+        let path = entry.path();
+        if path.is_file() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.to_ascii_lowercase().ends_with(".jar")
+                && !name.starts_with('.')
+                && !name.to_ascii_lowercase().contains("installer")
+            {
+                let (size, modified) = stamp(&path).unwrap_or_default();
+                if jar.as_ref().map(|(old_name, _, _): &(String, u64, u128)| name < *old_name).unwrap_or(true) {
+                    jar = Some((name, size, modified));
+                }
+            }
+        }
+    }
+    let properties = stamp(&directory.join("server.properties"));
+    let eula = stamp(&directory.join("eula.txt"));
+    let plugins = stamp(&directory.join("plugins"));
+    let mut world_markers = Vec::new();
+    for world in ["world", "world_nether", "world_the_end"] {
+        if directory.join(world).is_dir() {
+            world_markers.push(world.to_string());
+        }
+    }
+    Ok(Fingerprint { jar, properties, eula, plugins, world_markers })
+}
+
+fn inspect(directory: &Path, fingerprint: &Fingerprint) -> Result<ServerMetadata, String> {
+    let jar_name = fingerprint.jar.as_ref().map(|(name, _, _)| name.clone());
+    let (server_type, minecraft_version) = detect_jar(jar_name.as_deref());
+    let plugin_count = fs::read_dir(directory.join("plugins")).ok()
+        .map(|entries| entries.filter_map(Result::ok)
+            .filter(|entry| entry.path().is_file()
+                && entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jar")))
+            .count())
+        .unwrap_or(0);
+    let eula_accepted = fs::read_to_string(directory.join("eula.txt")).ok()
+        .is_some_and(|text| text.lines().any(|line| {
+            let line = line.trim();
+            !line.starts_with('#') && line.eq_ignore_ascii_case("eula=true")
+        }));
+    Ok(ServerMetadata {
+        server_type,
+        minecraft_version,
+        jar_name,
+        plugin_count,
+        has_server_properties: fingerprint.properties.is_some(),
+        eula_accepted,
+        worlds: fingerprint.world_markers.clone(),
+    })
+}
+
+fn detect_jar(name: Option<&str>) -> (String, Option<String>) {
+    let Some(name) = name else { return ("Unknown".to_string(), None) };
+    let lower = name.to_ascii_lowercase();
+    let server_type = if lower.starts_with("paper") { "Paper" }
+        else if lower.starts_with("purpur") { "Purpur" }
+        else if lower.starts_with("spigot") { "Spigot" }
+        else if lower.starts_with("craftbukkit") { "CraftBukkit" }
+        else if lower.starts_with("server") || lower.starts_with("minecraft_server") { "Vanilla" }
+        else { "Unknown" };
+    let version = name.split(|character: char| !character.is_ascii_digit() && character != '.')
+        .find(|part| part.matches('.').count() >= 1 && part.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .filter(|part| part.split('.').all(|segment| !segment.is_empty()))
+        .map(str::to_string);
+    (server_type.to_string(), version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{detect_jar, ServerMetadataScanner};
+    use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+
+    fn temp_dir() -> PathBuf {
+        let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("bloodmc-metadata-{id}"));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn detects_server_types_and_versions_from_jar_names() {
+        assert_eq!(detect_jar(Some("paper-1.21.4-232.jar")), ("Paper".into(), Some("1.21.4".into())));
+        assert_eq!(detect_jar(Some("purpur-1.20.6.jar")), ("Purpur".into(), Some("1.20.6".into())));
+        assert_eq!(detect_jar(Some("server.jar")), ("Vanilla".into(), None));
+    }
+
+    #[test]
+    fn scans_and_reuses_cached_metadata_until_files_change() {
+        let directory = temp_dir();
+        fs::write(directory.join("paper-1.21.4-232.jar"), b"jar").unwrap();
+        fs::write(directory.join("eula.txt"), "eula=true\n").unwrap();
+        fs::create_dir_all(directory.join("plugins")).unwrap();
+        fs::write(directory.join("plugins").join("Example.jar"), b"plugin").unwrap();
+        let scanner = ServerMetadataScanner::default();
+        let first = scanner.scan(&directory).unwrap();
+        assert_eq!(first.server_type, "Paper");
+        assert_eq!(first.minecraft_version.as_deref(), Some("1.21.4"));
+        assert!(first.eula_accepted);
+        assert_eq!(first.plugin_count, 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
