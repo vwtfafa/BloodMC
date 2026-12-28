@@ -307,16 +307,10 @@ impl BloodMcApp {
             return;
         };
         let eula_path = std::path::Path::new(directory).join("eula.txt");
-        let temp_path = std::path::Path::new(directory).join(".eula.txt.bloodmc-tmp");
         let content = "# By changing the setting below to TRUE you are indicating your agreement to the EULA (https://aka.ms/MinecraftEULA).\neula=true\n";
-        let result = std::fs::write(&temp_path, content)
-            .and_then(|_| std::fs::rename(&temp_path, &eula_path));
-        self.paper_message = match result {
+        self.paper_message = match std::fs::write(&eula_path, content) {
             Ok(()) => "EULA acceptance saved. You confirmed that you agree to the Minecraft EULA.".to_string(),
-            Err(error) => {
-                let _ = std::fs::remove_file(&temp_path);
-                format!("Could not update eula.txt: {error}")
-            }
+            Err(error) => format!("Could not update eula.txt: {error}"),
         };
         cx.notify();
     }
