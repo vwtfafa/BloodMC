@@ -275,7 +275,6 @@ impl Render for BloodMcApp {
                         .border_1()
                         .border_color(if active_input == InputTarget::Directory { rgb(0x8065e8) } else { rgb(0x383b4b) })
                         .rounded_md()
-                        .cursor_text()
                         .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Directory; cx.notify(); }))
                         .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER DIRECTORY"))
                         .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_directory_input.is_empty() { "e.g. C:\\Minecraft\\Survival" } else { server_directory_input.as_str() })),
