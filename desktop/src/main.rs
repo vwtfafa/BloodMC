@@ -663,6 +663,7 @@ impl Render for BloodMcApp {
                 .children(paper_versions.iter().map(|version| {
                     let version = version.clone();
                     let selected = paper_selected_version.as_deref() == Some(version.as_str());
+                    let selected_version = version.clone();
                     div()
                         .id(format!("paper-version-{version}"))
                         .p_2()
@@ -671,21 +672,10 @@ impl Render for BloodMcApp {
                         .cursor_pointer()
                         .text_sm()
                         .text_color(rgb(0xd8d9e2))
-                        {
-                            let selected_version = version.clone();
-                            div()
-                                .id(format!("paper-version-{version}"))
-                                .p_2()
-                                .bg(if selected { rgb(0x3a1821) } else { rgb(0x222431) })
-                                .rounded_md()
-                                .cursor_pointer()
-                                .text_sm()
-                                .text_color(rgb(0xd8d9e2))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.load_paper_builds(selected_version.clone(), cx);
-                                }))
-                                .child(version)
-                        }
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.load_paper_builds(selected_version.clone(), cx);
+                        }))
+                        .child(version)
                 }))
                 .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(
                     paper_selected_version
