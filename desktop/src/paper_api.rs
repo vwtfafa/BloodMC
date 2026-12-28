@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
     cmp::Ordering,
     collections::HashMap,
     sync::Mutex,
