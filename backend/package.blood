@@ -4,8 +4,8 @@ Package {
     toolchain: "0.0.25"
     src: "src"
     entry: "bloodmc_backend.main"
-    caps: [.Stdio]
-    test_caps: [.Stdio]
+    caps: [.Stdio, .Fs, .Env]
+    test_caps: [.Stdio, .Fs]
     deps: [
         Dep { name: "jsonrpc", source: .Blood }
     ]
