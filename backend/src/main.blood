@@ -208,15 +208,8 @@ priv fn serve() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { s
             if !payload.is_empty() {
                 let response = server.handle_bytes(payload)
                 let core = jsonrpc.Server.into_handler(move server)
-                let events = core.events.clone()
-                core.events.clear()
                 save_core(core, registry_path)?
                 server = jsonrpc.Server.new<Core>(core)
-                if !events.is_empty() {
-                    let encoded = std.json.encode<Vec<EventEnvelope>>(events)
-                    std.sys.Stdio.write_out(encoded)?
-                    std.sys.Stdio.write_out("\n")?
-                }
                 if response is .Some(response) {
                     std.sys.Stdio.write_out(response.view_of())?
                     std.sys.Stdio.write_out("\n")?
@@ -233,15 +226,8 @@ priv fn serve() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { s
     if !pending.is_empty() {
         let response = server.handle_bytes(pending.view_of())
         let core = jsonrpc.Server.into_handler(move server)
-        let events = core.events.clone()
-        core.events.clear()
         save_core(core, registry_path)?
         server = jsonrpc.Server.new<Core>(core)
-        if !events.is_empty() {
-            let encoded = std.json.encode<Vec<EventEnvelope>>(events)
-            std.sys.Stdio.write_out(encoded)?
-            std.sys.Stdio.write_out("\n")?
-        }
         if response is .Some(response) {
             std.sys.Stdio.write_out(response.view_of())?
             std.sys.Stdio.write_out("\n")?
