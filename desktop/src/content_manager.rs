@@ -392,7 +392,7 @@ impl ContentManager {
         if bytes.len() > MAX_DOWNLOAD_BYTES {
             return Err("Download exceeds the 256 MiB safety limit.".to_string());
         }
-        let actual_hash = format!("{:x}", Sha512::digest(&bytes));
+        let actual_hash = sha512_hex(&bytes);
         if actual_hash != expected_hash {
             return Err(format!("SHA-512 verification failed for {filename}; no files were changed."));
         }
@@ -462,7 +462,7 @@ fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
         let mut file = fs::File::create(&staged_path).map_err(|error| error.to_string())?;
         file.write_all(&plan.bytes).map_err(|error| error.to_string())?;
         file.sync_all().map_err(|error| error.to_string())?;
-        let verified = format!("{:x}", Sha512::digest(&fs::read(&staged_path).map_err(|error| error.to_string())?));
+        let verified = sha512_hex(&fs::read(&staged_path).map_err(|error| error.to_string())?);
         if verified != plan.hash {
             let _ = fs::remove_dir_all(&transaction);
             return Err("Staged file hash verification failed; transaction cancelled.".to_string());
@@ -670,6 +670,13 @@ fn read_datapack_metadata(path: &Path) -> (Option<String>, Option<u64>) {
 }
 
 fn registry_path(root: &Path) -> PathBuf { root.join(".bloodmc").join("managed-content.json") }
+fn sha512_hex(bytes: &[u8]) -> String {
+    let digest = Sha512::digest(bytes);
+    let mut output = String::with_capacity(digest.len() * 2);
+    for byte in digest { let _ = write!(&mut output, "{byte:02x}"); }
+    output
+}
+
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
 fn now_nanos() -> u128 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() }
 fn has_extension(path: &Path, extension: &str) -> bool {
