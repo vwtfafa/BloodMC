@@ -1,7 +1,9 @@
 mod ipc;
 mod paper_api;
+mod server_metadata;
 
 use paper_api::{PaperApi, PaperBuild};
+use server_metadata::{ServerMetadata, ServerMetadataScanner};
 
 use gpui::{
     App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, QuitMode,
@@ -69,6 +71,8 @@ struct BloodMcApp {
     created_server_directory: Option<String>,
     paper_loading: bool,
     paper_message: String,
+    metadata_scanner: ServerMetadataScanner,
+    detected_metadata: Option<ServerMetadata>,
 }
 
 impl BloodMcApp {
@@ -111,6 +115,10 @@ impl BloodMcApp {
                         created_server_directory: None,
                         paper_loading: false,
                         paper_message: String::new(),
+                    metadata_scanner: ServerMetadataScanner::default(),
+                    detected_metadata: None,
+                        metadata_scanner: ServerMetadataScanner::default(),
+                        detected_metadata: None,
                     }
                 },
                 Err(error) => Self {
@@ -300,6 +308,62 @@ impl BloodMcApp {
         }).detach();
     }
 
+    fn import_existing_server(&mut self, cx: &mut Context<Self>) {
+        if self.paper_loading {
+            return;
+        }
+        let name = self.server_name_input.trim().to_owned();
+        let directory = self.server_directory_input.trim().to_owned();
+        if name.is_empty() || directory.is_empty() {
+            self.paper_message = "Enter a server name and an existing server directory.".to_string();
+            cx.notify();
+            return;
+        }
+        self.paper_loading = true;
+        self.paper_message = "Scanning server directory and checking cached metadata...".to_string();
+        let scanner = self.metadata_scanner.clone();
+        let path = std::path::PathBuf::from(directory.clone());
+        cx.notify();
+        let task = cx.background_spawn(async move { scanner.scan(&path) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.paper_loading = false;
+                match result {
+                    Ok(metadata) => {
+                        let summary = format!(
+                            "{} · Minecraft {} · {} plugin JAR(s) · EULA {} · worlds: {}",
+                            metadata.server_type,
+                            metadata.minecraft_version.as_deref().unwrap_or("unknown"),
+                            metadata.plugin_count,
+                            if metadata.eula_accepted { "accepted" } else { "not accepted" },
+                            if metadata.worlds.is_empty() { "none detected".to_string() } else { metadata.worlds.join(", ") }
+                        );
+                        app.detected_metadata = Some(metadata);
+                        match app.backend.as_mut() {
+                            Some(backend) => match backend.register_server(&name, &directory) {
+                                Ok(profile) => {
+                                    if !app.server_profiles.iter().any(|existing| existing.directory == profile.directory) {
+                                        app.server_profiles.push(profile);
+                                    }
+                                    app.server_count = app.server_profiles.len();
+                                    app.paper_message = format!("Existing server imported. {summary}");
+                                }
+                                Err(error) => app.paper_message = format!("Scan complete ({summary}), but import failed: {error}"),
+                            },
+                            None => app.paper_message = format!("Scan complete ({summary}), but backend is offline."),
+                        }
+                    }
+                    Err(error) => {
+                        app.detected_metadata = None;
+                        app.paper_message = format!("Could not scan server directory: {error}");
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn accept_server_eula(&mut self, cx: &mut Context<Self>) {
         let Some(directory) = self.created_server_directory.as_ref() else {
             self.paper_message = "Create a Paper server before accepting its EULA.".to_string();
@@ -413,6 +477,7 @@ impl Render for BloodMcApp {
         let created_server_directory = self.created_server_directory.clone();
         let paper_loading = self.paper_loading;
         let paper_message = self.paper_message.clone();
+        let detected_metadata = self.detected_metadata.clone();
 
         let main_panel = if selected == Page::Dashboard {
             div()
@@ -487,6 +552,17 @@ impl Render for BloodMcApp {
                         .child(if paper_loading { "Loading Paper versions..." } else { "Load Paper versions" }),
                 )
                 .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(paper_message.clone()))
+                .children(detected_metadata.iter().map(|metadata| {
+                    let summary = format!(
+                        "Detected: {} · MC {} · {} plugin(s) · {}",
+                        metadata.server_type,
+                        metadata.minecraft_version.as_deref().unwrap_or("unknown"),
+                        metadata.plugin_count,
+                        if metadata.eula_accepted { "EULA accepted" } else { "EULA not accepted" }
+                    );
+                    div().p_3().bg(rgb(0x29191c)).border_1().border_color(rgb(0x77303a)).rounded_md()
+                        .text_sm().text_color(rgb(0xf0c4c8)).child(summary)
+                }))
                 .children(paper_versions.iter().map(|version| {
                     let version = version.clone();
                     let selected = paper_selected_version.as_deref() == Some(version.as_str());
@@ -584,6 +660,20 @@ impl Render for BloodMcApp {
                         .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Directory; cx.notify(); }))
                         .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER DIRECTORY"))
                         .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_directory_input.is_empty() { "e.g. C:\\Minecraft\\Survival".to_string() } else { server_directory_input.clone() })),
+                )
+                .child(
+                    div()
+                        .id("import-existing-server")
+                        .px_3()
+                        .py_2()
+                        .w(px(230.0))
+                        .bg(rgb(0x9b2638))
+                        .hover(|style| style.bg(rgb(0xb52f43)))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(rgb(0xffffff))
+                        .on_click(cx.listener(|this, _, _, cx| this.import_existing_server(cx)))
+                        .child(if paper_loading { "Scanning..." } else { "Scan & import existing server" }),
                 )
                 .child(
                     div()
