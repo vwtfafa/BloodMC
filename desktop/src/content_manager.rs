@@ -58,6 +58,9 @@ pub struct InstalledContent {
     pub filename: String,
     pub install_path: String,
     pub sha512: Option<String>,
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
+    pub dependencies: Vec<String>,
     pub installed_at: u64,
     pub managed: bool,
     pub update_available: bool,
@@ -76,6 +79,9 @@ struct DownloadPlan {
     project_slug: String,
     project_title: String,
     kind: ContentKind,
+    game_versions: Vec<String>,
+    loaders: Vec<String>,
+    dependencies: Vec<String>,
 }
 
 pub struct ContentManager {
@@ -158,6 +164,9 @@ impl ContentManager {
                     filename,
                     install_path: relative.clone(),
                     sha512: None,
+                    game_versions: Vec::new(),
+                    loaders: Vec::new(),
+                    dependencies: Vec::new(),
                     installed_at: 0,
                     managed: false,
                     update_available: false,
@@ -333,6 +342,21 @@ impl ContentManager {
         let files = chosen.get("files").and_then(Value::as_array).ok_or("Version has no files.")?;
         let file = files.iter().find(|file| file.get("primary").and_then(Value::as_bool) == Some(true)).unwrap_or(&files[0]);
         let filename = file.get("filename").and_then(Value::as_str).ok_or("Version file has no filename.")?.to_string();
+        if filename.is_empty() || filename == "." || filename == ".."
+            || filename.contains('/') || filename.contains('\\')
+            || Path::new(&filename).components().count() != 1
+        {
+            return Err("Modrinth returned an unsafe content filename.".to_string());
+        }
+        let game_versions = chosen.get("game_versions").and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        let loaders = chosen.get("loaders").and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        let dependencies = chosen.get("dependencies").and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(|value| value.get("project_id").and_then(Value::as_str).or_else(|| value.get("version_id").and_then(Value::as_str))).map(str::to_string).collect())
+            .unwrap_or_default();
         let url = file.get("url").and_then(Value::as_str).ok_or("Version file has no URL.")?;
         let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
         if parsed.scheme() != "https" || parsed.host_str() != Some("cdn.modrinth.com") {
@@ -393,6 +417,9 @@ impl ContentManager {
             project_slug: slug,
             project_title: title,
             kind,
+            game_versions,
+            loaders,
+            dependencies,
         })
     }
 }
@@ -459,6 +486,9 @@ fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
             filename: plan.filename.clone(),
             install_path: relative,
             sha512: Some(plan.hash.clone()),
+            game_versions: plan.game_versions.clone(),
+            loaders: plan.loaders.clone(),
+            dependencies: plan.dependencies.clone(),
             installed_at: now(),
             managed: true,
             update_available: false,
@@ -518,6 +548,9 @@ fn save_registry(root: &Path, records: &[InstalledContent]) -> Result<(), String
         "filename": record.filename,
         "install_path": record.install_path,
         "sha512": record.sha512,
+        "game_versions": record.game_versions,
+        "loaders": record.loaders,
+        "dependencies": record.dependencies,
         "installed_at": record.installed_at,
         "managed": record.managed
     })).collect();
@@ -560,6 +593,9 @@ fn parse_record(value: &Value) -> Result<InstalledContent, String> {
         filename: string("filename").ok_or("Registry item is missing filename.")?,
         install_path: string("install_path").ok_or("Registry item is missing install_path.")?,
         sha512: string("sha512"),
+        game_versions: value.get("game_versions").and_then(Value::as_array).map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
+        loaders: value.get("loaders").and_then(Value::as_array).map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
+        dependencies: value.get("dependencies").and_then(Value::as_array).map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
         installed_at: value.get("installed_at").and_then(Value::as_u64).unwrap_or(0),
         managed: value.get("managed").and_then(Value::as_bool).unwrap_or(false),
         update_available: false,
@@ -673,6 +709,9 @@ mod tests {
             filename: "Example.jar".into(),
             install_path: "plugins/Example.jar".into(),
             sha512: Some("deadbeef".into()),
+            game_versions: vec!["1.21.4".into()],
+            loaders: vec!["paper".into()],
+            dependencies: vec!["dep123".into()],
             installed_at: 123,
             managed: true,
             update_available: false,
