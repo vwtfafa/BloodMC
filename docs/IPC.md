@@ -17,7 +17,7 @@ Registration is metadata-only in BMC-001. The backend persists profiles as JSON 
 
 ## Events
 
-Asynchronous event delivery is not implemented in BMC-001. `protocol/events-schema.json` reserves an envelope for a later milestone.
+BMC-001 uses explicit event polling over JSON-RPC rather than an unsolicited stdout side-channel. The desktop polls after startup and profile operations; event payloads are validated against `protocol/events-schema.json`.
 
 ## Error handling
 
