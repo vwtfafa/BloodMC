@@ -237,7 +237,7 @@ impl ContentManager {
         loader: Option<&str>,
     ) -> Result<Vec<InstalledContent>, String> {
         let root = server.canonicalize().map_err(|error| error.to_string())?;
-        let mut records = load_registry(&root)?;
+        let mut records = self.inventory(&root)?;
         for record in records.iter_mut().filter(|record| record.managed) {
             let Some(project_id) = record.project_id.as_deref() else { continue };
             let url = format!("{API}/project/{project_id}/version");
