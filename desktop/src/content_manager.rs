@@ -1,0 +1,604 @@
+use reqwest::blocking::Client;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha512};
+use std::{
+    fs,
+    io::Write,
+    path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const API: &str = "https://api.modrinth.com/v2";
+const USER_AGENT: &str = "BloodMC/0.1.0 (https://github.com/vwtfafa/BloodMC)";
+const MAX_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentKind {
+    Plugin,
+    Datapack,
+}
+
+impl ContentKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Plugin => "plugin",
+            Self::Datapack => "datapack",
+        }
+    }
+
+    fn install_dir(self) -> &'static str {
+        match self {
+            Self::Plugin => "plugins",
+            Self::Datapack => "datapacks",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModrinthProject {
+    pub id: String,
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub downloads: u64,
+    pub icon_url: Option<String>,
+    pub kind: ContentKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledContent {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub project_slug: Option<String>,
+    pub project_title: String,
+    pub kind: ContentKind,
+    pub version_id: Option<String>,
+    pub version_number: Option<String>,
+    pub filename: String,
+    pub install_path: String,
+    pub sha512: Option<String>,
+    pub installed_at: u64,
+    pub managed: bool,
+    pub update_available: bool,
+}
+
+#[derive(Debug, Clone)]
+struct DownloadPlan {
+    record_id: String,
+    target: PathBuf,
+    filename: String,
+    bytes: Vec<u8>,
+    hash: String,
+    new_version_id: String,
+    new_version_number: String,
+    project_id: String,
+    project_slug: String,
+    project_title: String,
+    kind: ContentKind,
+}
+
+pub struct ContentManager {
+    client: Client,
+}
+
+impl ContentManager {
+    pub fn new() -> Result<Self, String> {
+        let client = Client::builder()
+            .user_agent(USER_AGENT)
+            .timeout(std::time::Duration::from_secs(45))
+            .build()
+            .map_err(|error| format!("Could not create Modrinth client: {error}"))?;
+        Ok(Self { client })
+    }
+
+    pub fn search(&self, query: &str, kind: ContentKind) -> Result<Vec<ModrinthProject>, String> {
+        let response = self.client
+            .get(format!("{API}/search"))
+            .query(&[("query", query), ("limit", "40")])
+            .send()
+            .map_err(|error| format!("Modrinth search failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Modrinth search returned an error: {error}"))?;
+        let body: Value = response.json()
+            .map_err(|error| format!("Could not read Modrinth search response: {error}"))?;
+        let hits = body.get("hits").and_then(Value::as_array)
+            .ok_or_else(|| "Modrinth search response did not contain project results.".to_string())?;
+        let mut results = Vec::new();
+        for hit in hits {
+            let types = hit.get("all_project_types").and_then(Value::as_array);
+            let matches = types.is_some_and(|values| values.iter().any(|value| value.as_str() == Some(kind.as_str())));
+            if !matches {
+                continue;
+            }
+            let Some(id) = hit.get("project_id").and_then(Value::as_str) else { continue };
+            let Some(slug) = hit.get("slug").and_then(Value::as_str) else { continue };
+            let title = hit.get("title").and_then(Value::as_str).unwrap_or(slug);
+            results.push(ModrinthProject {
+                id: id.to_string(),
+                slug: slug.to_string(),
+                title: title.to_string(),
+                description: hit.get("description").and_then(Value::as_str).unwrap_or("").to_string(),
+                downloads: hit.get("downloads").and_then(Value::as_u64).unwrap_or(0),
+                icon_url: hit.get("icon_url").and_then(Value::as_str).map(str::to_string),
+                kind,
+            });
+        }
+        Ok(results)
+    }
+
+    pub fn inventory(&self, server: &Path) -> Result<Vec<InstalledContent>, String> {
+        let root = server.canonicalize()
+            .map_err(|error| format!("Could not open server directory: {error}"))?;
+        if !root.is_dir() {
+            return Err("The selected server path is not a directory.".to_string());
+        }
+        let mut records = load_registry(&root)?;
+        let mut known_paths: Vec<String> = records.iter().map(|record| record.install_path.clone()).collect();
+
+        // Discover unmanaged plugin JARs as well as BloodMC-managed entries.
+        let plugins = root.join("plugins");
+        if plugins.is_dir() {
+            for entry in fs::read_dir(&plugins).map_err(|error| error.to_string())? {
+                let entry = entry.map_err(|error| error.to_string())?;
+                let path = entry.path();
+                if !path.is_file() || !has_extension(&path, "jar") { continue; }
+                let relative = relative_string(&root, &path)?;
+                if known_paths.iter().any(|known| known == &relative) { continue; }
+                let filename = entry.file_name().to_string_lossy().to_string();
+                records.push(InstalledContent {
+                    id: format!("unmanaged:{}", relative),
+                    project_id: None,
+                    project_slug: None,
+                    project_title: filename.trim_end_matches(".jar").to_string(),
+                    kind: ContentKind::Plugin,
+                    version_id: None,
+                    version_number: None,
+                    filename,
+                    install_path: relative.clone(),
+                    sha512: None,
+                    installed_at: 0,
+                    managed: false,
+                    update_available: false,
+                });
+                known_paths.push(relative);
+            }
+        }
+
+        // Scan datapack files and directories in each detected world's datapacks folder.
+        for world in discover_worlds(&root)? {
+            let datapacks = world.join("datapacks");
+            if !datapacks.is_dir() { continue; }
+            for entry in fs::read_dir(&datapacks).map_err(|error| error.to_string())? {
+                let entry = entry.map_err(|error| error.to_string())?;
+                let path = entry.path();
+                let is_pack = path.is_dir() || has_extension(&path, "zip");
+                if !is_pack { continue; }
+                let relative = relative_string(&root, &path)?;
+                if known_paths.iter().any(|known| known == &relative) { continue; }
+                let filename = entry.file_name().to_string_lossy().to_string();
+                records.push(InstalledContent {
+                    id: format!("unmanaged:{}", relative),
+                    project_id: None,
+                    project_slug: None,
+                    project_title: filename.trim_end_matches(".zip").to_string(),
+                    kind: ContentKind::Datapack,
+                    version_id: None,
+                    version_number: None,
+                    filename,
+                    install_path: relative.clone(),
+                    sha512: None,
+                    installed_at: 0,
+                    managed: false,
+                    update_available: false,
+                });
+                known_paths.push(relative);
+            }
+        }
+        records.sort_by(|a, b| a.kind.as_str().cmp(b.kind.as_str()).then(a.project_title.to_lowercase().cmp(&b.project_title.to_lowercase())));
+        Ok(records)
+    }
+
+    pub fn install(
+        &self,
+        server: &Path,
+        project_id: &str,
+        kind: ContentKind,
+        minecraft_version: Option<&str>,
+        loader: Option<&str>,
+        world: Option<&str>,
+    ) -> Result<InstalledContent, String> {
+        let root = server.canonicalize().map_err(|error| error.to_string())?;
+        let plan = self.resolve_download(&root, project_id, kind, minecraft_version, loader, world, None)?;
+        apply_batch(&root, vec![plan])?;
+        let records = load_registry(&root)?;
+        records.into_iter().find(|record| record.project_id.as_deref() == Some(project_id))
+            .ok_or_else(|| "Installed content was written, but its registry entry could not be reloaded.".to_string())
+    }
+
+    pub fn update_many(
+        &self,
+        server: &Path,
+        record_ids: &[String],
+        minecraft_version: Option<&str>,
+        loader: Option<&str>,
+    ) -> Result<usize, String> {
+        if record_ids.is_empty() {
+            return Err("Select at least one managed plugin or datapack to update.".to_string());
+        }
+        let root = server.canonicalize().map_err(|error| error.to_string())?;
+        let records = load_registry(&root)?;
+        let mut plans = Vec::new();
+        for id in record_ids {
+            let record = records.iter().find(|record| record.id == *id)
+                .ok_or_else(|| format!("Managed content record '{id}' was not found."))?;
+            if !record.managed {
+                return Err(format!("'{}' is not managed by BloodMC and cannot be updated automatically.", record.project_title));
+            }
+            let project_id = record.project_id.as_deref()
+                .ok_or_else(|| format!("'{}' has no Modrinth project ID.", record.project_title))?;
+            plans.push(self.resolve_download(
+                &root, project_id, record.kind, minecraft_version, loader,
+                world_from_path(&record.install_path), Some(record),
+            )?);
+        }
+        apply_batch(&root, plans.clone())?;
+        Ok(plans.len())
+    }
+
+    fn resolve_download(
+        &self,
+        root: &Path,
+        project_id: &str,
+        kind: ContentKind,
+        minecraft_version: Option<&str>,
+        loader: Option<&str>,
+        world: Option<&str>,
+        existing: Option<&InstalledContent>,
+    ) -> Result<DownloadPlan, String> {
+        if project_id.is_empty() || !project_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err("Invalid Modrinth project ID.".to_string());
+        }
+        let project_url = format!("{API}/project/{project_id}");
+        let project: Value = self.client.get(&project_url).send()
+            .map_err(|error| format!("Could not load Modrinth project: {error}"))?
+            .error_for_status().map_err(|error| error.to_string())?
+            .json().map_err(|error| error.to_string())?;
+        let slug = project.get("slug").and_then(Value::as_str).unwrap_or(project_id).to_string();
+        let title = project.get("title").and_then(Value::as_str).unwrap_or(&slug).to_string();
+
+        let versions_url = format!("{API}/project/{project_id}/version");
+        let versions: Vec<Value> = self.client.get(&versions_url).send()
+            .map_err(|error| format!("Could not load Modrinth versions: {error}"))?
+            .error_for_status().map_err(|error| error.to_string())?
+            .json().map_err(|error| error.to_string())?;
+        let chosen = versions.iter().find(|version| {
+            let game_ok = minecraft_version.map(|wanted| {
+                version.get("game_versions").and_then(Value::as_array)
+                    .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(wanted)))
+            }).unwrap_or(true);
+            let loader_ok = loader.map(|wanted| {
+                version.get("loaders").and_then(Value::as_array)
+                    .is_some_and(|values| values.iter().any(|value| value.as_str().is_some_and(|v| v.eq_ignore_ascii_case(wanted))))
+            }).unwrap_or(true);
+            let kind_ok = version.get("files").and_then(Value::as_array).is_some_and(|files| !files.is_empty());
+            game_ok && loader_ok && kind_ok
+        }).ok_or_else(|| "No Modrinth version matches the selected Minecraft version and loader.".to_string())?;
+        let version_id = chosen.get("id").and_then(Value::as_str).ok_or("Version response has no ID.")?.to_string();
+        let version_number = chosen.get("version_number").and_then(Value::as_str).unwrap_or("unknown").to_string();
+        if existing.and_then(|record| record.version_id.as_deref()) == Some(version_id.as_str()) {
+            return Err(format!("'{}' is already up to date.", title));
+        }
+        let files = chosen.get("files").and_then(Value::as_array).ok_or("Version has no files.")?;
+        let file = files.iter().find(|file| file.get("primary").and_then(Value::as_bool) == Some(true)).unwrap_or(&files[0]);
+        let filename = file.get("filename").and_then(Value::as_str).ok_or("Version file has no filename.")?.to_string();
+        let url = file.get("url").and_then(Value::as_str).ok_or("Version file has no URL.")?;
+        let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
+        if parsed.scheme() != "https" || parsed.host_str() != Some("cdn.modrinth.com") {
+            return Err("Refusing download: Modrinth file URL is not on the trusted HTTPS CDN.".to_string());
+        }
+        let expected_hash = file.get("hashes").and_then(|hashes| hashes.get("sha512"))
+            .and_then(Value::as_str).ok_or("Modrinth did not provide a SHA-512 hash; refusing unverified download.")?.to_ascii_lowercase();
+        let response = self.client.get(parsed).send()
+            .map_err(|error| format!("Download failed: {error}"))?
+            .error_for_status().map_err(|error| error.to_string())?;
+        if response.content_length().is_some_and(|size| size > MAX_DOWNLOAD_BYTES as u64) {
+            return Err("Download exceeds the 256 MiB safety limit.".to_string());
+        }
+        let bytes = response.bytes().map_err(|error| error.to_string())?.to_vec();
+        if bytes.len() > MAX_DOWNLOAD_BYTES {
+            return Err("Download exceeds the 256 MiB safety limit.".to_string());
+        }
+        let actual_hash = format!("{:x}", Sha512::digest(&bytes));
+        if actual_hash != expected_hash {
+            return Err(format!("SHA-512 verification failed for {filename}; no files were changed."));
+        }
+
+        let target = if let Some(record) = existing {
+            safe_join(root, &record.install_path)?
+        } else {
+            let directory = if kind == ContentKind::Plugin {
+                root.join(kind.install_dir())
+            } else {
+                let world_name = world.ok_or("Choose a world before installing a datapack.")?;
+                if world_name.contains('/') || world_name.contains('\\') || world_name == "." || world_name == ".." {
+                    return Err("Invalid world name.".to_string());
+                }
+                root.join(world_name).join(kind.install_dir())
+            };
+            directory.join(&filename)
+        };
+        let parent = target.parent().ok_or("Install target has no parent directory.")?;
+        fs::create_dir_all(parent).map_err(|error| format!("Could not create install directory: {error}"))?;
+        if !parent.canonicalize().map_err(|error| error.to_string())?.starts_with(root) {
+            return Err("Install path escapes the selected server directory.".to_string());
+        }
+        Ok(DownloadPlan {
+            record_id: existing.map(|record| record.id.clone()).unwrap_or_else(|| format!("modrinth:{project_id}")),
+            target,
+            filename,
+            bytes,
+            hash: actual_hash,
+            new_version_id: version_id,
+            new_version_number: version_number,
+            project_id: project_id.to_string(),
+            project_slug: slug,
+            project_title: title,
+            kind,
+        })
+    }
+}
+
+fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
+    if plans.is_empty() { return Err("There are no files to install.".to_string()); }
+    let mut targets = std::collections::HashSet::new();
+    for plan in &plans {
+        if !targets.insert(plan.target.clone()) {
+            return Err("The batch contains multiple updates targeting the same file.".to_string());
+        }
+        if plan.target.exists() && !plan.target.is_file() {
+            return Err(format!("Install target is not a regular file: {}", plan.target.display()));
+        }
+    }
+
+    let transaction = root.join(".bloodmc").join(format!("staging-{}", now()));
+    fs::create_dir_all(&transaction).map_err(|error| error.to_string())?;
+    let mut staged = Vec::new();
+    for (index, plan) in plans.iter().enumerate() {
+        let staged_path = transaction.join(format!("{index}.download"));
+        let mut file = fs::File::create(&staged_path).map_err(|error| error.to_string())?;
+        file.write_all(&plan.bytes).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        let verified = format!("{:x}", Sha512::digest(&fs::read(&staged_path).map_err(|error| error.to_string())?));
+        if verified != plan.hash {
+            let _ = fs::remove_dir_all(&transaction);
+            return Err("Staged file hash verification failed; transaction cancelled.".to_string());
+        }
+        staged.push(staged_path);
+    }
+
+    let mut registry = load_registry(root)?;
+    let registry_path = registry_path(root);
+    let mut backups: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut committed = Vec::new();
+    for (index, plan) in plans.iter().enumerate() {
+        let backup = if plan.target.exists() {
+            let backup = plan.target.with_file_name(format!(
+                "{}.bloodmc-backup-{}", plan.target.file_name().unwrap_or_default().to_string_lossy(), now()
+            ));
+            if let Err(error) = fs::copy(&plan.target, &backup) {
+                rollback_files(&committed, &backups);
+                let _ = fs::remove_dir_all(&transaction);
+                return Err(format!("Could not back up {}: {error}", plan.target.display()));
+            }
+            Some(backup)
+        } else { None };
+        backups.push((plan.target.clone(), backup));
+        if let Err(error) = fs::rename(&staged[index], &plan.target) {
+            rollback_files(&committed, &backups);
+            let _ = fs::remove_dir_all(&transaction);
+            return Err(format!("Could not replace {}: {error}", plan.target.display()));
+        }
+        committed.push(plan.target.clone());
+
+        let relative = relative_string(root, &plan.target)?;
+        let record = InstalledContent {
+            id: plan.record_id.clone(),
+            project_id: Some(plan.project_id.clone()),
+            project_slug: Some(plan.project_slug.clone()),
+            project_title: plan.project_title.clone(),
+            kind: plan.kind,
+            version_id: Some(plan.new_version_id.clone()),
+            version_number: Some(plan.new_version_number.clone()),
+            filename: plan.filename.clone(),
+            install_path: relative,
+            sha512: Some(plan.hash.clone()),
+            installed_at: now(),
+            managed: true,
+            update_available: false,
+        };
+        if let Some(existing) = registry.iter_mut().find(|entry| entry.id == plan.record_id) {
+            *existing = record;
+        } else {
+            registry.push(record);
+        }
+    }
+
+    if let Err(error) = save_registry(root, &registry) {
+        rollback_files(&committed, &backups);
+        let _ = fs::remove_dir_all(&transaction);
+        return Err(format!("Could not save managed-content registry; installed files were rolled back: {error}"));
+    }
+    let _ = fs::remove_dir_all(&transaction);
+    // Keep backup files after success so the user can manually restore previous versions.
+    let _ = registry_path;
+    Ok(())
+}
+
+fn rollback_files(committed: &[PathBuf], backups: &[(PathBuf, Option<PathBuf>)]) {
+    for target in committed.iter().rev() {
+        if let Some((_, Some(backup))) = backups.iter().find(|(path, _)| path == target) {
+            let restore = target.with_extension("bloodmc-restore.tmp");
+            if fs::copy(backup, &restore).is_ok() {
+                let _ = fs::rename(restore, target);
+            }
+        } else {
+            let _ = fs::remove_file(target);
+        }
+    }
+}
+
+fn load_registry(root: &Path) -> Result<Vec<InstalledContent>, String> {
+    let path = registry_path(root);
+    if !path.exists() { return Ok(Vec::new()); }
+    let text = fs::read_to_string(path).map_err(|error| format!("Could not read managed-content registry: {error}"))?;
+    let value: Value = serde_json::from_str(&text).map_err(|error| format!("Managed-content registry is invalid JSON: {error}"))?;
+    let entries = value.get("items").and_then(Value::as_array).ok_or("Managed-content registry has no items array.")?;
+    entries.iter().map(parse_record).collect()
+}
+
+fn save_registry(root: &Path, records: &[InstalledContent]) -> Result<(), String> {
+    let directory = root.join(".bloodmc");
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let path = registry_path(root);
+    let temp = directory.join("managed-content.json.tmp");
+    let items: Vec<Value> = records.iter().map(|record| json!({
+        "id": record.id,
+        "project_id": record.project_id,
+        "project_slug": record.project_slug,
+        "project_title": record.project_title,
+        "kind": record.kind.as_str(),
+        "version_id": record.version_id,
+        "version_number": record.version_number,
+        "filename": record.filename,
+        "install_path": record.install_path,
+        "sha512": record.sha512,
+        "installed_at": record.installed_at,
+        "managed": record.managed
+    })).collect();
+    let data = serde_json::to_vec_pretty(&json!({"schema_version": 1, "items": items}))
+        .map_err(|error| error.to_string())?;
+    let mut file = fs::File::create(&temp).map_err(|error| error.to_string())?;
+    file.write_all(&data).map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())?;
+    fs::rename(&temp, &path).map_err(|error| format!("Could not atomically save registry: {error}"))?;
+    Ok(())
+}
+
+fn parse_record(value: &Value) -> Result<InstalledContent, String> {
+    let string = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+    let kind = match string("kind").as_deref() {
+        Some("plugin") => ContentKind::Plugin,
+        Some("datapack") => ContentKind::Datapack,
+        _ => return Err("Managed-content registry contains an unknown content type.".to_string()),
+    };
+    Ok(InstalledContent {
+        id: string("id").ok_or("Registry item is missing id.")?,
+        project_id: string("project_id"),
+        project_slug: string("project_slug"),
+        project_title: string("project_title").unwrap_or_else(|| "Unknown".to_string()),
+        kind,
+        version_id: string("version_id"),
+        version_number: string("version_number"),
+        filename: string("filename").ok_or("Registry item is missing filename.")?,
+        install_path: string("install_path").ok_or("Registry item is missing install_path.")?,
+        sha512: string("sha512"),
+        installed_at: value.get("installed_at").and_then(Value::as_u64).unwrap_or(0),
+        managed: value.get("managed").and_then(Value::as_bool).unwrap_or(false),
+        update_available: false,
+    })
+}
+
+fn registry_path(root: &Path) -> PathBuf { root.join(".bloodmc").join("managed-content.json") }
+fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
+fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension().is_some_and(|value| value.eq_ignore_ascii_case(extension))
+}
+fn relative_string(root: &Path, path: &Path) -> Result<String, String> {
+    let relative = path.strip_prefix(root).map_err(|_| "Content path is outside the server directory.")?;
+    Ok(relative.to_string_lossy().replace('\\', "/"))
+}
+fn safe_join(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let path = Path::new(relative);
+    if path.components().any(|component| !matches!(component, Component::Normal(_))) {
+        return Err("Registry contains an unsafe install path.".to_string());
+    }
+    let joined = root.join(path);
+    if !joined.starts_with(root) { return Err("Registry path escapes server directory.".to_string()); }
+    Ok(joined)
+}
+fn discover_worlds(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut worlds = Vec::new();
+    for entry in fs::read_dir(root).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.path().is_dir() && entry.path().join("level.dat").is_file() {
+            worlds.push(entry.path());
+        }
+    }
+    Ok(worlds)
+}
+fn world_from_path(path: &str) -> Option<&str> {
+    let mut parts = path.split('/');
+    let first = parts.next()?;
+    let second = parts.next()?;
+    (second == "datapacks").then_some(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+
+    fn temp_dir() -> PathBuf {
+        let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("bloodmc-content-{id}"));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn registry_round_trips_managed_records() {
+        let root = temp_dir();
+        let record = InstalledContent {
+            id: "modrinth:abc123".into(),
+            project_id: Some("abc123".into()),
+            project_slug: Some("example".into()),
+            project_title: "Example".into(),
+            kind: ContentKind::Plugin,
+            version_id: Some("version1".into()),
+            version_number: Some("1.0.0".into()),
+            filename: "Example.jar".into(),
+            install_path: "plugins/Example.jar".into(),
+            sha512: Some("deadbeef".into()),
+            installed_at: 123,
+            managed: true,
+            update_available: false,
+        };
+        save_registry(&root, &[record.clone()]).unwrap();
+        let loaded = load_registry(&root).unwrap();
+        assert_eq!(loaded, vec![record]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn inventory_finds_unmanaged_plugins_and_datapacks() {
+        let root = temp_dir();
+        fs::create_dir_all(root.join("plugins")).unwrap();
+        fs::write(root.join("plugins/Other.jar"), b"jar").unwrap();
+        fs::create_dir_all(root.join("world/datapacks")).unwrap();
+        fs::write(root.join("world/level.dat"), b"world").unwrap();
+        fs::write(root.join("world/datapacks/Pack.zip"), b"zip").unwrap();
+        let manager = ContentManager::new().unwrap();
+        let entries = manager.inventory(&root).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|entry| entry.kind == ContentKind::Plugin && !entry.managed));
+        assert!(entries.iter().any(|entry| entry.kind == ContentKind::Datapack && !entry.managed));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_paths_that_escape_server_root() {
+        let root = temp_dir();
+        assert!(safe_join(&root, "../outside.jar").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
