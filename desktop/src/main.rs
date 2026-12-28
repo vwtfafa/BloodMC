@@ -1,6 +1,7 @@
 mod ipc;
 mod paper_api;
 mod server_metadata;
+mod content_manager;
 
 use paper_api::{PaperApi, PaperBuild};
 use server_metadata::{ServerMetadata, ServerMetadataScanner};
