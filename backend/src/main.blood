@@ -133,7 +133,7 @@ priv fn serve() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
-        serve()
+        serve()?
     }
 }
 
