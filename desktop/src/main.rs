@@ -202,6 +202,15 @@ impl BloodMcApp {
                 detected_metadata: None,
                 loading_frame: 0,
                 update_confirmed_stopped: false,
+                content_query: String::new(),
+                content_world: "world".to_string(),
+                content_kind: ContentKind::Plugin,
+                content_server_directory: String::new(),
+                content_results: Vec::new(),
+                installed_content: Vec::new(),
+                selected_content_ids: Vec::new(),
+                content_message: "Select a server, then scan its installed content.".to_string(),
+                content_loading: false,
             },
         }
     }
@@ -532,6 +541,173 @@ impl BloodMcApp {
             },
             None => self.detail = "Backend is offline. Start the Blood backend before registering servers.".to_string(),
         }
+    }
+
+
+    fn scan_content_inventory(&mut self, cx: &mut Context<Self>) {
+        if self.content_loading { return; }
+        let directory = if self.content_server_directory.is_empty() {
+            self.server_profiles.first().map(|profile| profile.directory.clone()).unwrap_or_default()
+        } else { self.content_server_directory.clone() };
+        if directory.is_empty() {
+            self.content_message = "Register or import a server before scanning plugins.".to_string();
+            cx.notify();
+            return;
+        }
+        self.content_server_directory = directory.clone();
+        self.content_loading = true;
+        self.content_message = "Scanning plugins and world datapacks...".to_string();
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            ContentManager::new()?.inventory(std::path::Path::new(&directory))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.content_loading = false;
+                match result {
+                    Ok(items) => {
+                        app.content_message = format!("Found {} installed plugin(s) and datapack(s).", items.len());
+                        app.installed_content = items;
+                        app.selected_content_ids.clear();
+                    }
+                    Err(error) => app.content_message = format!("Inventory scan failed: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn search_modrinth(&mut self, cx: &mut Context<Self>) {
+        if self.content_loading { return; }
+        let query = self.content_query.trim().to_owned();
+        let kind = self.content_kind;
+        self.content_loading = true;
+        self.content_message = format!("Searching Modrinth for {} projects...", kind.as_str());
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            ContentManager::new()?.search(&query, kind)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.content_loading = false;
+                match result {
+                    Ok(items) => {
+                        app.content_message = format!("Found {} project candidate(s).", items.len());
+                        app.content_results = items;
+                    }
+                    Err(error) => app.content_message = format!("Modrinth search failed: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn install_modrinth_project(&mut self, project_id: String, kind: ContentKind, cx: &mut Context<Self>) {
+        if self.content_loading { return; }
+        let directory = if self.content_server_directory.is_empty() {
+            self.server_profiles.first().map(|profile| profile.directory.clone()).unwrap_or_default()
+        } else { self.content_server_directory.clone() };
+        if directory.is_empty() {
+            self.content_message = "Select a server before installing content.".to_string();
+            cx.notify();
+            return;
+        }
+        let world = self.content_world.trim().to_owned();
+        let scanner = self.metadata_scanner.clone();
+        let path = std::path::PathBuf::from(directory.clone());
+        self.content_loading = true;
+        self.content_message = "Resolving a compatible version and verifying its SHA-512 hash...".to_string();
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let metadata = scanner.scan(&path)?;
+            let loader = match metadata.server_type.as_str() {
+                "Paper" => Some("paper"),
+                "Purpur" => Some("purpur"),
+                "Spigot" => Some("spigot"),
+                "CraftBukkit" => Some("bukkit"),
+                _ => None,
+            };
+            let manager = ContentManager::new()?;
+            manager.install(
+                &path,
+                &project_id,
+                kind,
+                metadata.minecraft_version.as_deref(),
+                loader,
+                if kind == ContentKind::Datapack { Some(world.as_str()) } else { None },
+            )?;
+            manager.inventory(&path)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.content_loading = false;
+                match result {
+                    Ok(items) => {
+                        app.installed_content = items;
+                        app.selected_content_ids.clear();
+                        app.content_message = "Content installed and verified successfully.".to_string();
+                    }
+                    Err(error) => app.content_message = format!("Installation failed: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn toggle_content_selection(&mut self, id: String) {
+        if self.selected_content_ids.iter().any(|selected| selected == &id) {
+            self.selected_content_ids.retain(|selected| selected != &id);
+        } else {
+            self.selected_content_ids.push(id);
+        }
+    }
+
+    fn update_selected_content(&mut self, cx: &mut Context<Self>) {
+        if self.content_loading { return; }
+        if self.selected_content_ids.is_empty() {
+            self.content_message = "Select one or more BloodMC-managed entries first.".to_string();
+            cx.notify();
+            return;
+        }
+        let directory = self.content_server_directory.clone();
+        let selected = self.selected_content_ids.clone();
+        let scanner = self.metadata_scanner.clone();
+        let path = std::path::PathBuf::from(directory);
+        self.content_loading = true;
+        self.content_message = format!("Preparing {} update(s); downloads are verified before replacement...", selected.len());
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let metadata = scanner.scan(&path)?;
+            let loader = match metadata.server_type.as_str() {
+                "Paper" => Some("paper"),
+                "Purpur" => Some("purpur"),
+                "Spigot" => Some("spigot"),
+                "CraftBukkit" => Some("bukkit"),
+                _ => None,
+            };
+            let manager = ContentManager::new()?;
+            let count = manager.update_many(&path, &selected, metadata.minecraft_version.as_deref(), loader)?;
+            let inventory = manager.inventory(&path)?;
+            Ok::<_, String>((count, inventory))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.content_loading = false;
+                match result {
+                    Ok((count, items)) => {
+                        app.installed_content = items;
+                        app.selected_content_ids.clear();
+                        app.content_message = format!("{count} update(s) installed successfully; previous files are backed up.");
+                    }
+                    Err(error) => app.content_message = format!("Batch update cancelled or rolled back: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn handle_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
