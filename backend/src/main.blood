@@ -1,0 +1,154 @@
+namespace bloodmc_backend
+
+@derive(std.Json)
+priv struct HealthResult {
+    pub status: str,
+    pub version: str,
+}
+
+@derive(std.Json)
+priv struct RegisterParams {
+    pub name: str,
+    pub directory: str,
+}
+
+@derive(std.Json)
+priv struct GetParams {
+    pub id: u64,
+}
+
+@derive(std.Json)
+priv struct ServerProfile {
+    pub id: u64,
+    pub name: str,
+    pub directory: str,
+}
+
+priv struct Core {
+    servers: Vec<ServerProfile>,
+    next_id: u64,
+}
+
+impl jsonrpc.Handler for Core {
+    fn call(mut h: Self, req: jsonrpc.RequestView, mut out: jsonrpc.ResultWriter) fails { jsonrpc.RpcError } {
+        if req.method_eq("system.health") {
+            out.value<HealthResult>(HealthResult { status: "ok", version: "0.1.0" })
+            return
+        }
+
+        if req.method_eq("server.list") {
+            out.value<Vec<ServerProfile>>(h.servers.clone())
+            return
+        }
+
+        if req.method_eq("server.register") {
+            let params: RegisterParams = req.decode_params<RegisterParams>()?
+            if params.name.trim().is_empty() || params.directory.trim().is_empty() {
+                fail jsonrpc.RpcError.invalid_params("name and directory must not be empty")
+            }
+            for existing in h.servers {
+                if existing.directory == params.directory {
+                    fail jsonrpc.RpcError.invalid_params("that directory is already registered")
+                }
+            }
+            let profile = ServerProfile {
+                id: h.next_id,
+                name: params.name,
+                directory: params.directory,
+            }
+            h.next_id += 1
+            h.servers.push(profile.clone())
+            out.value<ServerProfile>(profile)
+            return
+        }
+
+        if req.method_eq("server.get") {
+            let params: GetParams = req.decode_params<GetParams>()?
+            for existing in h.servers {
+                if existing.id == params.id {
+                    out.value<ServerProfile>(existing.clone())
+                    return
+                }
+            }
+            out.null()
+            return
+        }
+
+        fail jsonrpc.RpcError.method_not_found()
+    }
+
+    fn notify(mut _h: Self, _req: jsonrpc.RequestView) {}
+}
+
+/// Reads newline-delimited JSON-RPC requests until stdin closes. stdout is protocol-only.
+priv fn serve() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let server = jsonrpc.Server.new<Core>(Core { servers: [], next_id: 1 })
+    let pending = std.bytes.Bytes.with_capacity(4096)
+
+    loop {
+        let chunk = std.bytes.Bytes.with_capacity(4096)
+        let read = std.sys.Stdio.read_in(mut chunk)?
+        if read == 0 {
+            break
+        }
+        pending.push_bytes(chunk.view_of())
+
+        loop {
+            let all = pending.view_of()
+            let newline = std.bytes.find_byte(all, 0, all.len, '\n')
+            if newline == all.len {
+                break
+            }
+
+            let payload = pending.view_range(0, newline)
+            if !payload.is_empty() {
+                if let .Some(response) = server.handle_bytes(payload) {
+                    std.sys.Stdio.write_out(response.view_of())?
+                    std.sys.Stdio.write_out("\n")?
+                }
+            }
+
+            let tail = pending.view_range(newline + 1, pending.len())
+            let rest = std.bytes.Bytes.with_capacity(tail.len)
+            rest.push_bytes(tail)
+            pending = move rest
+        }
+    }
+
+    if !pending.is_empty() {
+        if let .Some(response) = server.handle_bytes(pending.view_of()) {
+            std.sys.Stdio.write_out(response.view_of())?
+            std.sys.Stdio.write_out("\n")?
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        serve()
+    }
+}
+
+test "health returns the backend version" {
+    let server = jsonrpc.Server.new<Core>(Core { servers: [], next_id: 1 })
+    let response = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"system.health\"}") ?? ""
+    assert response.contains("\"status\":\"ok\"")
+    assert response.contains("\"version\":\"0.1.0\"")
+}
+
+test "server registration is returned by list and get" {
+    let server = jsonrpc.Server.new<Core>(Core { servers: [], next_id: 1 })
+    let registered = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server.register\",\"params\":{\"name\":\"Local Paper\",\"directory\":\"C:/Minecraft/Test\"}}") ?? ""
+    assert registered.contains("\"id\":1")
+    let listed = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"server.list\"}") ?? ""
+    assert listed.contains("Local Paper")
+    let fetched = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"server.get\",\"params\":{\"id\":1}}") ?? ""
+    assert fetched.contains("C:/Minecraft/Test")
+}
+
+test "unknown methods return method not found" {
+    let server = jsonrpc.Server.new<Core>(Core { servers: [], next_id: 1 })
+    let response = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"unknown\"}") ?? ""
+    assert response.contains("\"code\":-32601")
+}
