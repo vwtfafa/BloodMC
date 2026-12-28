@@ -2,23 +2,23 @@
 
 ## BMC-001 — Desktop Bootstrap
 
-- [ ] Verify the Blood compiler, language syntax, and supported filesystem/process/JSON APIs.
-- [ ] Verify current GPUI APIs and Windows 11 support; pin compatible dependencies.
-- [ ] Create the GPUI desktop shell and working navigation.
-- [ ] Implement the Blood backend startup and health endpoint.
-- [ ] Implement newline-delimited JSON-RPC over stdin/stdout.
-- [ ] Integrate process startup, health checks, errors, and disconnect handling.
-- [ ] Add protocol and integration tests.
-- [ ] Document exact verified toolchain versions and build/test commands.
+- [x] Pin GPUI crates together at 0.3.0 and use the official standalone application pattern.
+- [x] Pin Blood compiler 0.0.25 and declare the official JSON-RPC package dependency.
+- [x] Create the GPUI desktop shell and working navigation.
+- [x] Implement the Blood backend health endpoint and in-memory server registry.
+- [x] Implement newline-delimited JSON-RPC over stdin/stdout.
+- [x] Integrate desktop process startup, health checks, and server-list refresh.
+- [ ] Pass the first GitHub Actions Blood and Windows GPUI build/test runs.
+- [ ] Verify a local end-to-end run on Windows 11 with the Blood backend executable.
 
-**Out of scope:** Modrinth, MCP, real server lifecycle operations, and modifications to existing Minecraft servers.
+**Out of scope:** Modrinth, MCP, real server lifecycle operations, persistence, and modifications to existing Minecraft servers.
 
 ## BMC-002 — Minecraft Core
 
-- [ ] Register Paper server profiles.
+- [ ] Register Paper server profiles with filesystem validation.
 - [ ] Start and stop servers through the backend.
 - [ ] Stream console output and report process status.
-- [ ] Validate paths and process ownership.
+- [ ] Validate process ownership and graceful shutdown.
 
 ## BMC-003 — Modrinth
 
