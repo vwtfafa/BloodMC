@@ -54,6 +54,7 @@ jobs:
         working-directory: backend
         run: |
           blood --version
+          blood pkg lock
           blood check
           blood test
 
