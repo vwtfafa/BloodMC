@@ -2,6 +2,7 @@ use reqwest::blocking::Client;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
+    fmt::Write as FmtWrite,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -130,7 +131,7 @@ impl AppUpdater {
         if bytes.len() as u64 != update.size {
             return Err(format!("Download size mismatch: expected {} bytes, received {}.", update.size, bytes.len()));
         }
-        let actual_hash = format!("{:x}", Sha256::digest(&bytes));
+        let actual_hash = sha256_hex(&bytes);
         if actual_hash != update.sha256 {
             return Err("SHA-256 verification failed. The current BloodMC installation was not changed.".into());
         }
@@ -146,9 +147,16 @@ impl AppUpdater {
     }
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut output = String::with_capacity(digest.len() * 2);
+    for byte in digest { let _ = write!(&mut output, "{byte:02x}"); }
+    output
+}
+
 fn hash_file(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(sha256_hex(&bytes))
 }
 
 fn ps_quote(path: &Path) -> String {
