@@ -619,13 +619,17 @@ fn parse_record(value: &Value) -> Result<InstalledContent, String> {
 fn read_plugin_metadata(path: &Path) -> (Option<String>, Option<String>) {
     let file = match fs::File::open(path) { Ok(file) => file, Err(_) => return (None, None) };
     let mut archive = match ZipArchive::new(file) { Ok(archive) => archive, Err(_) => return (None, None) };
+    let metadata_name = if archive.file_names().any(|name| name == "paper-plugin.yml") {
+        "paper-plugin.yml"
+    } else if archive.file_names().any(|name| name == "plugin.yml") {
+        "plugin.yml"
+    } else {
+        return (None, None);
+    };
     let mut content = String::new();
-    let read_result = match archive.by_name("paper-plugin.yml") {
+    let read_result = match archive.by_name(metadata_name) {
         Ok(mut metadata_file) => metadata_file.read_to_string(&mut content),
-        Err(_) => match archive.by_name("plugin.yml") {
-            Ok(mut metadata_file) => metadata_file.read_to_string(&mut content),
-            Err(_) => return (None, None),
-        },
+        Err(_) => return (None, None),
     };
     if read_result.is_err() { return (None, None); }
     let field = |key: &str| content.lines().find_map(|line| {
