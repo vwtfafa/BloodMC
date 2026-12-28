@@ -9,15 +9,15 @@ The Rust desktop sends one request and reads one response at a time. The Blood b
 ## Implemented methods
 
 - `system.health` — returns backend status and version.
-- `server.list` — returns the in-memory server profile array.
-- `server.register` — accepts `{ "name": "...", "directory": "..." }`, validates non-empty fields and rejects duplicate directories, then returns the new profile.
+- `server.list` — returns the registered server profile array loaded from the persistent registry.
+- `server.register` — accepts `{ "name": "...", "directory": "..." }`, validates non-empty fields and rejects duplicate directories, persists the updated registry, then returns the new profile.
 - `server.get` — accepts `{ "id": 1 }` and returns a profile or JSON null.
 
-Registration is metadata-only in BMC-001. The backend does not verify that a directory exists, start a process, or modify server files.
+Registration is metadata-only in BMC-001. The backend persists profiles as JSON using Blood's filesystem capability. Set `BLOODMC_DATA_DIR` to choose the data directory; the default is `.bloodmc` relative to the backend working directory. The backend does not verify that a directory exists, start a process, or modify server files.
 
 ## Events
 
-Asynchronous event delivery is not implemented yet. `protocol/events-schema.json` reserves an envelope for a later milestone.
+Asynchronous event delivery is not implemented in BMC-001. `protocol/events-schema.json` reserves an envelope for a later milestone.
 
 ## Error handling
 
