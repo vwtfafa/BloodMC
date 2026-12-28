@@ -2,6 +2,7 @@ use reqwest::blocking::Client;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha512};
 use std::{
+    fmt::Write as _,
     fs,
     io::{Read, Write},
     path::{Component, Path, PathBuf},
