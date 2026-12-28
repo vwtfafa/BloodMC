@@ -339,10 +339,12 @@ impl ContentManager {
                 version.get("game_versions").and_then(Value::as_array)
                     .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(wanted)))
             }).unwrap_or(true);
-            let loader_ok = loader.map(|wanted| {
-                version.get("loaders").and_then(Value::as_array)
-                    .is_some_and(|values| values.iter().any(|value| value.as_str().is_some_and(|v| v.eq_ignore_ascii_case(wanted))))
-            }).unwrap_or(true);
+            let loader_ok = if kind == ContentKind::Datapack { true } else {
+                loader.map(|wanted| {
+                    version.get("loaders").and_then(Value::as_array)
+                        .is_some_and(|values| values.iter().any(|value| value.as_str().is_some_and(|v| v.eq_ignore_ascii_case(wanted))))
+                }).unwrap_or(true)
+            };
             let kind_ok = version.get("files").and_then(Value::as_array).is_some_and(|files| !files.is_empty());
             game_ok && loader_ok && kind_ok
         }).ok_or_else(|| "No Modrinth version matches the selected Minecraft version and loader.".to_string())?;
