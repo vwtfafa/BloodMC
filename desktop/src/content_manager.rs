@@ -99,9 +99,13 @@ impl ContentManager {
     }
 
     pub fn search(&self, query: &str, kind: ContentKind) -> Result<Vec<ModrinthProject>, String> {
+        let mut search_url = reqwest::Url::parse(&format!("{API}/search"))
+            .map_err(|error| format!("Invalid Modrinth search URL: {error}"))?;
+        search_url.query_pairs_mut()
+            .append_pair("query", query)
+            .append_pair("limit", "40");
         let response = self.client
-            .get(format!("{API}/search"))
-            .query(&[("query", query), ("limit", "40")])
+            .get(search_url)
             .send()
             .map_err(|error| format!("Modrinth search failed: {error}"))?
             .error_for_status()
