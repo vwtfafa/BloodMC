@@ -1,7 +1,7 @@
 mod ipc;
 mod paper_api;
 
-use paper_api::PaperApi;
+use paper_api::{PaperApi, PaperBuild};
 
 use gpui::{
     App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, QuitMode,
@@ -63,6 +63,8 @@ struct BloodMcApp {
     server_directory_input: String,
     active_input: InputTarget,
     paper_versions: Vec<String>,
+    paper_builds: Vec<PaperBuild>,
+    paper_selected_version: Option<String>,
     paper_loading: bool,
     paper_message: String,
 }
@@ -99,6 +101,10 @@ impl BloodMcApp {
                         server_directory_input: String::new(),
                         active_input: InputTarget::None,
                         paper_versions: Vec::new(),
+
+                        paper_builds: Vec::new(),
+
+                        paper_selected_version: None,
                         paper_loading: false,
                         paper_message: String::new(),
                     }
@@ -114,6 +120,10 @@ impl BloodMcApp {
                     server_directory_input: String::new(),
                     active_input: InputTarget::None,
                     paper_versions: Vec::new(),
+
+                    paper_builds: Vec::new(),
+
+                    paper_selected_version: None,
                     paper_loading: false,
                     paper_message: String::new(),
                 },
@@ -129,6 +139,10 @@ impl BloodMcApp {
                 server_directory_input: String::new(),
                 active_input: InputTarget::None,
                 paper_versions: Vec::new(),
+
+                paper_builds: Vec::new(),
+
+                paper_selected_version: None,
                 paper_loading: false,
                 paper_message: String::new(),
             },
@@ -175,6 +189,40 @@ impl BloodMcApp {
                     Err(error) => {
                         app.paper_message = format!("Paper API error: {error}");
                     }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn load_paper_builds(&mut self, version: String, cx: &mut Context<Self>) {
+        if self.paper_loading {
+            return;
+        }
+        self.paper_selected_version = Some(version.clone());
+        self.paper_builds.clear();
+        self.paper_loading = true;
+        self.paper_message = format!("Loading Paper builds for {version}...");
+        cx.notify();
+
+        let task = cx.background_spawn(async move {
+            let api = PaperApi::new()?;
+            api.builds(&version)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.paper_loading = false;
+                match result {
+                    Ok(builds) => {
+                        app.paper_message = format!(
+                            "Loaded {} builds for {}.",
+                            builds.len(),
+                            app.paper_selected_version.as_deref().unwrap_or("Paper")
+                        );
+                        app.paper_builds = builds;
+                    }
+                    Err(error) => app.paper_message = format!("Paper API error: {error}"),
                 }
                 cx.notify();
             });
@@ -273,6 +321,8 @@ impl Render for BloodMcApp {
         let server_directory_input = self.server_directory_input.clone();
         let active_input = self.active_input;
         let paper_versions = self.paper_versions.clone();
+        let paper_builds = self.paper_builds.clone();
+        let paper_selected_version = self.paper_selected_version.clone();
         let paper_loading = self.paper_loading;
         let paper_message = self.paper_message.clone();
 
@@ -350,13 +400,34 @@ impl Render for BloodMcApp {
                 )
                 .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(paper_message.clone()))
                 .children(paper_versions.iter().map(|version| {
+                    let version = version.clone();
+                    let selected = paper_selected_version.as_deref() == Some(version.as_str());
+                    div()
+                        .p_2()
+                        .bg(if selected { rgb(0x30264f) } else { rgb(0x222431) })
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(rgb(0xd8d9e2))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.load_paper_builds(version.clone(), cx);
+                        }))
+                        .child(version)
+                }))
+                .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(
+                    paper_selected_version
+                        .as_ref()
+                        .map(|version| format!("Builds for {version}"))
+                        .unwrap_or_else(|| "Select a Minecraft version to load its builds.".to_string())
+                ))
+                .children(paper_builds.iter().map(|build| {
                     div()
                         .p_2()
                         .bg(rgb(0x222431))
                         .rounded_md()
                         .text_sm()
-                        .text_color(rgb(0xd8d9e2))
-                        .child(version.clone())
+                        .text_color(if build.channel == "STABLE" { rgb(0x8ed6a2) } else { rgb(0xe4c17a) })
+                        .child(format!("Build {} · {}", build.id, build.channel))
                 }))
                 .child(
                     div()
