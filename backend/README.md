@@ -18,8 +18,20 @@ The backend reserves stdout for JSON-RPC responses. Diagnostics belong on stderr
 ## Implemented methods
 
 - `system.health` — backend status and version.
-- `server.list` — list in-memory server profiles.
-- `server.register` — register a profile in memory (does not inspect or modify its directory).
+- `system.events.poll` — return and clear queued backend lifecycle events.
+- `server.list` — list persisted server profiles.
+- `server.register` — validate required profile fields and register a profile; duplicate directories are rejected.
 - `server.get` — retrieve a profile by ID.
 
-The initial registry is intentionally in-memory. Persistence and actual Paper process management are out of scope for BMC-001.
+## Persistence
+
+The registry is stored as JSON in `servers.json` under the data directory.
+
+- Set `BLOODMC_DATA_DIR` to choose a data directory.
+- If unset, the backend uses `.bloodmc` relative to its working directory.
+- The registry stores profile IDs, names, directories, and the next ID.
+- The backend does not yet inspect the selected directory or create, start, stop, or update Minecraft server files. Those operations are planned for later milestones.
+
+## Event model
+
+Events are queued in the backend and retrieved by polling `system.events.poll`. Current events include `system.ready`, `system.error`, and `server.registered`. This is polling over JSON-RPC, not an unsolicited streaming channel.
