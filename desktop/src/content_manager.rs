@@ -239,13 +239,19 @@ impl ContentManager {
             }
             let project_id = record.project_id.as_deref()
                 .ok_or_else(|| format!("'{}' has no Modrinth project ID.", record.project_title))?;
-            plans.push(self.resolve_download(
+            match self.resolve_download(
                 &root, project_id, record.kind, minecraft_version, loader,
                 world_from_path(&record.install_path), Some(record),
-            )?);
+            ) {
+                Ok(plan) => plans.push(plan),
+                Err(error) if error.contains("is already up to date") => {}
+                Err(error) => return Err(error),
+            }
         }
-        apply_batch(&root, plans.clone())?;
-        Ok(plans.len())
+        if plans.is_empty() { return Ok(0); }
+        let count = plans.len();
+        apply_batch(&root, plans)?;
+        Ok(count)
     }
 
     fn resolve_download(
@@ -532,9 +538,14 @@ fn read_plugin_metadata(path: &Path) -> (Option<String>, Option<String>) {
     let file = match fs::File::open(path) { Ok(file) => file, Err(_) => return (None, None) };
     let mut archive = match ZipArchive::new(file) { Ok(archive) => archive, Err(_) => return (None, None) };
     let mut content = String::new();
-    let mut metadata_file = archive.by_name("paper-plugin.yml").or_else(|_| archive.by_name("plugin.yml"));
-    if metadata_file.as_mut().is_err() { return (None, None); }
-    if metadata_file.as_mut().unwrap().read_to_string(&mut content).is_err() { return (None, None); }
+    let read_result = match archive.by_name("paper-plugin.yml") {
+        Ok(mut metadata_file) => metadata_file.read_to_string(&mut content),
+        Err(_) => match archive.by_name("plugin.yml") {
+            Ok(mut metadata_file) => metadata_file.read_to_string(&mut content),
+            Err(_) => return (None, None),
+        },
+    };
+    if read_result.is_err() { return (None, None); }
     let field = |key: &str| content.lines().find_map(|line| {
         let (name, value) = line.split_once(':')?;
         if name.trim() != key { return None; }
