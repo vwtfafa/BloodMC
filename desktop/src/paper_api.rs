@@ -291,7 +291,7 @@ impl PaperApi {
             return Err(format!("Could not install update; previous JAR was restored: {error}"));
         }
         let marker = directory.join(".bloodmc-paper-build");
-        if let Err(error) = fs::write(&marker, format!("{jar_name}|{}\\n", fresh.id)) {
+        if let Err(error) = fs::write(&marker, format!("{jar_name}|{}\n", fresh.id)) {
             let _ = fs::remove_file(&target);
             let _ = fs::rename(&backup, &target);
             return Err(format!("Could not save installed build metadata; previous JAR was restored: {error}"));
