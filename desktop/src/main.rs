@@ -8,7 +8,7 @@ use server_metadata::{ServerMetadata, ServerMetadataScanner};
 use gpui::{
     App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, QuitMode,
     Keystroke, Render, StatefulInteractiveElement, Styled, TaskExt, Window, WindowBounds, WindowOptions, div,
-    px, rgb, size,
+    px, rgb, size, Timer,
 };
 use gpui_platform::application;
 use ipc::{BackendClient, ServerProfile};
@@ -73,6 +73,7 @@ struct BloodMcApp {
     paper_message: String,
     metadata_scanner: ServerMetadataScanner,
     detected_metadata: Option<ServerMetadata>,
+    loading_frame: usize,
 }
 
 impl BloodMcApp {
@@ -117,8 +118,7 @@ impl BloodMcApp {
                         paper_message: String::new(),
                     metadata_scanner: ServerMetadataScanner::default(),
                     detected_metadata: None,
-                        metadata_scanner: ServerMetadataScanner::default(),
-                        detected_metadata: None,
+                    loading_frame: 0,
                     }
                 },
                 Err(error) => Self {
@@ -140,6 +140,8 @@ impl BloodMcApp {
                     created_server_directory: None,
                     paper_loading: false,
                     paper_message: String::new(),
+                    metadata_scanner: ServerMetadataScanner::default(),
+                    detected_metadata: None,
                 },
             },
             Err(error) => Self {
@@ -161,6 +163,8 @@ impl BloodMcApp {
                 created_server_directory: None,
                 paper_loading: false,
                 paper_message: String::new(),
+                metadata_scanner: ServerMetadataScanner::default(),
+                detected_metadata: None,
             },
         }
     }
@@ -181,11 +185,33 @@ impl BloodMcApp {
         }
     }
 
+    fn start_loading_animation(&mut self, cx: &mut Context<Self>) {
+        self.loading_frame = 0;
+        cx.spawn(async move |this, cx| {
+            loop {
+                Timer::after(Duration::from_millis(140)).await;
+                let keep_running = this.update(cx, |app, cx| {
+                    if !app.paper_loading {
+                        false
+                    } else {
+                        app.loading_frame = (app.loading_frame + 1) % 4;
+                        cx.notify();
+                        true
+                    }
+                }).unwrap_or(false);
+                if !keep_running {
+                    break;
+                }
+            }
+        }).detach();
+    }
+
     fn load_paper_versions(&mut self, cx: &mut Context<Self>) {
         if self.paper_loading {
             return;
         }
         self.paper_loading = true;
+        self.start_loading_animation(cx);
         self.paper_message = "Loading Paper versions from the official API...".to_string();
         cx.notify();
 
@@ -219,6 +245,7 @@ impl BloodMcApp {
         self.paper_selected_build = None;
         self.paper_builds.clear();
         self.paper_loading = true;
+        self.start_loading_animation(cx);
         self.paper_message = format!("Loading Paper builds for {version}...");
         cx.notify();
 
@@ -320,6 +347,7 @@ impl BloodMcApp {
             return;
         }
         self.paper_loading = true;
+        self.start_loading_animation(cx);
         self.paper_message = "Scanning server directory and checking cached metadata...".to_string();
         let scanner = self.metadata_scanner.clone();
         let path = std::path::PathBuf::from(directory.clone());
@@ -476,6 +504,7 @@ impl Render for BloodMcApp {
         let paper_selected_build = self.paper_selected_build;
         let created_server_directory = self.created_server_directory.clone();
         let paper_loading = self.paper_loading;
+        let loading_frame = self.loading_frame;
         let paper_message = self.paper_message.clone();
         let detected_metadata = self.detected_metadata.clone();
 
@@ -511,8 +540,8 @@ impl Render for BloodMcApp {
                                 .py_2()
                                 .mt_2()
                                 .w(px(150.0))
-                                .bg(rgb(0x7657e8))
-                                .hover(|style| style.bg(rgb(0x886cf0)))
+                                .bg(rgb(0xa51f35))
+                                .hover(|style| style.bg(rgb(0xc12b43)))
                                 .rounded_md()
                                 .cursor_pointer()
                                 .text_color(rgb(0xffffff))
@@ -541,15 +570,15 @@ impl Render for BloodMcApp {
                         .px_3()
                         .py_2()
                         .w(px(220.0))
-                        .bg(rgb(0x315b8f))
-                        .hover(|style| style.bg(rgb(0x3c70aa)))
+                        .bg(rgb(0x8f2032))
+                        .hover(|style| style.bg(rgb(0xb52f43)))
                         .rounded_md()
                         .cursor_pointer()
                         .text_color(rgb(0xffffff))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.load_paper_versions(cx);
                         }))
-                        .child(if paper_loading { "Loading Paper versions..." } else { "Load Paper versions" }),
+                        .child(if paper_loading { ["◴ Loading Paper versions", "◷ Loading Paper versions", "◶ Loading Paper versions", "◵ Loading Paper versions"][loading_frame] } else { "Load Paper versions" }),
                 )
                 .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(paper_message.clone()))
                 .children(detected_metadata.iter().map(|metadata| {
@@ -568,7 +597,7 @@ impl Render for BloodMcApp {
                     let selected = paper_selected_version.as_deref() == Some(version.as_str());
                     div()
                         .p_2()
-                        .bg(if selected { rgb(0x30264f) } else { rgb(0x222431) })
+                        .bg(if selected { rgb(0x3a1821) } else { rgb(0x222431) })
                         .rounded_md()
                         .cursor_pointer()
                         .text_sm()
@@ -589,7 +618,7 @@ impl Render for BloodMcApp {
                     let selected = paper_selected_build == Some(build_id);
                     div()
                         .p_2()
-                        .bg(if selected { rgb(0x30264f) } else { rgb(0x222431) })
+                        .bg(if selected { rgb(0x3a1821) } else { rgb(0x222431) })
                         .rounded_md()
                         .cursor_pointer()
                         .text_sm()
@@ -613,7 +642,7 @@ impl Render for BloodMcApp {
                         .cursor_pointer()
                         .text_color(rgb(0xffffff))
                         .on_click(cx.listener(|this, _, _, cx| this.create_paper_server(cx)))
-                        .child(if paper_loading { "Working..." } else { "Create Paper server" }),
+                        .child(if paper_loading { ["◴ Working...", "◷ Working...", "◶ Working...", "◵ Working..."][loading_frame] } else { "Create Paper server" }),
                 )
                 .child(div().text_xs().text_color(rgb(0x9296a8)).child(
                     "New servers start with eula=false. Read the Minecraft EULA before accepting it."
@@ -624,7 +653,7 @@ impl Render for BloodMcApp {
                         .px_3()
                         .py_2()
                         .w(px(240.0))
-                        .bg(rgb(0x7657e8))
+                        .bg(rgb(0xa51f35))
                         .rounded_md()
                         .cursor_pointer()
                         .text_color(rgb(0xffffff))
@@ -638,9 +667,9 @@ impl Render for BloodMcApp {
                         .flex_col()
                         .gap_1()
                         .p_3()
-                        .bg(if active_input == InputTarget::Name { rgb(0x30264f) } else { rgb(0x222431) })
+                        .bg(if active_input == InputTarget::Name { rgb(0x3a1821) } else { rgb(0x222431) })
                         .border_1()
-                        .border_color(if active_input == InputTarget::Name { rgb(0x8065e8) } else { rgb(0x383b4b) })
+                        .border_color(if active_input == InputTarget::Name { rgb(0xd43b52) } else { rgb(0x383b4b) })
                         .rounded_md()
                                         .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Name; cx.notify(); }))
                         .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER NAME"))
@@ -653,9 +682,9 @@ impl Render for BloodMcApp {
                         .flex_col()
                         .gap_1()
                         .p_3()
-                        .bg(if active_input == InputTarget::Directory { rgb(0x30264f) } else { rgb(0x222431) })
+                        .bg(if active_input == InputTarget::Directory { rgb(0x3a1821) } else { rgb(0x222431) })
                         .border_1()
-                        .border_color(if active_input == InputTarget::Directory { rgb(0x8065e8) } else { rgb(0x383b4b) })
+                        .border_color(if active_input == InputTarget::Directory { rgb(0xd43b52) } else { rgb(0x383b4b) })
                         .rounded_md()
                         .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Directory; cx.notify(); }))
                         .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER DIRECTORY"))
@@ -673,7 +702,7 @@ impl Render for BloodMcApp {
                         .cursor_pointer()
                         .text_color(rgb(0xffffff))
                         .on_click(cx.listener(|this, _, _, cx| this.import_existing_server(cx)))
-                        .child(if paper_loading { "Scanning..." } else { "Scan & import existing server" }),
+                        .child(if paper_loading { ["◴ Scanning...", "◷ Scanning...", "◶ Scanning...", "◵ Scanning..."][loading_frame] } else { "Scan & import existing server" }),
                 )
                 .child(
                     div()
@@ -681,8 +710,8 @@ impl Render for BloodMcApp {
                         .px_3()
                         .py_2()
                         .w(px(180.0))
-                        .bg(rgb(0x7657e8))
-                        .hover(|style| style.bg(rgb(0x886cf0)))
+                        .bg(rgb(0xa51f35))
+                        .hover(|style| style.bg(rgb(0xc12b43)))
                         .rounded_md()
                         .cursor_pointer()
                         .text_color(rgb(0xffffff))
@@ -734,7 +763,7 @@ impl Render for BloodMcApp {
                             .items_center()
                             .gap_2()
                             .child(div().text_xl().text_color(rgb(0xffffff)).child("Blood"))
-                            .child(div().text_xl().text_color(rgb(0x9a80ff)).child("MC")),
+                            .child(div().text_xl().text_color(rgb(0xe04a60)).child("MC")),
                     )
                     .child(div().text_xs().text_color(rgb(0x777b8e)).child("PAPER SERVER MANAGER"))
                     .child(
@@ -744,48 +773,48 @@ impl Render for BloodMcApp {
                             .gap_1()
                             .child(
                                 div().id("nav-dashboard").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Dashboard { rgb(0x30264f) } else { rgb(0x171820) })
-                                    .text_color(if selected == Page::Dashboard { rgb(0xd5caff) } else { rgb(0xa1a4b3) })
+                                    .bg(if selected == Page::Dashboard { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .text_color(if selected == Page::Dashboard { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Dashboard; cx.notify(); }))
                                     .child("Dashboard"),
                             )
                             .child(
                                 div().id("nav-servers").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Servers { rgb(0x30264f) } else { rgb(0x171820) })
-                                    .text_color(if selected == Page::Servers { rgb(0xd5caff) } else { rgb(0xa1a4b3) })
+                                    .bg(if selected == Page::Servers { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .text_color(if selected == Page::Servers { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Servers; cx.notify(); }))
                                     .child("Servers"),
                             )
                             .child(
                                 div().id("nav-plugins").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Plugins { rgb(0x30264f) } else { rgb(0x171820) })
-                                    .text_color(if selected == Page::Plugins { rgb(0xd5caff) } else { rgb(0xa1a4b3) })
+                                    .bg(if selected == Page::Plugins { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .text_color(if selected == Page::Plugins { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Plugins; cx.notify(); }))
                                     .child("Plugins"),
                             )
                             .child(
                                 div().id("nav-console").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Console { rgb(0x30264f) } else { rgb(0x171820) })
-                                    .text_color(if selected == Page::Console { rgb(0xd5caff) } else { rgb(0xa1a4b3) })
+                                    .bg(if selected == Page::Console { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .text_color(if selected == Page::Console { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Console; cx.notify(); }))
                                     .child("Console"),
                             )
                             .child(
                                 div().id("nav-backups").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Backups { rgb(0x30264f) } else { rgb(0x171820) })
-                                    .text_color(if selected == Page::Backups { rgb(0xd5caff) } else { rgb(0xa1a4b3) })
+                                    .bg(if selected == Page::Backups { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .text_color(if selected == Page::Backups { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Backups; cx.notify(); }))
                                     .child("Backups"),
                             )
                             .child(
                                 div().id("nav-settings").px_3().py_2().rounded_md()
-                                    .bg(if selected == Page::Settings { rgb(0x30264f) } else { rgb(0x171820) })
-                                    .text_color(if selected == Page::Settings { rgb(0xd5caff) } else { rgb(0xa1a4b3) })
+                                    .bg(if selected == Page::Settings { rgb(0x3a1821) } else { rgb(0x171820) })
+                                    .text_color(if selected == Page::Settings { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Settings; cx.notify(); }))
                                     .child("Settings"),
@@ -821,7 +850,7 @@ impl Render for BloodMcApp {
                                     .bg(rgb(0x222431))
                                     .rounded_md()
                                     .text_sm()
-                                    .text_color(rgb(0xb9aaff))
+                                    .text_color(rgb(0xffa8b5))
                                     .child(connection),
                             ),
                     )
