@@ -48,7 +48,7 @@ jobs:
       - name: Set up pinned Blood toolchain
         uses: anomalyco/blood/.github/actions/setup-blood@v0.0.25
         with:
-          workdir: backend
+          working-directory: backend
 
       - name: Check Blood source
         working-directory: backend
