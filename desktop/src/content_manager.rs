@@ -450,7 +450,7 @@ fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
         }
     }
 
-    let transaction = root.join(".bloodmc").join(format!("staging-{}", now()));
+    let transaction = root.join(".bloodmc").join(format!("staging-{}", now_nanos()));
     fs::create_dir_all(&transaction).map_err(|error| error.to_string())?;
     let mut staged = Vec::new();
     for (index, plan) in plans.iter().enumerate() {
@@ -472,7 +472,7 @@ fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
     for (index, plan) in plans.iter().enumerate() {
         let backup = if plan.target.exists() {
             let backup = plan.target.with_file_name(format!(
-                "{}.bloodmc-backup-{}", plan.target.file_name().unwrap_or_default().to_string_lossy(), now()
+                "{}.bloodmc-backup-{}", plan.target.file_name().unwrap_or_default().to_string_lossy(), now_nanos()
             ));
             if let Err(error) = fs::rename(&plan.target, &backup) {
                 rollback_files(&committed, &backups);
@@ -664,6 +664,7 @@ fn read_datapack_metadata(path: &Path) -> (Option<String>, Option<u64>) {
 
 fn registry_path(root: &Path) -> PathBuf { root.join(".bloodmc").join("managed-content.json") }
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
+fn now_nanos() -> u128 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() }
 fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension().is_some_and(|value| value.eq_ignore_ascii_case(extension))
 }
