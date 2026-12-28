@@ -197,7 +197,7 @@ test "server registry persists across backend restarts" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("data")?
         let core = Core {
-            servers: [ServerProfile { id: 1, name: "Persisted".to_string(), directory: "C:/Minecraft/Persisted".to_string() }],
+            servers: [ServerProfile { id: 1, name: "Persisted", directory: "C:/Minecraft/Persisted" }],
             next_id: 2,
         }
         save_core(core, "data/servers.json")?
