@@ -2,11 +2,18 @@ mod ipc;
 
 use gpui::{
     App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, QuitMode,
-    Render, StatefulInteractiveElement, Styled, TaskExt, Window, WindowBounds, WindowOptions, div,
+    Keystroke, Render, StatefulInteractiveElement, Styled, TaskExt, Window, WindowBounds, WindowOptions, div,
     px, rgb, size,
 };
 use gpui_platform::application;
-use ipc::BackendClient;
+use ipc::{BackendClient, ServerProfile};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputTarget {
+    None,
+    Name,
+    Directory,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -48,6 +55,10 @@ struct BloodMcApp {
     connection: String,
     detail: String,
     server_count: usize,
+    server_profiles: Vec<ServerProfile>,
+    server_name_input: String,
+    server_directory_input: String,
+    active_input: InputTarget,
 }
 
 impl BloodMcApp {
@@ -60,6 +71,10 @@ impl BloodMcApp {
                     connection: format!("Connected · {status}"),
                     detail: "Blood backend responded to system.health.".to_string(),
                     server_count: 0,
+                    server_profiles: Vec::new(),
+                    server_name_input: String::new(),
+                    server_directory_input: String::new(),
+                    active_input: InputTarget::None,
                 },
                 Err(error) => Self {
                     page: Page::Dashboard,
@@ -67,6 +82,10 @@ impl BloodMcApp {
                     connection: "Backend unavailable".to_string(),
                     detail: error,
                     server_count: 0,
+                    server_profiles: Vec::new(),
+                    server_name_input: String::new(),
+                    server_directory_input: String::new(),
+                    active_input: InputTarget::None,
                 },
             },
             Err(error) => Self {
@@ -75,15 +94,20 @@ impl BloodMcApp {
                 connection: "Backend offline".to_string(),
                 detail: error,
                 server_count: 0,
+                server_profiles: Vec::new(),
+                server_name_input: String::new(),
+                server_directory_input: String::new(),
+                active_input: InputTarget::None,
             },
         }
     }
 
     fn refresh_servers(&mut self) {
         match self.backend.as_mut() {
-            Some(backend) => match backend.server_count() {
-                Ok(count) => {
-                    self.server_count = count;
+            Some(backend) => match backend.servers() {
+                Ok(profiles) => {
+                    self.server_count = profiles.len();
+                    self.server_profiles = profiles;
                     self.detail = "Server registry refreshed successfully.".to_string();
                 }
                 Err(error) => self.detail = error,
@@ -92,6 +116,67 @@ impl BloodMcApp {
                 self.detail = "Backend is offline. Build it with blood build bloodmc_backend.main -o target/bloodmc-backend.exe.".to_string();
             }
         }
+    }
+
+    fn register_server(&mut self) {
+        let name = self.server_name_input.trim().to_owned();
+        let directory = self.server_directory_input.trim().to_owned();
+        if name.is_empty() || directory.is_empty() {
+            self.detail = "Enter both a server name and a directory.".to_string();
+            return;
+        }
+
+        match self.backend.as_mut() {
+            Some(backend) => match backend.register_server(&name, &directory) {
+                Ok(profile) => {
+                    self.server_profiles.push(profile);
+                    self.server_count = self.server_profiles.len();
+                    self.server_name_input.clear();
+                    self.server_directory_input.clear();
+                    self.active_input = InputTarget::None;
+                    self.detail = "Server profile registered. No server files were changed.".to_string();
+                }
+                Err(error) => self.detail = error,
+            },
+            None => self.detail = "Backend is offline. Start the Blood backend before registering servers.".to_string(),
+        }
+    }
+
+    fn handle_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        if self.page != Page::Servers || self.active_input == InputTarget::None {
+            return;
+        }
+
+        if keystroke.key == "tab" {
+            self.active_input = match self.active_input {
+                InputTarget::Name => InputTarget::Directory,
+                InputTarget::Directory => InputTarget::Name,
+                InputTarget::None => InputTarget::Name,
+            };
+        } else if keystroke.key == "enter" {
+            self.active_input = match self.active_input {
+                InputTarget::Name => InputTarget::Directory,
+                InputTarget::Directory => InputTarget::None,
+                InputTarget::None => InputTarget::Name,
+            };
+        } else if keystroke.key == "escape" {
+            self.active_input = InputTarget::None;
+        } else if keystroke.key == "backspace" {
+            match self.active_input {
+                InputTarget::Name => { self.server_name_input.pop(); }
+                InputTarget::Directory => { self.server_directory_input.pop(); }
+                InputTarget::None => {}
+            }
+        } else if let Some(character) = keystroke.key_char.as_ref() {
+            if !character.chars().any(char::is_control) {
+                match self.active_input {
+                    InputTarget::Name => self.server_name_input.push_str(character),
+                    InputTarget::Directory => self.server_directory_input.push_str(character),
+                    InputTarget::None => {}
+                }
+            }
+        }
+        cx.notify();
     }
 }
 
@@ -103,6 +188,10 @@ impl Render for BloodMcApp {
         let connection = self.connection.clone();
         let detail = self.detail.clone();
         let server_count = self.server_count;
+        let server_profiles = self.server_profiles.clone();
+        let server_name_input = self.server_name_input.clone();
+        let server_directory_input = self.server_directory_input.clone();
+        let active_input = self.active_input;
 
         let main_panel = if selected == Page::Dashboard {
             div()
@@ -148,6 +237,77 @@ impl Render for BloodMcApp {
                                 .child("Refresh servers"),
                         ),
                 )
+        } else if selected == Page::Servers {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_4()
+                .bg(rgb(0x191b25))
+                .border_1()
+                .border_color(rgb(0x303342))
+                .rounded_lg()
+                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Register a local Paper profile"))
+                .child(div().text_sm().text_color(rgb(0x9296a8)).child("Metadata only: BMC-001 does not inspect or modify the selected directory. Click a field, type, then press Tab to switch."))
+                .child(
+                    div()
+                        .id("server-name-input")
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_3()
+                        .bg(if active_input == InputTarget::Name { rgb(0x30264f) } else { rgb(0x222431) })
+                        .border_1()
+                        .border_color(if active_input == InputTarget::Name { rgb(0x8065e8) } else { rgb(0x383b4b) })
+                        .rounded_md()
+                        .cursor_text()
+                        .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Name; cx.notify(); }))
+                        .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER NAME"))
+                        .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_name_input.is_empty() { "e.g. Survival" } else { server_name_input.as_str() })),
+                )
+                .child(
+                    div()
+                        .id("server-directory-input")
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_3()
+                        .bg(if active_input == InputTarget::Directory { rgb(0x30264f) } else { rgb(0x222431) })
+                        .border_1()
+                        .border_color(if active_input == InputTarget::Directory { rgb(0x8065e8) } else { rgb(0x383b4b) })
+                        .rounded_md()
+                        .cursor_text()
+                        .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Directory; cx.notify(); }))
+                        .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER DIRECTORY"))
+                        .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_directory_input.is_empty() { "e.g. C:\\Minecraft\\Survival" } else { server_directory_input.as_str() })),
+                )
+                .child(
+                    div()
+                        .id("register-server")
+                        .px_3()
+                        .py_2()
+                        .w(px(180.0))
+                        .bg(rgb(0x7657e8))
+                        .hover(|style| style.bg(rgb(0x886cf0)))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(rgb(0xffffff))
+                        .on_click(cx.listener(|this, _, _, cx| { this.register_server(); cx.notify(); }))
+                        .child("Register profile"),
+                )
+                .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(format!("Registered profiles ({})", server_profiles.len())))
+                .children(server_profiles.iter().map(|profile| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_3()
+                        .bg(rgb(0x222431))
+                        .rounded_md()
+                        .child(div().text_sm().text_color(rgb(0xffffff)).child(profile.name.clone()))
+                        .child(div().text_xs().text_color(rgb(0x9296a8)).child(profile.directory.clone()))
+                }))
+                .child(div().text_xs().text_color(rgb(0x85899b)).child(detail.clone()))
         } else {
             div()
                 .p_5()
