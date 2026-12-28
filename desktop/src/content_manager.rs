@@ -250,10 +250,12 @@ impl ContentManager {
                     version.get("game_versions").and_then(Value::as_array)
                         .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(wanted)))
                 }).unwrap_or(true);
-                let loader_ok = loader.map(|wanted| {
-                    version.get("loaders").and_then(Value::as_array)
-                        .is_some_and(|values| values.iter().any(|value| value.as_str().is_some_and(|value| value.eq_ignore_ascii_case(wanted))))
-                }).unwrap_or(true);
+                let loader_ok = if record.kind == ContentKind::Datapack { true } else {
+                    loader.map(|wanted| {
+                        version.get("loaders").and_then(Value::as_array)
+                            .is_some_and(|values| values.iter().any(|value| value.as_str().is_some_and(|value| value.eq_ignore_ascii_case(wanted))))
+                    }).unwrap_or(true)
+                };
                 game_ok && loader_ok && version.get("files").and_then(Value::as_array).is_some_and(|files| !files.is_empty())
             }) {
                 let latest_id = latest.get("id").and_then(Value::as_str);
@@ -276,6 +278,7 @@ impl ContentManager {
         let root = server.canonicalize().map_err(|error| error.to_string())?;
         let records = load_registry(&root)?;
         let mut plans = Vec::new();
+        let mut total_download_bytes = 0usize;
         for id in record_ids {
             let record = records.iter().find(|record| record.id == *id)
                 .ok_or_else(|| format!("Managed content record '{id}' was not found."))?;
@@ -288,7 +291,13 @@ impl ContentManager {
                 &root, project_id, record.kind, minecraft_version, loader,
                 world_from_path(&record.install_path), Some(record),
             ) {
-                Ok(plan) => plans.push(plan),
+                Ok(plan) => {
+                    total_download_bytes = total_download_bytes.saturating_add(plan.bytes.len());
+                    if total_download_bytes > 1024 * 1024 * 1024 {
+                        return Err("The selected batch exceeds the 1 GiB download safety limit.".to_string());
+                    }
+                    plans.push(plan);
+                },
                 Err(error) if error.contains("is already up to date") => {}
                 Err(error) => return Err(error),
             }
