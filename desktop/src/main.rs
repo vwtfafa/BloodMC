@@ -657,6 +657,49 @@ impl BloodMcApp {
         }).detach();
     }
 
+
+    fn check_content_updates(&mut self, cx: &mut Context<Self>) {
+        if self.content_loading { return; }
+        let directory = self.content_server_directory.clone();
+        if directory.is_empty() {
+            self.content_message = "Select a server before checking updates.".to_string();
+            cx.notify();
+            return;
+        }
+        let scanner = self.metadata_scanner.clone();
+        let path = std::path::PathBuf::from(directory);
+        self.content_loading = true;
+        self.content_message = "Checking compatible Modrinth versions...".to_string();
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let metadata = scanner.scan(&path)?;
+            let loader = match metadata.server_type.as_str() {
+                "Paper" => Some("paper"),
+                "Purpur" => Some("purpur"),
+                "Spigot" => Some("spigot"),
+                "CraftBukkit" => Some("bukkit"),
+                _ => None,
+            };
+            ContentManager::new()?.check_updates(&path, metadata.minecraft_version.as_deref(), loader)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.content_loading = false;
+                match result {
+                    Ok(items) => {
+                        let count = items.iter().filter(|item| item.update_available).count();
+                        app.installed_content = items;
+                        app.selected_content_ids.clear();
+                        app.content_message = format!("{count} compatible update(s) available.");
+                    }
+                    Err(error) => app.content_message = format!("Update check failed: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn toggle_content_selection(&mut self, id: String) {
         if self.selected_content_ids.iter().any(|selected| selected == &id) {
             self.selected_content_ids.retain(|selected| selected != &id);
@@ -1102,11 +1145,11 @@ impl Render for BloodMcApp {
                 .children(installed_content.iter().map(|item| {
                     let id = item.id.clone();
                     let selected_item = selected_content_ids.iter().any(|selected| selected == &id);
-                    let can_update = item.managed;
+                    let can_update = item.managed && item.update_available;
                     div().flex().flex_col().gap_1().p_3().bg(rgb(0x222431)).rounded_md()
                         .child(div().flex().items_center().justify_between()
                             .child(div().text_sm().text_color(rgb(0xffffff)).child(item.project_title.clone()))
-                            .child(div().text_xs().text_color(rgb(0x9296a8)).child(if item.managed { "Managed" } else { "Detected" })))
+                            .child(div().text_xs().text_color(rgb(0x9296a8)).child(if item.managed { if item.update_available { "Update available" } else { "Managed · current" } } else { "Detected" })))
                         .child(div().text_xs().text_color(rgb(0x9296a8)).child(format!("{} · {} · {}", item.kind.as_str(), item.version_number.as_deref().unwrap_or("version unknown"), item.install_path)))
                         .children(if can_update { Some(div().id(format!("select-content-{id}")).px_2().py_1().w(px(150.0))
                             .bg(if selected_item { rgb(0x6f202e) } else { rgb(0x34384a) }).rounded_md().cursor_pointer()
@@ -1114,6 +1157,9 @@ impl Render for BloodMcApp {
                             .on_click(cx.listener(move |this, _, _, cx| { this.toggle_content_selection(id.clone()); cx.notify(); }))
                             .child(if selected_item { "✓ Selected" } else { "Select for update" })) } else { None })
                 }))
+                .child(div().id("check-content-updates").px_3().py_2().w(px(190.0)).bg(rgb(0x34384a)).rounded_md().cursor_pointer()
+                    .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.check_content_updates(cx)))
+                    .child(if content_loading { "Checking..." } else { "Check for updates" }))
                 .child(div().id("update-selected-content").px_3().py_2().w(px(210.0)).bg(rgb(0xa51f35)).rounded_md().cursor_pointer()
                     .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.update_selected_content(cx)))
                     .child(format!("Update selected ({})", selected_content_ids.len())))
