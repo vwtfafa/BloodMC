@@ -45,8 +45,7 @@ impl BackendClient {
         });
 
         let mut command = if executable.is_file() {
-            let mut command = Command::new(executable);
-            command
+            Command::new(executable)
         } else {
             let mut blood = Command::new("blood");
             blood.arg("run").current_dir(workspace_dir.join("backend"));
