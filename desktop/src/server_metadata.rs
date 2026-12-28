@@ -24,6 +24,7 @@ struct Fingerprint {
     properties: Option<(u64, u128)>,
     eula: Option<(u64, u128)>,
     plugins: Option<(u64, u128)>,
+    paper_build_marker: Option<(u64, u128)>,
     world_markers: Vec<String>,
 }
 
@@ -93,18 +94,24 @@ fn fingerprint(directory: &Path) -> Result<Fingerprint, String> {
     let properties = stamp(&directory.join("server.properties"));
     let eula = stamp(&directory.join("eula.txt"));
     let plugins = stamp(&directory.join("plugins"));
+    let paper_build_marker = stamp(&directory.join(".bloodmc-paper-build"));
     let mut world_markers = Vec::new();
     for world in ["world", "world_nether", "world_the_end"] {
         if directory.join(world).is_dir() {
             world_markers.push(world.to_string());
         }
     }
-    Ok(Fingerprint { jar, properties, eula, plugins, world_markers })
+    Ok(Fingerprint { jar, properties, eula, plugins, paper_build_marker, world_markers })
 }
 
 fn inspect(directory: &Path, fingerprint: &Fingerprint) -> Result<ServerMetadata, String> {
     let jar_name = fingerprint.jar.as_ref().map(|(name, _, _)| name.clone());
-    let (server_type, minecraft_version, paper_build) = detect_jar(jar_name.as_deref());
+    let (server_type, minecraft_version, detected_build) = detect_jar(jar_name.as_deref());
+    let paper_build = fs::read_to_string(directory.join(".bloodmc-paper-build")).ok()
+        .and_then(|value| value.trim().split_once('|').and_then(|(jar, build)| {
+            (Some(jar) == jar_name.as_deref()).then(|| build.parse::<u64>().ok()).flatten()
+        }))
+        .or(detected_build);
     let plugin_count = fs::read_dir(directory.join("plugins")).ok()
         .map(|entries| entries.filter_map(Result::ok)
             .filter(|entry| entry.path().is_file()
