@@ -2,7 +2,7 @@
 
 A local-first Minecraft Paper server manager built with **Blood**, **GPUI**, and **MCP**.
 
-> **Status:** Early planning / bootstrap. The first milestone is BMC-001 (Desktop Bootstrap). APIs and compiler support are being validated before implementation; no unverified Blood or GPUI APIs are assumed.
+> **Status:** BMC-001 bootstrap implementation in progress. The first GPUI shell, Blood JSON-RPC backend, and initial CI checks are now in the repository. CI results are the source of truth for build status.
 
 ## Goals
 
@@ -11,54 +11,80 @@ A local-first Minecraft Paper server manager built with **Blood**, **GPUI**, and
 - Expose a safe, fixed set of MCP tools for AI clients.
 - Keep server files and management local-first.
 
-## Planned architecture
+## Architecture
 
-```text
+~~~text
 GPUI Desktop (Rust)
         |
-        | JSON-RPC over newline-delimited JSON
+        | JSON-RPC 2.0 over newline-delimited stdin/stdout
         v
 Blood Core
-  ├── Paper server lifecycle
-  ├── Modrinth client
-  ├── MCP (STDIO + localhost HTTP)
-  └── persistence / backups
-```
+  ├── Paper server lifecycle (BMC-002)
+  ├── Modrinth client (BMC-003)
+  ├── MCP (STDIO + localhost HTTP; BMC-004/005)
+  └── persistence / backups (BMC-006)
+~~~
 
-The desktop process launches the Blood backend and communicates over stdin/stdout. Backend diagnostics go to stderr so they cannot corrupt the IPC stream.
+The desktop process launches the Blood backend as a child process. stdout is reserved for protocol messages; backend diagnostics go to stderr.
 
 ## Technology boundaries
 
 - **Blood:** application core, server management, Modrinth integration, MCP transports.
 - **Rust + GPUI:** desktop UI and the minimal process/IPC host needed to launch Blood.
 - **No Node.js, Python, or Java backend.**
-- SQLite will only be used if supported by verified Blood APIs; otherwise a supported storage option will be selected.
+- The initial server registry is in-memory. Persistence will be added only after the backend storage APIs are verified.
+
+## BMC-001 implementation
+
+- GPUI desktop shell with Dashboard, Servers, Plugins, Console, Backups, and Settings navigation.
+- Blood backend using the official Blood JSON-RPC package.
+- Implemented RPC methods: `system.health`, `server.list`, `server.register`, and `server.get`.
+- Registration currently stores profile metadata in memory only. It does not inspect, start, or modify a Minecraft server.
+- Rust desktop launches the backend and performs health/list requests over newline-delimited JSON-RPC.
+
+## Development
+
+### Desktop (Windows)
+
+Install stable Rust and the Visual Studio C++ Build Tools / Windows SDK required by GPUI.
+
+~~~powershell
+cargo check --workspace
+cargo run -p bloodmc-desktop
+~~~
+
+If a compiled backend exists at `target/bloodmc-backend.exe`, the desktop launches it. Otherwise it tries `blood run` from the backend package directory. Set `BLOODMC_BACKEND` to override the executable path.
+
+### Blood backend
+
+Install the Blood 0.0.25 toolchain, then from `backend/`:
+
+~~~powershell
+blood --version
+blood check
+blood test
+blood build bloodmc_backend.main -o ..\target\bloodmc-backend.exe
+~~~
+
+Blood's Windows target is still experimental. The CI currently checks the Blood backend on Linux and compiles the GPUI desktop on Windows.
 
 ## Safety and reliability
 
-- MCP exposes fixed, documented tools; no arbitrary shell-command execution.
+- MCP will expose fixed, documented tools; no arbitrary shell-command execution.
 - Destructive operations require explicit confirmation.
-- Plugin updates should verify project/version compatibility and create a backup before replacing files.
+- Plugin updates must verify project/version compatibility and create a backup before replacing files.
 - HTTP MCP defaults to `127.0.0.1`; remote exposure requires deliberate authentication and security configuration.
-- Initial development must not modify real Minecraft servers.
+- BMC-001 does not modify real Minecraft servers.
 
 ## Roadmap
 
 | ID | Milestone | Scope |
 |---|---|---|
-| BMC-001 | Desktop Bootstrap | Validate toolchains, create GPUI shell, Blood process, JSON-RPC IPC |
-| BMC-002 | Minecraft Core | Paper server registration, lifecycle, status, live console |
-| BMC-003 | Modrinth | Plugin detection, project mapping, compatible versions, updates |
+| BMC-001 | Desktop Bootstrap | GPUI shell, Blood process, JSON-RPC IPC |
+| BMC-002 | Minecraft Core | Paper server lifecycle, status, live console |
+| BMC-003 | Modrinth | Plugin detection, compatible versions, updates |
 | BMC-004 | MCP STDIO | Fixed MCP tools over stdio |
-| BMC-005 | MCP HTTP | Authenticated localhost Streamable HTTP transport |
+| BMC-005 | MCP HTTP | Authenticated localhost Streamable HTTP |
 | BMC-006 | Backups | Backup creation, listing, restore workflow |
 
-## Development
-
-See:
-- [Architecture](docs/ARCHITECTURE.md)
-- [IPC protocol](docs/IPC.md)
-- [MCP tool policy](docs/MCP_TOOLS.md)
-- [BMC-001 plan](docs/ROADMAP.md)
-
-The CI workflow currently performs repository and protocol checks. Build/test jobs will be added after the Blood compiler and compatible GPUI dependency/API are verified on Windows.
+See [Architecture](docs/ARCHITECTURE.md), [IPC protocol](docs/IPC.md), [MCP tool policy](docs/MCP_TOOLS.md), and [Roadmap](docs/ROADMAP.md).
