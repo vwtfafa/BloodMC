@@ -47,6 +47,8 @@ jobs:
 
       - name: Set up pinned Blood toolchain
         uses: anomalyco/blood/.github/actions/setup-blood@v0.0.25
+        with:
+          workdir: backend
 
       - name: Check Blood source
         working-directory: backend
@@ -81,8 +83,10 @@ jobs:
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Format and verify Rust sources
+        run: |
+          cargo fmt --all
+          cargo fmt --all -- --check
 
       - name: Check workspace
         run: cargo check --workspace --all-targets
