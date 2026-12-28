@@ -623,9 +623,9 @@ fn parse_record(value: &Value) -> Result<InstalledContent, String> {
 fn read_plugin_metadata(path: &Path) -> (Option<String>, Option<String>) {
     let file = match fs::File::open(path) { Ok(file) => file, Err(_) => return (None, None) };
     let mut archive = match ZipArchive::new(file) { Ok(archive) => archive, Err(_) => return (None, None) };
-    let metadata_name = if archive.file_names().any(|name| name == "paper-plugin.yml") {
+    let metadata_name = if archive.file_names().any(|name| name.as_deref().ok() == Some("paper-plugin.yml")) {
         "paper-plugin.yml"
-    } else if archive.file_names().any(|name| name == "plugin.yml") {
+    } else if archive.file_names().any(|name| name.as_deref().ok() == Some("plugin.yml")) {
         "plugin.yml"
     } else {
         return (None, None);
