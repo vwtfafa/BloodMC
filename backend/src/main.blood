@@ -289,6 +289,22 @@ test "server registry persists across backend restarts" {
     }
 }
 
+test "backend startup emits system ready event" {
+    provide { std.sys.MemFs } {
+        let core = load_core("missing/servers.json")?
+        let server = jsonrpc.Server.new<Core>(core)
+        let events = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"system.events.poll\"}") ?? ""
+        assert events.contains("system.ready")
+    }
+}
+
+test "server registration emits registered event" {
+    let server = jsonrpc.Server.new<Core>(Core { servers: [], next_id: 1 })
+    let _ = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server.register\",\"params\":{\"name\":\"Event Test\",\"directory\":\"C:/Minecraft/EventTest\"}}")
+    let events = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"system.events.poll\"}") ?? ""
+    assert events.contains("server.registered")
+}
+
 test "unknown methods return method not found" {
     let server = jsonrpc.Server.new<Core>(Core { servers: [], next_id: 1 })
     let response = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"unknown\"}") ?? ""
