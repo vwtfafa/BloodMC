@@ -5,6 +5,7 @@ mod content_manager;
 
 use paper_api::{PaperApi, PaperBuild};
 use server_metadata::{ServerMetadata, ServerMetadataScanner};
+use content_manager::{ContentKind, ContentManager, InstalledContent, ModrinthProject};
 
 use gpui::{
     App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, QuitMode,
@@ -19,6 +20,8 @@ enum InputTarget {
     None,
     Name,
     Directory,
+    ContentQuery,
+    ContentWorld,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,7 +50,7 @@ impl Page {
         match self {
             Self::Dashboard => "Overview of your local Minecraft infrastructure.",
             Self::Servers => "Register and manage local Paper server profiles.",
-            Self::Plugins => "Plugin discovery and updates will arrive in BMC-003.",
+            Self::Plugins => "Search Modrinth, track installed content, and update selected plugins or datapacks.",
             Self::Console => "Live process output will arrive with Minecraft Core.",
             Self::Backups => "Backup management is planned for BMC-006.",
             Self::Settings => "Application and backend configuration.",
@@ -76,6 +79,15 @@ struct BloodMcApp {
     detected_metadata: Option<ServerMetadata>,
     loading_frame: usize,
     update_confirmed_stopped: bool,
+    content_query: String,
+    content_world: String,
+    content_kind: ContentKind,
+    content_server_directory: String,
+    content_results: Vec<ModrinthProject>,
+    installed_content: Vec<InstalledContent>,
+    selected_content_ids: Vec<String>,
+    content_message: String,
+    content_loading: bool,
 }
 
 impl BloodMcApp {
@@ -122,6 +134,24 @@ impl BloodMcApp {
                     detected_metadata: None,
                     loading_frame: 0,
                     update_confirmed_stopped: false,
+                content_query: String::new(),
+                content_world: "world".to_string(),
+                content_kind: ContentKind::Plugin,
+                content_server_directory: String::new(),
+                content_results: Vec::new(),
+                installed_content: Vec::new(),
+                selected_content_ids: Vec::new(),
+                content_message: "Select a server, then scan its installed content.".to_string(),
+                content_loading: false,
+                    content_query: String::new(),
+                    content_world: "world".to_string(),
+                    content_kind: ContentKind::Plugin,
+                    content_server_directory: String::new(),
+                    content_results: Vec::new(),
+                    installed_content: Vec::new(),
+                    selected_content_ids: Vec::new(),
+                    content_message: "Select a server, then scan its installed content.".to_string(),
+                    content_loading: false,
                     }
                 },
                 Err(error) => Self {
