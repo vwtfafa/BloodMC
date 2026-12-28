@@ -1,6 +1,8 @@
 mod ipc;
 mod paper_api;
 
+use paper_api::PaperApi;
+
 use gpui::{
     App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, QuitMode,
     Keystroke, Render, StatefulInteractiveElement, Styled, TaskExt, Window, WindowBounds, WindowOptions, div,
@@ -60,6 +62,9 @@ struct BloodMcApp {
     server_name_input: String,
     server_directory_input: String,
     active_input: InputTarget,
+    paper_versions: Vec<String>,
+    paper_loading: bool,
+    paper_message: String,
 }
 
 impl BloodMcApp {
@@ -93,6 +98,12 @@ impl BloodMcApp {
                         server_name_input: String::new(),
                         server_directory_input: String::new(),
                         active_input: InputTarget::None,
+                    paper_versions: Vec::new(),
+                    paper_loading: false,
+                    paper_message: String::new(),
+                        paper_versions: Vec::new(),
+                        paper_loading: false,
+                        paper_message: String::new(),
                     }
                 },
                 Err(error) => Self {
@@ -105,6 +116,9 @@ impl BloodMcApp {
                     server_name_input: String::new(),
                     server_directory_input: String::new(),
                     active_input: InputTarget::None,
+                    paper_versions: Vec::new(),
+                    paper_loading: false,
+                    paper_message: String::new(),
                 },
             },
             Err(error) => Self {
@@ -135,6 +149,36 @@ impl BloodMcApp {
                 self.detail = "Backend is offline. Build it with blood build bloodmc_backend.main -o target/bloodmc-backend.exe.".to_string();
             }
         }
+    }
+
+    fn load_paper_versions(&mut self, cx: &mut Context<Self>) {
+        if self.paper_loading {
+            return;
+        }
+        self.paper_loading = true;
+        self.paper_message = "Loading Paper versions from the official API...".to_string();
+        cx.notify();
+
+        let task = cx.background_spawn(async move {
+            let api = PaperApi::new()?;
+            api.versions()
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.paper_loading = false;
+                match result {
+                    Ok(versions) => {
+                        app.paper_message = format!("Loaded {} Paper versions.", versions.len());
+                        app.paper_versions = versions;
+                    }
+                    Err(error) => {
+                        app.paper_message = format!("Paper API error: {error}");
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn register_server(&mut self) {
@@ -228,6 +272,9 @@ impl Render for BloodMcApp {
         let server_name_input = self.server_name_input.clone();
         let server_directory_input = self.server_directory_input.clone();
         let active_input = self.active_input;
+        let paper_versions = self.paper_versions.clone();
+        let paper_loading = self.paper_loading;
+        let paper_message = self.paper_message.clone();
 
         let main_panel = if selected == Page::Dashboard {
             div()
@@ -285,6 +332,32 @@ impl Render for BloodMcApp {
                 .rounded_lg()
                 .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Register a local Paper profile"))
                 .child(div().text_sm().text_color(rgb(0x9296a8)).child("Metadata only: BMC-001 does not inspect or modify the selected directory. Click a field, type, then press Tab to switch."))
+                .child(
+                    div()
+                        .id("load-paper-versions")
+                        .px_3()
+                        .py_2()
+                        .w(px(220.0))
+                        .bg(rgb(0x315b8f))
+                        .hover(|style| style.bg(rgb(0x3c70aa)))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(rgb(0xffffff))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_paper_versions(cx);
+                        }))
+                        .child(if paper_loading { "Loading Paper versions..." } else { "Load Paper versions" }),
+                )
+                .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(paper_message.clone()))
+                .children(paper_versions.iter().map(|version| {
+                    div()
+                        .p_2()
+                        .bg(rgb(0x222431))
+                        .rounded_md()
+                        .text_sm()
+                        .text_color(rgb(0xd8d9e2))
+                        .child(version.clone())
+                }))
                 .child(
                     div()
                         .id("server-name-input")
