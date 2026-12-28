@@ -184,7 +184,7 @@ impl PaperApi {
             }
             hasher.update(&buffer[..read]);
         }
-        let actual_hash = format!("{:x}", hasher.finalize());
+        let actual_hash = sha256_hex(&hasher.finalize());
         if !actual_hash.eq_ignore_ascii_case(&build.download.sha256) {
             let _ = fs::remove_file(&temp_path);
             return Err("Paper download failed SHA-256 verification; the server JAR was not installed.".to_string());
@@ -426,6 +426,13 @@ fn parse_build(value: &Value) -> Result<PaperBuild, String> {
             size,
         },
     })
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut output = String::with_capacity(digest.len() * 2);
+    for byte in digest { let _ = write!(&mut output, "{byte:02x}"); }
+    output
 }
 
 #[cfg(test)]
