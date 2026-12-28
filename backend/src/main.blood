@@ -37,7 +37,12 @@ impl jsonrpc.Handler for Core {
         }
 
         if req.method_eq("server.list") {
-            out.value<Vec<ServerProfile>>(h.servers.clone())
+            let profiles = Vec.new<ServerProfile>()
+            for i in 0..h.servers.len() {
+                let .Some(profile) = h.servers.get_cloned(i) else { continue }
+                profiles.push(profile)
+            }
+            out.value<Vec<ServerProfile>>(profiles)
             return
         }
 
