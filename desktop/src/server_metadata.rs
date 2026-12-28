@@ -144,9 +144,14 @@ fn detect_jar(name: Option<&str>) -> (String, Option<String>, Option<u64>) {
         else if lower.starts_with("craftbukkit") { "CraftBukkit" }
         else if lower.starts_with("server") || lower.starts_with("minecraft_server") { "Vanilla" }
         else { "Unknown" };
+    // A version may be followed by another dash-delimited build number or
+    // directly by ".jar" (as in Purpur's common naming scheme).
     let version = name.split(|character: char| !character.is_ascii_digit() && character != '.')
-        .find(|part| part.matches('.').count() >= 1 && part.chars().all(|c| c.is_ascii_digit() || c == '.'))
-        .filter(|part| part.split('.').all(|segment| !segment.is_empty()))
+        .map(|part| part.trim_matches('.'))
+        .find(|part| {
+            part.matches('.').count() >= 1
+                && part.split('.').all(|segment| !segment.is_empty() && segment.chars().all(|c| c.is_ascii_digit()))
+        })
         .map(str::to_string);
     let build = if server_type == "Paper" {
         name.strip_suffix(".jar")
