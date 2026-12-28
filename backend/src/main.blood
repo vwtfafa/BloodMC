@@ -25,15 +25,43 @@ priv struct ServerProfile {
 }
 
 @derive(std.Json)
+priv struct Registry {
+    pub servers: Vec<ServerProfile>,
+    pub next_id: u64,
+}
+
+@derive(std.Json)
+priv struct EventPayload {
+    pub server_id: u64,
+    pub name: str,
+    pub directory: str,
+    pub message: str,
+    pub status: str,
+}
+
+@derive(std.Json)
+priv struct EventEnvelope {
+    pub event: str,
+    pub payload: EventPayload,
+}
+
 priv struct Core {
     pub servers: Vec<ServerProfile>,
     pub next_id: u64,
+    pub events: Vec<EventEnvelope> = [],
 }
 
 impl jsonrpc.Handler for Core {
     fn call(mut h: Self, req: jsonrpc.RequestView, mut out: jsonrpc.ResultWriter) fails { jsonrpc.RpcError } {
         if req.method_eq("system.health") {
             out.value<HealthResult>(HealthResult { status: "ok", version: "0.1.0" })
+            return
+        }
+
+        if req.method_eq("system.events.poll") {
+            let events = h.events.clone()
+            h.events.clear()
+            out.value<Vec<EventEnvelope>>(events)
             return
         }
 
@@ -50,11 +78,31 @@ impl jsonrpc.Handler for Core {
         if req.method_eq("server.register") {
             let params: RegisterParams = req.decode_params<RegisterParams>()?
             if params.name.trim().is_empty() || params.directory.trim().is_empty() {
+                h.events.push(EventEnvelope {
+                    event: "system.error",
+                    payload: EventPayload {
+                        server_id: 0,
+                        name: params.name,
+                        directory: params.directory,
+                        message: "name and directory must not be empty",
+                        status: "error",
+                    },
+                })
                 fail jsonrpc.RpcError.invalid_params("name and directory must not be empty")
             }
             for i in 0..h.servers.len() {
                 let .Some(existing) = h.servers.get_cloned(i) else { continue }
                 if existing.directory == params.directory {
+                    h.events.push(EventEnvelope {
+                        event: "system.error",
+                        payload: EventPayload {
+                            server_id: existing.id,
+                            name: params.name,
+                            directory: params.directory,
+                            message: "that directory is already registered",
+                            status: "error",
+                        },
+                    })
                     fail jsonrpc.RpcError.invalid_params("that directory is already registered")
                 }
             }
@@ -65,6 +113,16 @@ impl jsonrpc.Handler for Core {
             }
             h.next_id += 1
             h.servers.push(profile.clone())
+            h.events.push(EventEnvelope {
+                event: "server.registered",
+                payload: EventPayload {
+                    server_id: profile.id,
+                    name: profile.name,
+                    directory: profile.directory,
+                    message: "Server profile registered",
+                    status: "ok",
+                },
+            })
             out.value<ServerProfile>(profile)
             return
         }
@@ -88,16 +146,38 @@ impl jsonrpc.Handler for Core {
     fn notify(mut _h: Self, _req: jsonrpc.RequestView) {}
 }
 
-priv fn load_core(path: str) -> Core needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    if !std.sys.Fs.exists(path)? {
-        return Core { servers: [], next_id: 1 }
+priv fn ready_event() -> EventEnvelope {
+    EventEnvelope {
+        event: "system.ready",
+        payload: EventPayload {
+            server_id: 0,
+            name: "",
+            directory: "",
+            message: "Blood backend ready",
+            status: "ok",
+        },
     }
-    let contents = std.sys.Fs.read_text(path)?
-    std.json.decode<Core>(contents)?
 }
 
-priv fn save_core(core: Core, path: str) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
-    let contents = std.json.encode<Core>(core)
+priv fn load_core(path: str) -> Core needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists(path)? {
+        return Core { servers: [], next_id: 1, events: [ready_event()] }
+    }
+    let contents = std.sys.Fs.read_text(path)?
+    let registry = std.json.decode<Registry>(contents)?
+    Core {
+        servers: registry.servers,
+        next_id: registry.next_id,
+        events: [ready_event()],
+    }
+}
+
+priv fn save_core(core: Core, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let registry = Registry {
+        servers: core.servers.clone(),
+        next_id: core.next_id,
+    }
+    let contents = std.json.encode<Registry>(registry)
     std.sys.write_text(path, contents)?
 }
 
@@ -128,8 +208,15 @@ priv fn serve() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { s
             if !payload.is_empty() {
                 let response = server.handle_bytes(payload)
                 let core = jsonrpc.Server.into_handler(move server)
+                let events = core.events.clone()
+                core.events.clear()
                 save_core(core, registry_path)?
                 server = jsonrpc.Server.new<Core>(core)
+                if !events.is_empty() {
+                    let encoded = std.json.encode<Vec<EventEnvelope>>(events)
+                    std.sys.Stdio.write_out(encoded)?
+                    std.sys.Stdio.write_out("\n")?
+                }
                 if response is .Some(response) {
                     std.sys.Stdio.write_out(response.view_of())?
                     std.sys.Stdio.write_out("\n")?
@@ -146,8 +233,15 @@ priv fn serve() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { s
     if !pending.is_empty() {
         let response = server.handle_bytes(pending.view_of())
         let core = jsonrpc.Server.into_handler(move server)
+        let events = core.events.clone()
+        core.events.clear()
         save_core(core, registry_path)?
         server = jsonrpc.Server.new<Core>(core)
+        if !events.is_empty() {
+            let encoded = std.json.encode<Vec<EventEnvelope>>(events)
+            std.sys.Stdio.write_out(encoded)?
+            std.sys.Stdio.write_out("\n")?
+        }
         if response is .Some(response) {
             std.sys.Stdio.write_out(response.view_of())?
             std.sys.Stdio.write_out("\n")?
