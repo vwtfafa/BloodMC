@@ -65,16 +65,26 @@ impl BloodMcApp {
     fn new() -> Self {
         match BackendClient::spawn() {
             Ok(mut backend) => match backend.health() {
-                Ok(status) => Self {
-                    page: Page::Dashboard,
-                    backend: Some(backend),
-                    connection: format!("Connected · {status}"),
-                    detail: "Blood backend responded to system.health.".to_string(),
-                    server_count: 0,
-                    server_profiles: Vec::new(),
-                    server_name_input: String::new(),
-                    server_directory_input: String::new(),
-                    active_input: InputTarget::None,
+                Ok(status) => {
+                    let (server_profiles, detail) = match backend.servers() {
+                        Ok(profiles) => (
+                            profiles,
+                            "Blood backend connected and server registry loaded.".to_string(),
+                        ),
+                        Err(error) => (Vec::new(), error),
+                    };
+                    let server_count = server_profiles.len();
+                    Self {
+                        page: Page::Dashboard,
+                        backend: Some(backend),
+                        connection: format!("Connected · {status}"),
+                        detail,
+                        server_count,
+                        server_profiles,
+                        server_name_input: String::new(),
+                        server_directory_input: String::new(),
+                        active_input: InputTarget::None,
+                    }
                 },
                 Err(error) => Self {
                     page: Page::Dashboard,
