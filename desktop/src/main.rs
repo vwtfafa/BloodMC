@@ -74,6 +74,7 @@ struct BloodMcApp {
     metadata_scanner: ServerMetadataScanner,
     detected_metadata: Option<ServerMetadata>,
     loading_frame: usize,
+    update_confirmed_stopped: bool,
 }
 
 impl BloodMcApp {
@@ -119,6 +120,7 @@ impl BloodMcApp {
                     metadata_scanner: ServerMetadataScanner::default(),
                     detected_metadata: None,
                     loading_frame: 0,
+                    update_confirmed_stopped: false,
                     }
                 },
                 Err(error) => Self {
@@ -394,6 +396,69 @@ impl BloodMcApp {
         }).detach();
     }
 
+    fn update_paper_server(&mut self, cx: &mut Context<Self>) {
+        if self.paper_loading {
+            return;
+        }
+        if !self.update_confirmed_stopped {
+            self.paper_message = "Confirm that the Minecraft server is fully stopped before updating.".to_string();
+            cx.notify();
+            return;
+        }
+        let Some(metadata) = self.detected_metadata.clone() else {
+            self.paper_message = "Scan a Paper server before updating it.".to_string();
+            cx.notify();
+            return;
+        };
+        let (Some(version), Some(installed_build), Some(jar_name)) = (
+            metadata.minecraft_version,
+            metadata.paper_build,
+            metadata.jar_name,
+        ) else {
+            self.paper_message = "The installed Paper version/build could not be detected from its JAR name.".to_string();
+            cx.notify();
+            return;
+        };
+        if metadata.server_type != "Paper" {
+            self.paper_message = "Automatic updates are currently supported for Paper servers only.".to_string();
+            cx.notify();
+            return;
+        }
+        let directory = self.server_directory_input.trim().to_owned();
+        if directory.is_empty() {
+            self.paper_message = "Enter the server directory to update.".to_string();
+            cx.notify();
+            return;
+        }
+        self.paper_loading = true;
+        self.start_loading_animation(cx);
+        self.paper_message = format!("Downloading and verifying the latest stable Paper build for {version}...");
+        self.update_confirmed_stopped = false;
+        cx.notify();
+        let path = std::path::PathBuf::from(directory);
+        let task = cx.background_spawn(async move {
+            let api = PaperApi::new()?;
+            api.update_server_jar(&version, installed_build, &jar_name, &path)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.paper_loading = false;
+                match result {
+                    Ok(build) => {
+                        app.metadata_scanner.invalidate(std::path::Path::new(&app.server_directory_input));
+                        app.paper_message = format!(
+                            "Paper updated to build {}. The previous JAR was kept as a .bloodmc-backup file.",
+                            build.id
+                        );
+                    }
+                    Err(error) => app.paper_message = format!("Paper update failed: {error}"),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
     fn accept_server_eula(&mut self, cx: &mut Context<Self>) {
         let Some(directory) = self.created_server_directory.as_ref() else {
             self.paper_message = "Create a Paper server before accepting its EULA.".to_string();
@@ -507,6 +572,7 @@ impl Render for BloodMcApp {
         let created_server_directory = self.created_server_directory.clone();
         let paper_loading = self.paper_loading;
         let loading_frame = self.loading_frame;
+        let update_confirmed_stopped = self.update_confirmed_stopped;
         let paper_message = self.paper_message.clone();
         let detected_metadata = self.detected_metadata.clone();
 
@@ -593,6 +659,18 @@ impl Render for BloodMcApp {
                     );
                     div().p_3().bg(rgb(0x29191c)).border_1().border_color(rgb(0x77303a)).rounded_md()
                         .text_sm().text_color(rgb(0xf0c4c8)).child(summary)
+                }))
+                .children(detected_metadata.iter().filter(|metadata| metadata.server_type == "Paper" && metadata.paper_build.is_some() && metadata.minecraft_version.is_some()).map(|metadata| {
+                    let installed = metadata.paper_build.unwrap_or_default();
+                    let version = metadata.minecraft_version.as_deref().unwrap_or("unknown");
+                    div().flex().flex_col().gap_2().p_3().bg(rgb(0x24171b)).border_1().border_color(rgb(0x77303a)).rounded_md()
+                        .child(div().text_sm().text_color(rgb(0xffd5dc)).child(format!("Installed Paper: {version} · build {installed}")))
+                        .child(div().id("confirm-server-stopped").px_3().py_2().bg(if update_confirmed_stopped { rgb(0x6f202e) } else { rgb(0x3a1821) }).rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                            .on_click(cx.listener(|this, _, _, cx| { this.update_confirmed_stopped = !this.update_confirmed_stopped; cx.notify(); }))
+                            .child(if update_confirmed_stopped { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" }))
+                        .child(div().id("update-paper-build").px_3().py_2().bg(rgb(0xa51f35)).hover(|style| style.bg(rgb(0xc12b43))).rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                            .on_click(cx.listener(|this, _, _, cx| this.update_paper_server(cx)))
+                            .child(if paper_loading { "Updating Paper..." } else { "Update to latest stable build" }))
                 }))
                 .children(paper_versions.iter().map(|version| {
                     let version = version.clone();
