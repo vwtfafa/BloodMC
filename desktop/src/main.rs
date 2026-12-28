@@ -632,6 +632,9 @@ impl BloodMcApp {
         cx.notify();
         let task = cx.background_spawn(async move {
             let metadata = scanner.scan(&path)?;
+            if metadata.minecraft_version.is_none() {
+                return Err("BloodMC could not detect the server's Minecraft version. Rename the server JAR to include its version or identify it before installing.".to_string());
+            }
             let loader = match metadata.server_type.as_str() {
                 "Paper" => Some("paper"),
                 "Purpur" => Some("purpur"),
@@ -683,6 +686,9 @@ impl BloodMcApp {
         cx.notify();
         let task = cx.background_spawn(async move {
             let metadata = scanner.scan(&path)?;
+            if metadata.minecraft_version.is_none() {
+                return Err("BloodMC could not detect the server's Minecraft version. Identify it before checking updates.".to_string());
+            }
             let loader = match metadata.server_type.as_str() {
                 "Paper" => Some("paper"),
                 "Purpur" => Some("purpur"),
@@ -1113,6 +1119,7 @@ impl Render for BloodMcApp {
                         .cursor_pointer().text_sm().text_color(rgb(0xe8e8ee))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.content_server_directory = directory.clone();
+                            this.content_server_stopped_confirmed = false;
                             this.installed_content.clear();
                             this.selected_content_ids.clear();
                             this.content_message = "Server selected. Scan its content to refresh the inventory.".to_string();
