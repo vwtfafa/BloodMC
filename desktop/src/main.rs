@@ -144,7 +144,6 @@ impl BloodMcApp {
                     selected_content_ids: Vec::new(),
                     content_message: "Select a server, then scan its installed content.".to_string(),
                     content_loading: false,
-                content_server_stopped_confirmed: false,
                     content_server_stopped_confirmed: false,
                     }
                 },
@@ -180,6 +179,7 @@ impl BloodMcApp {
                     selected_content_ids: Vec::new(),
                     content_message: "Select a server, then scan its installed content.".to_string(),
                     content_loading: false,
+                    content_server_stopped_confirmed: false,
                 },
             },
             Err(error) => Self {
@@ -214,6 +214,7 @@ impl BloodMcApp {
                 selected_content_ids: Vec::new(),
                 content_message: "Select a server, then scan its installed content.".to_string(),
                 content_loading: false,
+                content_server_stopped_confirmed: false,
             },
         }
     }
