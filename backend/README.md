@@ -1,9 +1,25 @@
 # Blood backend
 
-This directory will contain the Blood application core.
+The backend is a Blood package pinned to compiler 0.0.25. It uses the official Blood `jsonrpc` package and newline-delimited JSON-RPC over stdin/stdout.
 
-Before adding implementation code, verify the installed Blood compiler version, project manifest format, language syntax, and supported JSON, filesystem, HTTP, and process APIs. Do not add guessed code or placeholder syntax that looks executable.
+## Build and test
 
-The backend must reserve stdout for newline-delimited JSON-RPC and write diagnostics to stderr.
+From this directory:
 
-BMC-001 does not yet implement Minecraft server operations, Modrinth, or MCP.
+~~~powershell
+blood --version
+blood check
+blood test
+blood build bloodmc_backend.main -o ..\target\bloodmc-backend.exe
+~~~
+
+The backend reserves stdout for JSON-RPC responses. Diagnostics belong on stderr.
+
+## Implemented methods
+
+- `system.health` — backend status and version.
+- `server.list` — list in-memory server profiles.
+- `server.register` — register a profile in memory (does not inspect or modify its directory).
+- `server.get` — retrieve a profile by ID.
+
+The initial registry is intentionally in-memory. Persistence and actual Paper process management are out of scope for BMC-001.
