@@ -1,4 +1,5 @@
 mod ipc;
+mod paper_api;
 
 use gpui::{
     App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, QuitMode,
