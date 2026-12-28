@@ -104,7 +104,7 @@ priv fn serve() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
 
             let payload = pending.view_range(0, newline)
             if !payload.is_empty() {
-                if let .Some(response) = server.handle_bytes(payload) {
+                if server.handle_bytes(payload) is .Some(response) {
                     std.sys.Stdio.write_out(response.view_of())?
                     std.sys.Stdio.write_out("\n")?
                 }
@@ -118,7 +118,7 @@ priv fn serve() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     }
 
     if !pending.is_empty() {
-        if let .Some(response) = server.handle_bytes(pending.view_of()) {
+        if server.handle_bytes(pending.view_of()) is .Some(response) {
             std.sys.Stdio.write_out(response.view_of())?
             std.sys.Stdio.write_out("\n")?
         }
