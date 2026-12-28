@@ -142,6 +142,7 @@ impl BloodMcApp {
                     paper_message: String::new(),
                     metadata_scanner: ServerMetadataScanner::default(),
                     detected_metadata: None,
+                    loading_frame: 0,
                 },
             },
             Err(error) => Self {
@@ -165,6 +166,7 @@ impl BloodMcApp {
                 paper_message: String::new(),
                 metadata_scanner: ServerMetadataScanner::default(),
                 detected_metadata: None,
+                loading_frame: 0,
             },
         }
     }
