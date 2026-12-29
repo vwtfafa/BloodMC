@@ -34,7 +34,23 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.26
+      # setup-blood only supports Linux and macOS, so the release archive is installed by hand.
+      - name: Install Blood 0.0.26
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $asset = 'blood-0.0.26-windows-x86_64.zip'
+          $zip = Join-Path $env:RUNNER_TEMP $asset
+          Invoke-WebRequest "https://github.com/anomalyco/blood/releases/download/v0.0.26/$asset" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb') { throw "Unexpected SHA-256: $hash" }
+          $root = Join-Path $env:RUNNER_TEMP 'blood'
+          Expand-Archive $zip -DestinationPath $root
+          $exe = Get-ChildItem $root -Recurse -Filter blood.exe | Select-Object -First 1
+          if (-not $exe) { throw 'blood.exe not found in the archive' }
+          Add-Content $env:GITHUB_PATH $exe.DirectoryName
+          & $exe.FullName --version
+          clang --version
       - name: Stamp build commit
         shell: bash
         run: |
@@ -43,6 +59,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
+          blood pkg fetch
           blood build bloodmc.main -o dist/BloodMC.exe
       - uses: actions/upload-artifact@v6
         with:
