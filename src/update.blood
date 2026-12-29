@@ -47,9 +47,16 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
         .ImportDirectory { value } => s.import_directory = value
         .Query { value } => s.query = value
         .World { value } => s.world = value
-        // Opening the dialog needs the window host, so `main` handles these.
-        .ChooseCreate => {}
-        .ChooseImport => {}
+        .ChooseCreate => {
+            if s.choosing_folder { return .None }
+            s.choosing_folder = true
+            return .Some(.ChooseFolder { create: true })
+        }
+        .ChooseImport => {
+            if s.choosing_folder { return .None }
+            s.choosing_folder = true
+            return .Some(.ChooseFolder { create: false })
+        }
         .Poll => {}
         .Refresh => return .Some(.Refresh)
         .LoadVersions => {
@@ -272,6 +279,14 @@ priv fn set_installed(mut s: State, move items: Vec<InstalledContent>) {
 /// Applies the answer of the background thread to the window state.
 pub fn apply(mut s: State, move done: Done) {
     match move done {
+        .Folder { create, path, error } => {
+            s.choosing_folder = false
+            if !error.is_empty() {
+                s.paper_message = error
+            } else if !path.is_empty() {
+                apply_folder(mut s, create, path)
+            }
+        }
         .Loaded { servers, error } => {
             if error.is_empty() {
                 s.online = true

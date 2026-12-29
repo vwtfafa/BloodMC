@@ -27,23 +27,8 @@ priv fn collect(mut s: State, results: std.sync.Channel<Done>, mut cmds: ui.Cmds
     }
 }
 
-/// The native folder dialog. It has to run on the UI thread.
-priv fn choose_folder(mut s: State, create: bool) needs { ui.desktop.Host } {
-    let options = ui.desktop.OpenFileOptions {
-        title: .Some("Select a server folder"),
-        prompt: .Some("Select a server folder"),
-        can_choose_files: false,
-        can_choose_directories: true,
-    }
-    try {
-        if ui.desktop.open_files(options)? is .Some(paths) {
-            if paths.len() > 0 { apply_folder(mut s, create, paths[0]) }
-        }
-    } catch { _e => s.paper_message = "The folder picker is not available here. Type the folder path instead." }
-}
-
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
-    provide { std.tasks.PoolTasks, ui.WindowHost, ui.desktop.Host.Live } {
+    provide { std.tasks.PoolTasks, ui.WindowHost } {
         let dir = data_dir()
         let temp: str = std.sys.Env.var("TEMP") ?? "."
         let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
@@ -62,8 +47,6 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
                 draw,
                 { mut s, move msg, mut cmds =>
                     match move msg {
-                        .ChooseCreate => choose_folder(mut s, true)
-                        .ChooseImport => choose_folder(mut s, false)
                         .Poll => collect(mut s, results, mut cmds)
                         other => {
                             if handle(mut s, move other) is .Some(job) { submit(mut s, move job, jobs, mut cmds) }

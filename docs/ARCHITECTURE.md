@@ -4,7 +4,7 @@ BloodMC is one program written entirely in Blood. There is no separate backend p
 
 | File | Content |
 |---|---|
-| `src/main.blood` | window, background thread, folder dialog |
+| `src/main.blood` | window, background thread |
 | `src/view.blood` | all pages (`ui` package) |
 | `src/state.blood`, `src/update.blood` | window state and message handling |
 | `src/worker.blood` | jobs that run off the UI thread |

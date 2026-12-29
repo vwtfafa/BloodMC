@@ -45,9 +45,27 @@ priv fn server_target(directory: str, action: str) -> ServerMetadata needs { std
     metadata
 }
 
+/// The Windows folder dialog, run through PowerShell. An empty path means "cancelled".
+priv fn pick_folder() -> str needs { std.sys.Process } fails { Fail } {
+    let unavailable = "The folder picker is not available here. Type the folder path instead."
+    if !(std.os.target() is .Windows) { fail failure(unavailable) }
+    let script = "Add-Type -AssemblyName System.Windows.Forms; [Console]::OutputEncoding=[Text.Encoding]::UTF8; $$owner = New-Object System.Windows.Forms.Form -Property @{TopMost=$$true}; $$dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $$dialog.Description = 'Select a server folder'; if ($$dialog.ShowDialog($$owner) -eq 'OK') { [Console]::Write($$dialog.SelectedPath) }"
+    let cmd = std.sys.command("powershell.exe")
+    let args = ["-NoProfile", "-STA", "-Command", script]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => fail failure(unavailable)
+        std.sys.Nonzero { .. } => fail failure(unavailable)
+    }
+    "${output.stdout.trim()}"
+}
+
 /// Runs one job to completion. Failures travel back inside the answer.
 pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     match move job {
+        .ChooseFolder { create } => try {
+            .Folder { create, path: pick_folder()?, error: "" }
+        } catch { Fail { msg } => .Folder { create, path: "", error: msg } }
         .LoadState => {
             let (servers, error) = load_servers(dir)
             .Loaded { servers, error }

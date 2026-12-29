@@ -34,6 +34,7 @@ pub fn page_description(page: Page) -> str {
 
 /// Everything that runs off the UI thread.
 pub enum Job {
+    ChooseFolder { create: bool },
     LoadState,
     Refresh,
     Versions,
@@ -54,6 +55,7 @@ pub enum Job {
 
 /// The answer to one [[Job]].
 pub enum Done {
+    Folder { create: bool, path: str, error: str },
     Loaded { servers: Vec<ServerProfile>, error: str },
     Refreshed { servers: Vec<ServerProfile>, error: str },
     Versions { versions: Vec<str>, error: str },
@@ -145,6 +147,7 @@ pub struct State {
     pub pending: u64 = 0
     pub polling: bool = false
     pub quit: bool = false
+    pub choosing_folder: bool = false
 }
 
 /// The server the EULA card acts on, if any.
