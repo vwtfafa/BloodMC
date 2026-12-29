@@ -1308,6 +1308,12 @@ impl Render for BloodMcApp {
                             .on_click(cx.listener(move |this, _, _, cx| this.install_modrinth_project(id.clone(), kind, cx)))
                             .child("Install & verify"))
                 }))
+                .when(content_results.is_empty(), |this| this.child(
+                    div().p_3().bg(rgb(0x211b20)).rounded_md()
+                        .child(div().text_sm().text_color(rgb(0xffffff)).child(
+                            if content_query.is_empty() { "Search Modrinth to discover compatible plugins or datapacks." } else { "No projects found yet. Try another search term or switch the content type." }
+                        ))
+                ))
                 .child(div().text_lg().text_color(rgb(0xf0f0f5)).child(format!("Installed on this server ({})", installed_content.len())))
                 .children(installed_content.iter().map(|item| {
                     let id = item.id.clone();
@@ -1324,6 +1330,11 @@ impl Render for BloodMcApp {
                             .on_click(cx.listener(move |this, _, _, cx| { this.toggle_content_selection(id.clone()); cx.notify(); }))
                             .child(if selected_item { "✓ Selected" } else { "Select for update" })) } else { None })
                 }))
+                .when(installed_content.is_empty(), |this| this.child(
+                    div().p_3().bg(rgb(0x211b20)).rounded_md()
+                        .child(div().text_sm().text_color(rgb(0xffffff)).child("No installed content has been scanned for this server yet."))
+                        .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Choose Scan installed content above to build its inventory."))
+                ))
                 .child(div().id("check-content-updates").px_3().py_2().w(px(190.0)).bg(rgb(0x39252d)).rounded_md().cursor_pointer()
                     .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.check_content_updates(cx)))
                     .child(if content_loading { "Checking..." } else { "Check for updates" }))
@@ -1372,12 +1383,30 @@ impl Render for BloodMcApp {
                 )
         } else {
             div()
+                .flex()
+                .flex_col()
+                .gap_3()
                 .p_5()
                 .bg(rgb(0x1d171b))
                 .border_1()
                 .border_color(rgb(0x453039))
                 .rounded_lg()
-                .child(div().text_color(rgb(0xd8d9e2)).child(description))
+                .child(div().text_lg().text_color(rgb(0xffffff)).child(
+                    if selected == Page::Console { "Live console is coming with Minecraft Core" } else { "Backups are not available yet" }
+                ))
+                .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(description))
+                .child(div().text_sm().text_color(rgb(0x9296a8)).child(
+                    if selected == Page::Console {
+                        "BloodMC will show real server output and lifecycle controls here once the backend supports them. No simulated console is shown."
+                    } else {
+                        "Backup creation and restore workflows are planned for BMC-006. Your server files are not changed from this page."
+                    }
+                ))
+                .child(div().id("placeholder-open-servers").px_3().py_2().w(px(160.0))
+                    .bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xc93650)))
+                    .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
+                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Servers; cx.notify(); }))
+                    .child("Open servers"))
         };
 
         div()
