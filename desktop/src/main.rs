@@ -39,7 +39,7 @@ enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Self::Dashboard => "Dashboard",
+            Self::Dashboard => "Home",
             Self::Servers => "Servers",
             Self::Plugins => "Plugins",
             Self::Console => "Console",
@@ -50,9 +50,9 @@ impl Page {
 
     fn description(self) -> &'static str {
         match self {
-            Self::Dashboard => "Overview of your local Minecraft infrastructure.",
+            Self::Dashboard => "Your servers and Minecraft setup at a glance.",
             Self::Servers => "Register and manage local Paper server profiles.",
-            Self::Plugins => "Search Modrinth, track installed content, and update selected plugins or datapacks.",
+            Self::Plugins => "Discover plugins and datapacks, and manage what is installed on your servers.",
             Self::Console => "Live process output will arrive with Minecraft Core.",
             Self::Backups => "Backup management is planned for BMC-006.",
             Self::Settings => "Application and backend configuration.",
@@ -951,43 +951,83 @@ impl Render for BloodMcApp {
                 .flex_col()
                 .gap_4()
                 .child(
-                    div()
-                        .flex()
-                        .gap_3()
+                    div().flex().gap_3()
                         .child(stat_card("Registered servers", server_count.to_string()))
-                        .child(stat_card("Backend", if self.backend.is_some() { "Online" } else { "Offline" })),
+                        .child(stat_card("Backend", if self.backend.is_some() { "Connected" } else { "Offline" }))
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .p_4()
-                        .bg(rgb(0x1d171b))
-                        .border_1()
-                        .border_color(rgb(0x453039))
-                        .rounded_lg()
-                        .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Backend connection"))
-                        .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(connection.clone()))
-                        .child(div().text_sm().text_color(rgb(0x85899b)).child(detail))
-                        .child(
-                            div()
-                                .id("refresh-servers")
-                                .px_3()
-                                .py_2()
-                                .mt_2()
-                                .w(px(150.0))
-                                .bg(rgb(0xb9233e))
-                                .hover(|style| style.bg(rgb(0xc12b43)))
-                                .rounded_md()
-                                .cursor_pointer()
-                                .text_color(rgb(0xffffff))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.refresh_servers();
-                                    cx.notify();
-                                }))
-                                .child("Refresh servers"),
-                        ),
+                    div().flex().flex_col().gap_3().p_4()
+                        .bg(rgb(0x1d171b)).border_1().border_color(rgb(0x453039)).rounded_lg()
+                        .child(div().flex().items_center().justify_between()
+                            .child(div().flex().flex_col().gap_1()
+                                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Your Minecraft setup"))
+                                .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(
+                                    if self.backend.is_some() { "Blood is connected and your server registry is ready." } else { "Blood could not connect. Check the backend before managing servers." }
+                                )))
+                            .child(div().px_3().py_2().rounded_md()
+                                .bg(if self.backend.is_some() { rgb(0x203b2c) } else { rgb(0x47232b) })
+                                .text_sm().text_color(if self.backend.is_some() { rgb(0x9be0ad) } else { rgb(0xffb4c0) })
+                                .child(if self.backend.is_some() { "● Connected" } else { "● Offline" }))
+                        )
+                        .child(div().text_xs().text_color(rgb(0x85899b)).child(detail.clone()))
+                        .child(div().flex().gap_2()
+                            .child(div().id("home-refresh").px_3().py_2().bg(rgb(0x30252b)).hover(|style| style.bg(rgb(0x49303a)))
+                                .rounded_md().cursor_pointer().text_color(rgb(0xffffff)).text_sm()
+                                .on_click(cx.listener(|this, _, _, cx| { this.refresh_servers(); cx.notify(); }))
+                                .child("Refresh"))
+                            .child(div().id("home-open-servers").px_3().py_2().bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xc93650)))
+                                .rounded_md().cursor_pointer().text_color(rgb(0xffffff)).text_sm()
+                                .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Servers; cx.notify(); }))
+                                .child("Manage servers"))
+                        )
+                )
+                .child(
+                    div().flex().flex_col().gap_3()
+                        .child(div().flex().items_center().justify_between()
+                            .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Your servers"))
+                            .child(div().text_xs().text_color(rgb(0x9296a8)).child(format!("{} registered", server_profiles.len()))))
+                        .children(server_profiles.iter().map(|profile| {
+                            div().flex().items_center().justify_between().gap_3().p_3()
+                                .bg(rgb(0x1d171b)).border_1().border_color(rgb(0x453039)).rounded_lg()
+                                .child(div().flex().flex_col().gap_1().flex_1()
+                                    .child(div().text_sm().text_color(rgb(0xffffff)).child(profile.name.clone()))
+                                    .child(div().text_xs().text_color(rgb(0x9296a8)).child(profile.directory.clone())))
+                                .child(div().px_2().py_1().rounded_md().bg(rgb(0x292026))
+                                    .text_xs().text_color(rgb(0xc7c8d2)).child("Registered"))
+                        }))
+                        .when(server_profiles.is_empty(), |this| this.child(
+                            div().flex().flex_col().gap_2().p_4()
+                                .bg(rgb(0x1d171b)).border_1().border_color(rgb(0x453039)).rounded_lg()
+                                .child(div().text_sm().text_color(rgb(0xffffff)).child("No servers added yet"))
+                                .child(div().text_sm().text_color(rgb(0xa6a9ba)).child("Create a new Paper server or import a folder you already use."))
+                                .child(div().id("home-add-first-server").px_3().py_2().w(px(180.0))
+                                    .bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xc93650)))
+                                    .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Servers; cx.notify(); }))
+                                    .child("Add your first server"))
+                        ))
+                )
+                .child(
+                    div().flex().flex_col().gap_3()
+                        .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Quick actions"))
+                        .child(div().flex().gap_3()
+                            .child(div().flex_1().flex().flex_col().gap_1().p_3()
+                                .bg(rgb(0x241a20)).border_1().border_color(rgb(0x50313b)).rounded_lg()
+                                .child(div().text_sm().text_color(rgb(0xffffff)).child("Discover content"))
+                                .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Find plugins and datapacks on Modrinth."))
+                                .child(div().id("home-browse-content").mt_2().px_3().py_2().bg(rgb(0xb9233e))
+                                    .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Plugins; cx.notify(); }))
+                                    .child("Browse content")))
+                            .child(div().flex_1().flex().flex_col().gap_1().p_3()
+                                .bg(rgb(0x1d171b)).border_1().border_color(rgb(0x453039)).rounded_lg()
+                                .child(div().text_sm().text_color(rgb(0xffffff)).child("Add a server"))
+                                .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Create a Paper server or import an existing one."))
+                                .child(div().id("home-add-server").mt_2().px_3().py_2().bg(rgb(0x30252b))
+                                    .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Servers; cx.notify(); }))
+                                    .child("Open server setup")))
+                        )
                 )
         } else if selected == Page::Servers {
             div()
@@ -1337,17 +1377,17 @@ impl Render for BloodMcApp {
         div()
             .size_full()
             .flex()
-            .bg(rgb(0x100d10))
+            .bg(rgb(0x111014))
             .text_color(rgb(0xe8e8ee))
             .child(
                 div()
-                    .w(px(224.0))
+                    .w(px(236.0))
                     .h_full()
                     .flex()
                     .flex_col()
                     .gap_5()
                     .p_4()
-                    .bg(rgb(0x191216))
+                    .bg(rgb(0x171419))
                     .border_r_1()
                     .border_color(rgb(0x2b2d39))
                     .child(
@@ -1358,7 +1398,7 @@ impl Render for BloodMcApp {
                             .child(div().text_xl().text_color(rgb(0xffffff)).child("Blood"))
                             .child(div().text_xl().text_color(rgb(0xf04b65)).child("MC")),
                     )
-                    .child(div().text_xs().text_color(rgb(0x777b8e)).child("PAPER SERVER MANAGER"))
+                    .child(div().text_xs().text_color(rgb(0x777b8e)).child("MINECRAFT SERVER MANAGER"))
                     .child(
                         div()
                             .flex()
@@ -1370,7 +1410,7 @@ impl Render for BloodMcApp {
                                     .text_color(if selected == Page::Dashboard { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Dashboard; cx.notify(); }))
-                                    .child("Dashboard"),
+                                    .child("Home"),
                             )
                             .child(
                                 div().id("nav-servers").px_3().py_2().rounded_md()
@@ -1386,7 +1426,7 @@ impl Render for BloodMcApp {
                                     .text_color(if selected == Page::Plugins { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Plugins; cx.notify(); }))
-                                    .child("Plugins"),
+                                    .child("Content"),
                             )
                             .child(
                                 div().id("nav-console").px_3().py_2().rounded_md()
@@ -1413,7 +1453,9 @@ impl Render for BloodMcApp {
                                     .child("Settings"),
                             ),
                     )
-                    .child(div().mt_auto().text_xs().text_color(rgb(0x696d7e)).child("BMC-001 · Bootstrap")),
+                    .child(div().mt_auto().flex().flex_col().gap_1()
+                        .child(div().text_xs().text_color(rgb(0x777b8e)).child("BLOODMC"))
+                        .child(div().text_xs().text_color(rgb(0x55515b)).child("Local-first server manager"))),
             )
             .child(
                 div()
