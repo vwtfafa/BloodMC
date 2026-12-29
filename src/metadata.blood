@@ -1,0 +1,267 @@
+namespace bloodmc
+
+
+pub struct ServerMetadata {
+    pub server_type: str
+    pub minecraft_version: Option<str>
+    pub jar_name: Option<str>
+    pub paper_build: Option<u64>
+    pub plugin_count: u64
+    pub has_server_properties: bool
+    pub eula_accepted: bool
+    pub worlds: Vec<str>
+}
+
+
+pub struct JarInfo {
+    pub server_type: str
+    pub version: Option<str>
+    pub build: Option<u64>
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// A run of digits and dots, without outer dots, that is a dotted version such as `1.21.4`.
+priv fn as_version(run: str) -> Option<str> {
+    let start: u64 = 0
+    let end: u64 = run.len()
+    while start < end && run.byte(start) == '.' { start += 1 }
+    while end > start && run.byte(end - 1) == '.' { end -= 1 }
+    let part = "${run[start..end]}"
+    if !part.contains(".") || part.contains("..") { return .None }
+    .Some("$part")
+}
+
+/// The first dotted version found in a text.
+pub fn extract_version(text: str) -> Option<str> {
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text.byte(at)
+        if is_digit(c) || c == '.' {
+            let end = at
+            while end < text.len() && (is_digit(text.byte(end)) || text.byte(end) == '.') { end += 1 }
+            let run = "${text[at..end]}"
+            if as_version(run) is .Some(version) { return .Some(version.clone()) }
+            at = end
+        } else {
+            at += 1
+        }
+    }
+    .None
+}
+
+priv fn parse_number(text: str) -> Option<u64> {
+    try { Option<u64>.Some(std.num.parse_u64(text)?) } catch { _e => Option<u64>.None }
+}
+
+pub fn detect_jar(name: str) -> JarInfo {
+    let folded = lower(name)
+    let server_type: str = if folded.starts_with("paper") { "Paper" }
+        else if folded.starts_with("purpur") { "Purpur" }
+        else if folded.starts_with("spigot") { "Spigot" }
+        else if folded.starts_with("craftbukkit") { "CraftBukkit" }
+        else if folded.starts_with("minecraft_server.") || folded.starts_with("minecraft_server-") { "Vanilla" }
+        else { "Unknown" }
+    let build: Option<u64> = .None
+    if server_type == "Paper" && name.ends_with(".jar") {
+        let stem = "${name[0..name.len() - 4]}"
+        let pieces = stem.split("-")
+        if pieces.len() > 0 { build = parse_number(pieces[pieces.len() - 1]) }
+    }
+    JarInfo { server_type, version: extract_version(name), build }
+}
+
+priv fn jar_priority(name: str) -> u64 {
+    let folded = lower(name)
+    if folded.starts_with("paper") || folded.starts_with("purpur") || folded.starts_with("spigot")
+        || folded.starts_with("craftbukkit") || folded.starts_with("minecraft_server") { 0 } else { 1 }
+}
+
+/// Known server JARs beat unknown ones, then the higher version and build wins.
+pub fn prefer_jar(candidate: str, current: str) -> bool {
+    let cp = jar_priority(candidate)
+    let op = jar_priority(current)
+    if cp != op { return cp < op }
+    let a = detect_jar(candidate)
+    let b = detect_jar(current)
+    let av: str = a.version.clone() ?? ""
+    let bv: str = b.version.clone() ?? ""
+    let order = compare_versions(av, bv)
+    if order == Ordering.Greater { return true }
+    if order == Ordering.Less { return false }
+    // A missing build sorts below every build number.
+    let ab: u64 = match a.build { .Some(n) => n + 1, .None => 0 }
+    let bb: u64 = match b.build { .Some(n) => n + 1, .None => 0 }
+    if ab != bb { return ab > bb }
+    candidate < current
+}
+
+/// `level-name` from the text of `server.properties`.
+pub fn level_name(properties: str) -> Option<str> {
+    for raw in properties.lines() {
+        let line = raw.trim()
+        if line.starts_with("#") { continue }
+        let at = line.find("=") ?? line.len()
+        if at == line.len() { continue }
+        let key = "${line[0..at]}"
+        if key.trim() != "level-name" { continue }
+        let rest = "${line[at + 1..line.len()]}"
+        let value = rest.trim()
+        if value.is_empty() || value.contains("/") || value.contains("\\") { continue }
+        return .Some(value.clone())
+    }
+    .None
+}
+
+pub fn eula_is_accepted(text: str) -> bool {
+    for raw in text.lines() {
+        let line = raw.trim()
+        if !line.starts_with("#") && lower(line) == "eula=true" { return true }
+    }
+    false
+}
+
+/// Reads the server type, version and build out of `version_history.json`.
+pub fn detect_history(text: str) -> Option<JarInfo> {
+    let value = try { parse_json(text, "version_history.json")? } catch { _e => return .None }
+    let .Some(current) = json_str(value, "currentVersion") else { return .None }
+    let folded = lower(current)
+    let version = extract_version(current)
+    let server_type: str = if folded.contains("paper") { "Paper" }
+        else if folded.contains("purpur") { "Purpur" }
+        else if folded.contains("spigot") { "Spigot" }
+        else if folded.contains("bukkit") { "CraftBukkit" }
+        else if version.is_some() { "Vanilla" }
+        else { "Unknown" }
+    let build: Option<u64> = .None
+    let markers = ["git-paper-", "paper-"]
+    for marker in markers {
+        let found = folded.find(marker) ?? folded.len()
+        if found == folded.len() { continue }
+        let start = found + marker.len()
+        let end = start
+        while end < folded.len() && is_digit(folded.byte(end)) { end += 1 }
+        let digits = "${folded[start..end]}"
+        build = parse_number(digits)
+        if build.is_some() { break }
+    }
+    .Some(JarInfo { server_type, version, build })
+}
+
+/// Identifies a generically named JAR from its manifest and classes.
+priv fn detect_jar_contents(path: str, name: str) -> JarInfo needs { std.sys.Fs } {
+    let named = detect_jar(name)
+    if named.server_type != "Unknown" { return named }
+    let data = try { std.sys.Fs.read(path)? } catch { _e => return named }
+    let archive = try { zip.Archive.from_bytes(data.view_of())? } catch { _e => return named }
+    let manifest: str = ""
+    try {
+        let raw = zip.Archive.bytes(archive, "META-INF/MANIFEST.MF", zip.Options.default())?
+        manifest = std.text.from_utf8_lossy(raw.view_of())
+    } catch { _e => {} }
+    let folded = lower(manifest)
+    let server_type: str = if folded.contains("implementation-title: purpur") || folded.contains("name: purpur") { "Purpur" }
+        else if folded.contains("implementation-title: paper") || folded.contains("name: paper")
+            || archive.find("io/papermc/paperclip/Paperclip.class").is_some() || archive.find("io/papermc/paperclip/Main.class").is_some() { "Paper" }
+        else if folded.contains("implementation-title: spigot") || folded.contains("name: spigot") { "Spigot" }
+        else if folded.contains("implementation-title: craftbukkit") || folded.contains("name: craftbukkit") { "CraftBukkit" }
+        else if archive.find("net/minecraft/server/Main.class").is_some() { "Vanilla" }
+        else { "Unknown" }
+    let version: Option<str> = .None
+    let keys = ["implementation-version", "specification-version"]
+    for key in keys {
+        if version.is_some() { break }
+        for line in manifest.lines() {
+            if lower(line).starts_with("$key:") {
+                let value = "${line[key.len() + 1..line.len()]}"
+                version = extract_version(value)
+                break
+            }
+        }
+    }
+    if version.is_none() { version = named.version.clone() }
+    JarInfo { server_type, version, build: .None }
+}
+
+priv fn pick_jar(root: str, names: [str]) -> Option<str> needs { std.sys.Fs } {
+    let jar: Option<str> = .None
+    for name in names {
+        let folded = lower(name)
+        if !folded.ends_with(".jar") || name.starts_with(".") || folded.contains("installer") { continue }
+        if !is_file(std.path.join(root, name)) { continue }
+        let better = match jar {
+            .Some(current) => prefer_jar(name, current)
+            .None => true
+        }
+        if better { jar = .Some(name.clone()) }
+    }
+    jar
+}
+
+pub fn scan_server(directory: str) -> ServerMetadata needs { std.sys.Fs } fails { Fail } {
+    let root = open_root(directory)?
+    let names = list_names(root)?
+    let jar_name = pick_jar(root, names.view_of())
+
+    let worlds: Vec<str> = []
+    if read_optional(std.path.join(root, "server.properties")) is .Some(properties) {
+        if level_name(properties) is .Some(world) { worlds.push(world.clone()) }
+    }
+    for name in names {
+        let folder = std.path.join(root, name)
+        if is_dir(folder) && is_file(std.path.join(folder, "level.dat")) && !worlds.contains(name) {
+            worlds.push(name.clone())
+        }
+    }
+    worlds.sort()
+
+    let jar = match jar_name {
+        .Some(name) => detect_jar_contents(std.path.join(root, name), name)
+        .None => JarInfo { server_type: "Unknown", version: .None, build: .None }
+    }
+    let server_type = jar.server_type.clone()
+    let version = jar.version.clone()
+    let build = jar.build
+    if read_optional(std.path.join(root, "version_history.json")) is .Some(text) {
+        if detect_history(text) is .Some(history) {
+            if server_type == "Unknown" { server_type = history.server_type.clone() }
+            if version.is_none() { version = history.version.clone() }
+            if build.is_none() { build = history.build }
+        }
+    }
+    // The marker BloodMC writes after an update wins over what the file name says.
+    if read_optional(std.path.join(root, ".bloodmc-paper-build")) is .Some(marker) {
+        let pieces = marker.trim().split("|")
+        if pieces.len() == 2 {
+            let matches = match jar_name {
+                .Some(name) => pieces[0] == name
+                .None => false
+            }
+            if matches {
+                if parse_number(pieces[1]) is .Some(n) { build = .Some(n) }
+            }
+        }
+    }
+
+    let plugin_count: u64 = 0
+    let plugins = std.path.join(root, "plugins")
+    if is_dir(plugins) {
+        for name in list_names(plugins)? {
+            if lower(name).ends_with(".jar") && is_file(std.path.join(plugins, name)) { plugin_count += 1 }
+        }
+    }
+    let eula_accepted = match read_optional(std.path.join(root, "eula.txt")) {
+        .Some(text) => eula_is_accepted(text)
+        .None => false
+    }
+    ServerMetadata {
+        server_type,
+        minecraft_version: version,
+        jar_name,
+        paper_build: build,
+        plugin_count,
+        has_server_properties: path_exists(std.path.join(root, "server.properties")),
+        eula_accepted,
+        worlds,
+    }
+}

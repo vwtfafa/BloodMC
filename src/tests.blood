@@ -1,0 +1,224 @@
+namespace bloodmc
+
+const STAMP: str = "2026-01-01"
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = try { std.path.parent(path)? } catch { _e => "" }
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.write_text(path, text)?
+}
+
+priv fn record(id: str, path: str) -> ContentRecord {
+    ContentRecord {
+        id: id.clone(),
+        project_id: .Some("abc123"),
+        project_slug: .Some("demo"),
+        project_title: "Demo",
+        kind: "plugin",
+        version_id: .Some("v1"),
+        version_number: .Some("1.0"),
+        filename: "demo.jar",
+        install_path: path.clone(),
+        sha512: .None,
+        game_versions: [],
+        loaders: [],
+        dependencies: [],
+        installed_at: 1,
+        managed: true,
+    }
+}
+
+priv fn plan(target: str, previous: Option<str>, body: str) -> DownloadPlan {
+    let bytes: [u8] = body
+    let data: Vec<u8> = []
+    for b in bytes { data.push(b) }
+    let hash = sha512_hex(data.view_of())
+    DownloadPlan {
+        record_id: "modrinth:abc123",
+        target: target.clone(),
+        previous_target: previous.clone(),
+        filename: "demo-2.jar",
+        bytes: data,
+        hash,
+        version_id: "v2",
+        version_number: "2.0",
+        project_id: "abc123",
+        project_slug: "demo",
+        project_title: "Demo",
+        kind: .Plugin,
+        game_versions: [],
+        loaders: [],
+        dependencies: [],
+    }
+}
+
+test "server registry persists and rejects duplicate or empty profiles" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("data")?
+        let _ = register_server_at("data/servers.json", "One", "C:/Minecraft/Test")?
+        let restored = load_registry_file("data/servers.json")?
+        assert restored.next_id == 2
+        assert restored.servers.len() == 1
+        assert restored.servers[0].name == "One"
+        let duplicate = try { let _ = register_server_at("data/servers.json", "Two", "c:\\minecraft\\test\\")?
+            "" } catch { Fail { msg } => "$msg" }
+        assert duplicate == "that directory is already registered"
+        let empty = try { let _ = register_server_at("data/servers.json", " ", "D:/x")?
+            "" } catch { Fail { msg } => "$msg" }
+        assert empty == "name and directory must not be empty"
+    }
+}
+
+test "paper versions sort numerically and builds need a checksum" {
+    let versions = parse_versions("{\"versions\":{\"1.21\":[\"1.21.9\",\"1.21.10\"],\"1.20\":[\"1.20.6\"]}}")?
+    assert versions[0] == "1.21.10"
+    assert versions[1] == "1.21.9"
+    let failed = try {
+        let _ = parse_builds("[{\"id\":1,\"channel\":\"STABLE\",\"downloads\":{\"server:default\":{\"name\":\"paper.jar\",\"url\":\"https://fill-data.papermc.io/x\"}}}]")?
+        false
+    } catch { Fail { .. } => true }
+    assert failed
+}
+
+test "jar names identify the server" {
+    assert detect_jar("paper-1.21.4-232.jar").server_type == "Paper"
+    assert (detect_jar("paper-1.21.4-232.jar").build ?? 0) == 232
+    assert (detect_jar("purpur-1.20.6.jar").version ?? "") == "1.20.6"
+    assert detect_jar("server.jar").server_type == "Unknown"
+    assert detect_jar("minecraft_server.1.20.6.jar").server_type == "Vanilla"
+    let .Some(history) = detect_history("{\"currentVersion\":\"git-Paper-232 (MC: 1.21.4)\"}") else { assert false
+        return }
+    assert history.server_type == "Paper"
+    assert (history.build ?? 0) == 232
+}
+
+test "server scan reads the configured world, the eula and the history" {
+    provide { std.sys.MemFs } {
+        put("srv/server.properties", "level-name=survival\n")?
+        put("srv/survival/level.dat", "x")?
+        put("srv/eula.txt", "eula=false\n")?
+        put("srv/server.jar", "not a zip")?
+        put("srv/version_history.json", "{\"currentVersion\":\"1.21.4-232-abc (MC: 1.21.4)\"}")?
+        put("srv/plugins/a.jar", "x")?
+        let found = scan_server("srv")?
+        assert found.plugin_count == 1
+        assert !found.eula_accepted
+        assert found.worlds.contains("survival")
+        assert (found.minecraft_version ?? "") == "1.21.4"
+        accept_eula("srv")?
+        assert scan_server("srv")?.eula_accepted
+    }
+}
+
+test "content registry round trips managed records" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("srv")?
+        save_content_registry("srv", [record("modrinth:abc123", "plugins/demo.jar")])?
+        let loaded = load_content_registry("srv")?
+        assert loaded.len() == 1
+        assert loaded[0].project_title == "Demo"
+        assert loaded[0].managed
+    }
+}
+
+test "inventory lists unmanaged content and drops stale records" {
+    provide { std.sys.MemFs } {
+        put("srv/plugins/Other.jar", "x")?
+        put("srv/world/level.dat", "x")?
+        put("srv/world/datapacks/pack/pack.mcmeta", "{\"pack\":{\"description\":\"Nice pack\",\"pack_format\":48}}")?
+        save_content_registry("srv", [record("modrinth:abc123", "plugins/gone.jar")])?
+        let items = inventory("srv")?
+        assert items.len() == 2
+        assert items[0].record.project_title == "Nice pack"
+        assert (items[0].record.version_number ?? "") == "pack_format 48"
+        assert items[1].record.project_title == "Other"
+        assert !items[1].record.managed
+    }
+}
+
+test "paths that leave the server folder are rejected" {
+    for path in ["../x", "plugins/../../x", "/etc/passwd", "C:/x", ""] {
+        let rejected = try { let _ = safe_join("srv", "$path")?
+            false } catch { Fail { .. } => true }
+        assert rejected
+    }
+    assert safe_join("srv", "plugins/a.jar")? == "srv/plugins/a.jar"
+}
+
+test "version choice needs a stable release for the game version and loader" {
+    let versions = parse_json("[{\"version_type\":\"beta\",\"game_versions\":[\"1.21.4\"],\"loaders\":[\"paper\"],\"files\":[{}]},{\"version_type\":\"release\",\"game_versions\":[\"1.21.4\"],\"loaders\":[\"spigot\"],\"files\":[{}]}]", "versions")?
+    assert (find_compatible_version(versions, .Some("1.21.4"), .Some("paper"), .Plugin) ?? 99) == 1
+    assert find_compatible_version(versions, .Some("1.20.1"), .Some("paper"), .Plugin).is_none()
+    assert loader_matches(.Plugin, .Some("paper"), ["bukkit"])
+    assert !loader_matches(.Datapack, .Some("paper"), ["paper"])
+    assert loader_matches(.Datapack, .None, ["datapack"])
+}
+
+test "a renamed update keeps a backup and repoints the registry" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put("srv/plugins/demo.jar", "old")?
+        save_content_registry("srv", [record("modrinth:abc123", "plugins/demo.jar")])?
+        apply_batch("srv", [plan("srv/plugins/demo-2.jar", .Some("srv/plugins/demo.jar"), "new")])?
+        assert std.sys.Fs.read_text("srv/plugins/demo-2.jar")? == "new"
+        assert !path_exists("srv/plugins/demo.jar")
+        let backups: u64 = 0
+        for name in list_names("srv/plugins")? {
+            if name.contains("bloodmc-backup") { backups += 1 }
+        }
+        assert backups == 1
+        assert load_content_registry("srv")?[0].install_path == "plugins/demo-2.jar"
+    }
+}
+
+test "updater manifest is validated" {
+    let hash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    let good = parse_json("{\"commit\":\"abc\",\"sha256\":\"$hash\",\"size\":10}", "manifest")?
+    let manifest = parse_manifest(good, "main", .None)?
+    assert manifest.commit == "abc"
+    assert manifest.sha256 == lower(hash)
+    let bad = parse_json("{\"sha256\":\"123\",\"size\":10}", "manifest")?
+    assert try { let _ = parse_manifest(bad, "main", .None)?
+        false } catch { Fail { .. } => true }
+    let huge = parse_json("{\"sha256\":\"$hash\",\"size\":999999999999}", "manifest")?
+    assert try { let _ = parse_manifest(huge, "main", .None)?
+        false } catch { Fail { .. } => true }
+}
+
+test "sha256 vector and powershell quoting" {
+    let abc: [u8] = "abc"
+    assert sha256_hex(abc) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert ps_quote("C:\\Bob's\\BloodMC.exe") == "C:\\Bob''s\\BloodMC.exe"
+    assert swap_script(7, "a.exe", "b").contains("$$processId = 7")
+}
+
+test "content changes need the stopped confirmation" {
+    let s = State {}
+    assert handle(mut s, Msg.Install { project_id: "abc", kind: .Plugin }).is_none()
+    assert s.content_message.starts_with("Confirm that")
+    assert handle(mut s, Msg.Create).is_none()
+    assert s.paper_message == "Select a Minecraft version first."
+}
+
+test "a picked folder names the server" {
+    let s = State {}
+    apply_folder(mut s, false, "C:\\Minecraft\\Survival")
+    assert s.import_name == "Survival"
+    assert s.import_directory == "C:\\Minecraft\\Survival"
+}
+
+test "navigation through the window reaches every page" {
+    let w = ui.Scene.open<Msg>(64, 1120.0, 720.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let s = State { online: true, connection: "Connected · ready" }
+    w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for name in ["servers", "content", "console", "backups", "settings", "home"] {
+        let id = ui.key("window").child("sidebar").child("nav").child("$name")
+        w.input_with(mut s, .Activate { id }, draw, { mut s, move msg, move cmds =>
+            let _ = handle(mut s, move msg)
+            cmds
+        })
+        w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    assert s.page == .Home
+}

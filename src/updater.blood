@@ -1,0 +1,195 @@
+namespace bloodmc
+
+const RELEASE_API: str = "https://api.github.com/repos/vwtfafa/BloodMC/releases/latest"
+const RELEASE_PREFIX: str = "https://github.com/vwtfafa/BloodMC/releases/download/"
+const MAX_UPDATE_BYTES: u64 = 314_572_800
+
+pub struct UpdateInfo {
+    pub tag: str
+    pub commit: str
+    pub changelog: str
+    pub download_url: str
+    pub sha256: str
+    pub size: u64
+}
+
+pub struct Manifest {
+    pub commit: str
+    pub sha256: str
+    pub size: u64
+}
+
+/// Validates the update manifest and combines it with the release metadata.
+pub fn parse_manifest(manifest: std.json.Value, fallback_commit: str, fallback_size: Option<u64>) -> Manifest fails { Fail } {
+    let commit: str = json_str(manifest, "commit") ?? fallback_commit.clone()
+    let .Some(raw) = json_str(manifest, "sha256") else { fail failure("The update manifest has no SHA-256 checksum.") }
+    let sha256 = lower(raw)
+    if !is_sha256(sha256) { fail failure("The update manifest contains an invalid SHA-256 checksum.") }
+    let size: u64 = 0
+    if json_u64(manifest, "size") is .Some(n) {
+        size = n
+    } else if fallback_size is .Some(n) {
+        size = n
+    } else {
+        fail failure("The update manifest has no executable size.")
+    }
+    if size == 0 || size > MAX_UPDATE_BYTES { fail failure("The update executable has an invalid or unsafe size.") }
+    Manifest { commit, sha256, size }
+}
+
+/// Path of the running executable.
+pub fn current_exe() -> str needs { std.sys.Fs, std.sys.Process } fails { Fail } {
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("powershell.exe")
+        let args = ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Process -Id ${std.os.current_pid()}).Path"]
+        for arg in args { cmd.args.push(arg.clone()) }
+        let output = try { std.sys.Process.run(cmd.clone())? } catch {
+            std.sys.IoError { .. } => fail failure("Could not locate the running BloodMC executable.")
+            std.sys.Nonzero { .. } => fail failure("Could not locate the running BloodMC executable.")
+        }
+        let path = "${output.stdout.trim()}"
+        if path.is_empty() { fail failure("Could not locate the running BloodMC executable.") }
+        path
+    } else {
+        try { std.sys.Fs.read_link("/proc/self/exe")? } catch { e => fail failure("Could not locate the running BloodMC executable: $e") }
+    }
+}
+
+priv fn find_asset(assets: std.json.Value, name: str) -> Option<u64> {
+    for i in 0..assets.len() {
+        if assets.at_view(i) is .Some(asset) {
+            if json_str(asset, "name") is .Some(found) {
+                if found == name { return .Some(i) }
+            }
+        }
+    }
+    .None
+}
+
+/// `.None` when this build is already the latest one.
+pub fn check_latest() -> Option<UpdateInfo> needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+    let text = try { http_get(RELEASE_API, [])? } catch { Fail { msg } => fail failure("Could not load the latest BloodMC release: $msg") }
+    let release = parse_json(text, "The GitHub release data")?
+    let .Some(tag) = json_str(release, "tag_name") else { fail failure("The latest release has no tag.") }
+    let commit: str = json_str(release, "target_commitish") ?? "unknown"
+    let .Some(assets) = release.get_view("assets") else { fail failure("The latest release has no assets.") }
+    let .Some(exe_index) = find_asset(assets, "BloodMC.exe") else { fail failure("The latest release does not contain BloodMC.exe.") }
+    let .Some(asset) = assets.at_view(exe_index) else { fail failure("The latest release has no assets.") }
+    let .Some(download_url) = json_str(asset, "browser_download_url") else { fail failure("The latest release executable has no download URL.") }
+    if !download_url.starts_with(RELEASE_PREFIX) { fail failure("The release executable URL is not an approved BloodMC GitHub release URL.") }
+    let .Some(manifest_index) = find_asset(assets, "BloodMC-update.json") else { fail failure("The latest release has no update manifest.") }
+    let .Some(manifest_asset) = assets.at_view(manifest_index) else { fail failure("The latest release has no update manifest.") }
+    let .Some(manifest_url) = json_str(manifest_asset, "browser_download_url") else { fail failure("The update manifest has no download URL.") }
+    if !manifest_url.starts_with(RELEASE_PREFIX) { fail failure("The update manifest URL is not an approved BloodMC GitHub release URL.") }
+    let manifest_text = try { http_get(manifest_url, [])? } catch { Fail { msg } => fail failure("Could not download update manifest: $msg") }
+    let manifest = parse_json(manifest_text, "The update manifest")?
+    let info = parse_manifest(manifest, commit, json_u64(asset, "size"))?
+
+    if info.commit == BUILD_COMMIT { return .None }
+    let current: str = try {
+        let bytes = try { std.sys.Fs.read(current_exe()?)? } catch { _e => fail failure("unreadable") }
+        sha256_hex(bytes.view_of())
+    } catch { _e => "" }
+    if current == info.sha256 { return .None }
+
+    let changelog: str = "No changelog was published for this build."
+    if json_str(manifest, "changelog") is .Some(notes) {
+        changelog = notes.clone()
+    } else if json_str(release, "body") is .Some(notes) {
+        changelog = notes.clone()
+    }
+    .Some(UpdateInfo {
+        tag: tag.clone(),
+        commit: info.commit.clone(),
+        changelog,
+        download_url: download_url.clone(),
+        sha256: info.sha256.clone(),
+        size: info.size,
+    })
+}
+
+/// Escapes a path for a single-quoted PowerShell string.
+pub fn ps_quote(path: str) -> str { path.replace("'", "''") }
+
+pub fn swap_script(pid: u32, target: str, staged: str) -> str {
+    let t = ps_quote(target)
+    let s = ps_quote(staged)
+    let lines = [
+        "$$ErrorActionPreference = 'Stop'",
+        "$$processId = $pid",
+        "while (Get-Process -Id $$processId -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 250 }",
+        "$$target = '$t'",
+        "$$staged = '$s'",
+        "$$backup = '$t.bloodmc-backup'",
+        "try {",
+        "    if (Test-Path -LiteralPath $$target) { Copy-Item -LiteralPath $$target -Destination $$backup -Force }",
+        "    Move-Item -LiteralPath $$staged -Destination $$target -Force",
+        "    Start-Process -FilePath $$target",
+        "} catch {",
+        "    if (Test-Path -LiteralPath $$backup) { Copy-Item -LiteralPath $$backup -Destination $$target -Force }",
+        "    throw",
+        "}",
+        "Remove-Item -LiteralPath $$PSCommandPath -Force",
+    ]
+    let script = std.bytes.Bytes.new()
+    // A byte order mark makes Windows PowerShell 5 read non-ASCII paths as UTF-8.
+    script.push_str("\u{FEFF}")
+    for line in lines {
+        script.push_str(line)
+        script.push_str("\r\n")
+    }
+    std.text.from_utf8_lossy(script.view_of())
+}
+
+/// Starts the helper that waits for this process to exit, swaps the executable and restarts it.
+priv fn launch_swap(executable: str, staged: str, temp: str) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+    let script_path = std.path.join(temp, "bloodmc-updater-${std.os.current_pid()}.ps1")
+    try { std.sys.write_text(script_path, swap_script(std.os.current_pid(), executable, staged))? } catch { e => fail failure("Could not create update helper: $e") }
+    let cmd = std.sys.command("powershell.exe")
+    let args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.args.push(script_path.clone())
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    let started = try {
+        let child = std.sys.spawn_io(cmd.clone(), options)?
+        match std.sys.IoChild.detach(move child) {
+            .Ok { value: _ } => true
+            .Err { error } => {
+                let std.sys.IoDetachError { child: orphan, error: _ } = move error
+                std.sys.IoChild.abort(move orphan)
+                false
+            }
+        }
+    } catch { _e => false }
+    if !started {
+        discard_file(script_path)
+        discard_file(staged)
+        fail failure("Could not start the Windows update helper.")
+    }
+}
+
+/// Downloads, verifies and stages the update, then starts the swap helper.
+pub fn download_and_launch(update: UpdateInfo, temp: str) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+    if !(std.os.target() is .Windows) { fail failure("Self-updating is only supported on Windows.") }
+    let executable = current_exe()?
+    let parent = try { std.path.parent(executable)? } catch { _e => fail failure("The executable has no parent directory.") }
+    let staged = std.path.join(parent, "BloodMC.exe.bloodmc-update")
+    try { http_download(update.download_url, staged, MAX_UPDATE_BYTES)? } catch { Fail { msg } => fail failure("Download failed: $msg") }
+    let bytes = try { std.sys.Fs.read(staged)? } catch { e => fail failure("Could not read downloaded executable: $e") }
+    if bytes.len() != update.size {
+        discard_file(staged)
+        fail failure("Download size mismatch: expected ${update.size} bytes, received ${bytes.len()}.")
+    }
+    if sha256_hex(bytes.view_of()) != update.sha256 {
+        discard_file(staged)
+        fail failure("SHA-256 verification failed. The current BloodMC installation was not changed.")
+    }
+    launch_swap(executable, staged, temp)?
+}

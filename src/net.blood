@@ -1,0 +1,56 @@
+namespace bloodmc
+
+// HTTPS goes through the system `curl` (part of Windows 10 and later), which uses the
+// operating system's TLS stack. Blood's own TLS package is still unaudited.
+
+priv fn curl_command(max_seconds: u64) -> std.sys.Command {
+    let cmd = std.sys.command("curl")
+    // `-q` must come first: it stops a user .curlrc from changing the requests.
+    let fixed = ["-q", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https"]
+    for arg in fixed { cmd.args.push(arg.clone()) }
+    cmd.args.push("--user-agent")
+    cmd.args.push(USER_AGENT.clone())
+    cmd.args.push("--max-time")
+    cmd.args.push("$max_seconds")
+    cmd
+}
+
+priv fn run_curl(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { Fail } {
+    let output = try { std.sys.Process.run(cmd.clone())? } catch {
+        std.sys.IoError { .. } => fail failure("curl could not be started. It ships with Windows 10 and later.")
+        std.sys.Nonzero { .. } => fail failure("the server could not be reached or returned an error")
+    }
+    output.stdout.clone()
+}
+
+/// GET returning the response body. `query` holds `name=value` pairs that curl URL-encodes.
+pub fn http_get(url: str, query: [str]) -> str needs { std.sys.Process } fails { Fail } {
+    let cmd = curl_command(45)
+    cmd.args.push("--header")
+    cmd.args.push("Accept: application/json")
+    if query.len() > 0 {
+        cmd.args.push("--get")
+        for pair in query {
+            cmd.args.push("--data-urlencode")
+            cmd.args.push(pair.clone())
+        }
+    }
+    cmd.args.push(url.clone())
+    run_curl(cmd)?
+}
+
+/// Downloads `url` to `target`. A failed or oversized download leaves no file behind.
+pub fn http_download(url: str, target: str, max_bytes: u64) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+    let cmd = curl_command(600)
+    cmd.args.push("--max-filesize")
+    cmd.args.push("$max_bytes")
+    cmd.args.push("--output")
+    cmd.args.push(target.clone())
+    cmd.args.push(url.clone())
+    try { let _ = run_curl(cmd)? } catch {
+        Fail { msg } => {
+            discard_file(target)
+            fail failure(msg)
+        }
+    }
+}

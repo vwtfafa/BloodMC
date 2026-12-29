@@ -1,0 +1,120 @@
+namespace bloodmc
+
+pub const USER_AGENT: str = "BloodMC/0.2.0 (https://github.com/vwtfafa/BloodMC)"
+
+pub const EULA_HEADER: str = "# By changing the setting below to TRUE you are indicating your agreement to the EULA (https://aka.ms/MinecraftEULA).\n"
+
+/// Every user-facing error of the application: a message that can be shown as it is.
+@derive(Show)
+pub struct Fail {
+    pub msg: str
+}
+
+pub fn failure(msg: str) -> Fail { Fail { msg: msg.clone() } }
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.File } catch { _e => false }
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Dir } catch { _e => false }
+}
+
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+/// Deletes a file if possible. Used for cleanup, where a second error must not hide the first.
+pub fn discard_file(path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)? } catch { _e => {} }
+}
+
+pub fn discard_tree(path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(path)? } catch { _e => {} }
+}
+
+pub fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { Option<str>.Some(std.sys.Fs.read_text(path)?) } catch { _e => Option<str>.None }
+}
+
+/// Canonical form of an existing server directory.
+pub fn open_root(directory: str) -> str needs { std.sys.Fs } fails { Fail } {
+    let root = try { std.path.resolve(directory)? } catch { e => fail failure("Could not open server directory: $e") }
+    if !is_dir(root) { fail failure("The selected path is not a directory.") }
+    root
+}
+
+/// Names of the entries in a directory, sorted so that results do not depend on the file system.
+pub fn list_names(directory: str) -> Vec<str> needs { std.sys.Fs } fails { Fail } {
+    let entries = try { std.sys.Fs.list(directory)? } catch { e => fail failure("Could not inspect directory: $e") }
+    let names: Vec<str> = []
+    for entry in entries { names.push(entry.name.clone()) }
+    names.sort()
+    names
+}
+
+pub fn unix_nanos() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns }
+
+pub fn hex_of(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    for b in bytes {
+        out.push_byte(digits.byte((b >> 4).to_u64()))
+        out.push_byte(digits.byte((b & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn sha256_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    hex_of(digest)
+}
+
+pub fn sha512_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha512(bytes)
+    hex_of(digest)
+}
+
+pub fn is_sha256(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+        if !hex { return false }
+    }
+    true
+}
+
+pub fn lower(text: str) -> str { std.text.ascii_lower_str(text) }
+
+/// A string member of a JSON object.
+pub fn json_str(value: std.json.Value, key: str) -> Option<str> {
+    match value.get_view(key) {
+        .Some(member) => member.as_str()
+        .None => .None
+    }
+}
+
+pub fn json_u64(value: std.json.Value, key: str) -> Option<u64> {
+    match value.get_view(key) {
+        .Some(member) => member.as_u64()
+        .None => .None
+    }
+}
+
+/// The strings of a JSON array member; anything else is skipped.
+pub fn json_strings(value: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if value.get_view(key) is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(item) {
+                if item.as_str() is .Some(text) { out.push(text.clone()) }
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_json(text: str, what: str) -> std.json.Value fails { Fail } {
+    try { std.json.Value.parse(text)? } catch { _e => fail failure("$what is not valid JSON.") }
+}

@@ -1,0 +1,491 @@
+namespace bloodmc
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+/// A text style.
+priv fn ink(mut v: ui.View<Msg>, color: u32, pt: f32) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(pt, 0) })
+}
+
+priv fn surface(mut v: ui.View<Msg>, bg: u32, border: u32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(bg)), border: .Some(rgb(border)), border_w: 1.0, radius: 8.0 })
+}
+
+priv fn fill(mut v: ui.View<Msg>, bg: u32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(bg)), radius: 6.0 })
+}
+
+priv fn button_style(mut v: ui.View<Msg>, bg: u32, hover: u32, color: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(rgb(bg)),
+        hover_bg: .Some(rgb(hover)),
+        color: .Some(rgb(color)),
+        radius: 6.0,
+        pad: ui.Insets.xy(12.0, 8.0),
+        font: ui.Font.sized(14.0, 0),
+    })
+}
+
+priv fn accent(mut v: ui.View<Msg>) -> ui.StyleId { button_style(mut v, 0xb9233e, 0xc93650, 0xffffff) }
+priv fn quiet(mut v: ui.View<Msg>) -> ui.StyleId { button_style(mut v, 0x39252d, 0x4a2f39, 0xffffff) }
+priv fn green(mut v: ui.View<Msg>) -> ui.StyleId { button_style(mut v, 0x26734b, 0x318d5e, 0xffffff) }
+
+priv fn card(style: ui.StyleId, pad: f32, gap: f32) -> ui.Box {
+    ui.Box { style, gap, pad: ui.Insets.all(pad) }
+}
+
+/// Greedy word wrapping by character count; single-line text does not wrap by itself.
+pub fn wrap_text(text: str, max_cols: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    for paragraph in text.lines() {
+        let line = ""
+        for word in paragraph.split(" ") {
+            let next: str = if line.is_empty() { "$word" } else { "$line $word" }
+            if next.len() > max_cols && !line.is_empty() {
+                lines.push(line.clone())
+                line = "$word"
+            } else {
+                line = next
+            }
+        }
+        lines.push(line)
+    }
+    lines
+}
+
+priv fn para(mut v: ui.View<Msg>, key: str, text: str, color: u32, pt: f32, cols: u64) {
+    let style = ink(mut v, color, pt)
+    let lines = wrap_text(text, cols)
+    v.col(key, ui.Box { gap: 3.0 }) { mut v =>
+        for i in 0..lines.len() {
+            v.row_ix(i, ui.Box {}) { mut v => v.text("t", lines[i], style) }
+        }
+    }
+}
+
+priv fn label(mut v: ui.View<Msg>, key: str, text: str, color: u32, pt: f32) {
+    let style = ink(mut v, color, pt)
+    v.text(key, text, style)
+}
+
+priv fn input(mut v: ui.View<Msg>, key: str, title: str, value: str, send: |move str| -> Msg) {
+    let style = v.style(ui.Style {
+        bg: .Some(rgb(0x292026)),
+        border: .Some(rgb(0x383b4b)),
+        border_w: 1.0,
+        radius: 6.0,
+        color: .Some(rgb(0xffffff)),
+        pad: ui.Insets.xy(10.0, 6.0),
+    })
+    v.field(key, title, value, ui.FieldSpec { style }, send)
+}
+
+priv fn nav_item(mut v: ui.View<Msg>, key: str, title: str, page: Page, current: Page) {
+    let style = if page == current {
+        button_style(mut v, 0x451b27, 0x451b27, 0xffd5dc)
+    } else {
+        button_style(mut v, 0x191216, 0x30252b, 0xa1a4b3)
+    }
+    v.button_box(key, title, .Fill, .Hug, style, Msg.Nav { page })
+}
+
+priv fn sidebar(s: State, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(rgb(0x171419)) })
+    v.col("sidebar", ui.Box { style: bg, w: .Fixed { pt: 236.0 }, h: .Fill, gap: 16.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.row("logo", ui.Box { gap: 4.0 }) { mut v =>
+            label(mut v, "blood", "Blood", 0xffffff, 20.0)
+            label(mut v, "mc", "MC", 0xf04b65, 20.0)
+        }
+        label(mut v, "tagline", "MINECRAFT SERVER MANAGER", 0x777b8e, 11.0)
+        v.col("nav", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
+            nav_item(mut v, "home", "Home", .Home, s.page)
+            nav_item(mut v, "servers", "Servers", .Servers, s.page)
+            nav_item(mut v, "content", "Content", .Content, s.page)
+            nav_item(mut v, "console", "Console", .Console, s.page)
+            nav_item(mut v, "backups", "Backups", .Backups, s.page)
+            nav_item(mut v, "settings", "Settings", .Settings, s.page)
+        }
+        v.col("footer", ui.Box { gap: 4.0 }) { mut v =>
+            label(mut v, "name", "BLOODMC", 0x777b8e, 11.0)
+            label(mut v, "claim", "Local-first server manager", 0x55515b, 11.0)
+        }
+    }
+}
+
+priv fn stat_card(mut v: ui.View<Msg>, key: str, title: str, value: str) {
+    let style = surface(mut v, 0x1d171b, 0x453039)
+    v.col(key, card(style, 16.0, 8.0)) { mut v =>
+        label(mut v, "label", title, 0x9296a8, 14.0)
+        label(mut v, "value", value, 0xffffff, 24.0)
+    }
+}
+
+priv fn home_page(s: State, mut v: ui.View<Msg>) {
+    v.row("stats", ui.Box { gap: 12.0 }) { mut v =>
+        stat_card(mut v, "count", "Registered servers", "${s.servers.len()}")
+        stat_card(mut v, "backend", "Backend", if s.online { "Connected" } else { "Offline" })
+    }
+    let panel = surface(mut v, 0x1d171b, 0x453039)
+    v.col("setup", card(panel, 16.0, 12.0)) { mut v =>
+        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            v.col("titles", ui.Box { gap: 4.0, w: .Hug }) { mut v =>
+                label(mut v, "title", "Your Minecraft setup", 0xf0f0f5, 18.0)
+                label(mut v, "state", if s.online { "Your server registry is ready." } else { "The server registry could not be loaded." }, 0xa6a9ba, 14.0)
+            }
+            label(mut v, "dot", if s.online { "● Connected" } else { "● Offline" }, if s.online { 0x9be0ad } else { 0xffb4c0 }, 14.0)
+        }
+        para(mut v, "detail", s.detail, 0x85899b, 12.0, 105)
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            let secondary = button_style(mut v, 0x30252b, 0x49303a, 0xffffff)
+            v.button_styled("refresh", "Refresh", secondary, Msg.Refresh)
+            let primary = accent(mut v)
+            v.button_styled("manage", "Manage servers", primary, Msg.Nav { page: .Servers })
+        }
+    }
+    v.row("list-head", ui.Box { justify: .SpaceBetween }) { mut v =>
+        label(mut v, "title", "Your servers", 0xf0f0f5, 18.0)
+        label(mut v, "count", "${s.servers.len()} registered", 0x9296a8, 12.0)
+    }
+    for i in 0..s.servers.len() {
+        v.col_ix(i, card(panel, 12.0, 4.0)) { mut v =>
+            v.row("head", ui.Box { justify: .SpaceBetween }) { mut v =>
+                label(mut v, "name", s.servers[i].name, 0xffffff, 14.0)
+                label(mut v, "badge", "Registered", 0xc7c8d2, 12.0)
+            }
+            label(mut v, "dir", s.servers[i].directory, 0x9296a8, 12.0)
+        }
+    }
+    if s.servers.is_empty() {
+        v.col("empty", card(panel, 16.0, 8.0)) { mut v =>
+            label(mut v, "title", "No servers added yet", 0xffffff, 14.0)
+            label(mut v, "text", "Create a new Paper server or import a folder you already use.", 0xa6a9ba, 14.0)
+            let primary = accent(mut v)
+            v.button_styled("add-first", "Add your first server", primary, Msg.Nav { page: .Servers })
+        }
+    }
+    label(mut v, "quick-title", "Quick actions", 0xf0f0f5, 18.0)
+    v.row("quick", ui.Box { gap: 12.0 }) { mut v =>
+        let warm = surface(mut v, 0x241a20, 0x50313b)
+        v.col("discover", card(warm, 12.0, 8.0)) { mut v =>
+            label(mut v, "title", "Discover content", 0xffffff, 14.0)
+            label(mut v, "text", "Find plugins and datapacks on Modrinth.", 0xa6a9ba, 12.0)
+            let primary = accent(mut v)
+            v.button_styled("browse", "Browse content", primary, Msg.Nav { page: .Content })
+        }
+        v.col("add", card(panel, 12.0, 8.0)) { mut v =>
+            label(mut v, "title", "Add a server", 0xffffff, 14.0)
+            label(mut v, "text", "Create a Paper server or import an existing one.", 0xa6a9ba, 12.0)
+            let secondary = button_style(mut v, 0x30252b, 0x49303a, 0xffffff)
+            v.button_styled("open", "Open server setup", secondary, Msg.Nav { page: .Servers })
+        }
+    }
+}
+
+priv fn folder_row(mut v: ui.View<Msg>, key: str, title: str, value: str, send: |move str| -> Msg, choose: Msg) {
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        label(mut v, "label", title, 0xa6a9ba, 12.0)
+        v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("field", ui.Box {}) { mut v => input(mut v, "input", title, value, send) }
+            let secondary = quiet(mut v)
+            v.button_styled("choose", "Choose folder…", secondary, choose.clone())
+        }
+    }
+}
+
+priv fn version_picker(s: State, mut v: ui.View<Msg>) {
+    v.col("version", ui.Box { gap: 4.0, w: .Fixed { pt: 340.0 } }) { mut v =>
+        label(mut v, "label", "MINECRAFT VERSION", 0xa6a9ba, 12.0)
+        let current: str = s.selected_version.clone() ?? "Select a version"
+        let arrow = if s.version_menu_open { "▲" } else { "▼" }
+        let closed = button_style(mut v, 0x292026, 0x30252b, 0xffffff)
+        v.button_box("dropdown", "$current  $arrow", .Fill, .Hug, closed, Msg.ToggleVersionMenu)
+        if s.version_menu_open {
+            let menu = surface(mut v, 0x1d171b, 0x453039)
+            if s.versions.is_empty() {
+                v.col("none", card(menu, 8.0, 0.0)) { mut v =>
+                    label(mut v, "text", "No Paper versions loaded yet.", 0xa6a9ba, 12.0)
+                }
+            } else {
+                v.scroll("menu", ui.Box { style: menu, h: .Fixed { pt: 220.0 }, gap: 4.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                    for i in 0..s.versions.len() {
+                        let chosen = match s.selected_version {
+                            .Some(name) => name == s.versions[i]
+                            .None => false
+                        }
+                        v.row_ix(i, ui.Box {}) { mut v =>
+                            let style = button_style(mut v, if chosen { 0x451b27 } else { 0x1d171b }, 0x30252b, 0xd8d9e2)
+                            v.button_box("pick", s.versions[i], .Fill, .Hug, style, Msg.PickVersion { version: s.versions[i].clone() })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn create_form(s: State, mut v: ui.View<Msg>) {
+    let warm = surface(mut v, 0x241a20, 0x50313b)
+    v.col("create", card(warm, 16.0, 12.0)) { mut v =>
+        label(mut v, "title", "Create a new Paper server", 0xffd5dc, 16.0)
+        para(mut v, "intro", "Downloads and verifies a Paper build into an empty target folder, writes eula.txt with eula=false, and registers the profile.", 0xa6a9ba, 12.0, 100)
+        v.col("name", ui.Box { gap: 4.0 }) { mut v =>
+            label(mut v, "label", "SERVER NAME", 0xa6a9ba, 12.0)
+            input(mut v, "input", "e.g. Survival", s.create_name, { move value => Msg.CreateName { value } })
+        }
+        folder_row(mut v, "target", "TARGET FOLDER", s.create_directory, { move value => Msg.CreateDirectory { value } }, Msg.ChooseCreate)
+        v.row("load", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let primary = accent(mut v)
+            v.button_styled("versions", if s.paper_loading { "Loading Paper data..." } else { "Load Paper versions" }, primary, Msg.LoadVersions)
+            label(mut v, "source", "Official version list from fill.papermc.io", 0xa6a9ba, 12.0)
+        }
+        version_picker(s, mut v)
+        let chosen: str = match s.selected_version {
+            .Some(version) => match s.selected_build {
+                .Some(build) => "Selected: Paper $version · build $build"
+                .None => "Choose a Paper build for $version"
+            }
+            .None => "Select a Minecraft version to see its Paper builds."
+        }
+        label(mut v, "chosen", chosen, 0xa6a9ba, 12.0)
+        if !s.builds.is_empty() {
+            v.scroll("builds", ui.Box { h: .Fixed { pt: 180.0 }, gap: 4.0 }) { mut v =>
+                for i in 0..s.builds.len() {
+                    let id = s.builds[i].id
+                    let selected = match s.selected_build {
+                        .Some(build) => build == id
+                        .None => false
+                    }
+                    v.row_ix(i, ui.Box {}) { mut v =>
+                        let color: u32 = if is_stable(s.builds[i]) { 0x8ed6a2 } else { 0xe4c17a }
+                        let style = button_style(mut v, if selected { 0x451b27 } else { 0x292026 }, 0x30252b, color)
+                        v.button_box("pick", "Build $id · ${s.builds[i].channel}", .Fill, .Hug, style, Msg.PickBuild { build: id })
+                    }
+                }
+            }
+        }
+        let go = green(mut v)
+        v.button_styled("create-server", if s.paper_loading { "Creating server..." } else { "Create Paper server" }, go, Msg.Create)
+        label(mut v, "eula-note", "New servers start with eula=false. Read the Minecraft EULA before accepting it.", 0x9296a8, 12.0)
+    }
+}
+
+priv fn import_form(s: State, mut v: ui.View<Msg>) {
+    let cool = surface(mut v, 0x1a1a22, 0x343445)
+    v.col("import", card(cool, 16.0, 12.0)) { mut v =>
+        label(mut v, "title", "Import an existing server", 0xffd5dc, 16.0)
+        para(mut v, "intro", "Scans the folder for Paper/Spigot/vanilla metadata, plugins and worlds, then registers a profile without changing server files.", 0xa6a9ba, 12.0, 100)
+        v.col("name", ui.Box { gap: 4.0 }) { mut v =>
+            label(mut v, "label", "SERVER NAME", 0xa6a9ba, 12.0)
+            input(mut v, "input", "e.g. Survival", s.import_name, { move value => Msg.ImportName { value } })
+        }
+        folder_row(mut v, "existing", "EXISTING SERVER FOLDER", s.import_directory, { move value => Msg.ImportDirectory { value } }, Msg.ChooseImport)
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            let primary = accent(mut v)
+            v.button_styled("scan-import", if s.paper_loading { "Scanning..." } else { "Scan & import server" }, primary, Msg.Import)
+            let secondary = quiet(mut v)
+            v.button_styled("register", "Register profile only", secondary, Msg.Register)
+        }
+        if s.metadata is .Some(found) {
+            let version: str = found.minecraft_version.clone() ?? "unknown"
+            let eula = if found.eula_accepted { "EULA accepted" } else { "EULA not accepted" }
+            let notice = surface(mut v, 0x29191c, 0x77303a)
+            v.col("detected", card(notice, 12.0, 4.0)) { mut v =>
+                para(mut v, "summary", "Detected: ${found.server_type} · MC $version · ${found.plugin_count} plugin(s) · $eula", 0xf0c4c8, 14.0, 95)
+            }
+            if found.server_type == "Paper" && found.minecraft_version.is_some() {
+                if found.paper_build is .Some(installed) {
+                    v.col("update", card(notice, 12.0, 8.0)) { mut v =>
+                        label(mut v, "installed", "Installed Paper: $version · build $installed", 0xffd5dc, 14.0)
+                        let confirm = button_style(mut v, if s.update_confirmed_stopped { 0x6f202e } else { 0x451b27 }, 0x5a2430, 0xffffff)
+                        v.button_styled("confirm", if s.update_confirmed_stopped { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" }, confirm, Msg.ConfirmUpdateStop)
+                        let primary = accent(mut v)
+                        v.button_styled("update-build", if s.paper_loading { "Updating Paper..." } else { "Update to latest stable build" }, primary, Msg.UpdatePaper)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn servers_page(s: State, mut v: ui.View<Msg>) {
+    let panel = surface(mut v, 0x1d171b, 0x453039)
+    v.col("panel", card(panel, 16.0, 16.0)) { mut v =>
+        label(mut v, "title", "Set up a server", 0xf0f0f5, 18.0)
+        para(mut v, "intro", "Create a new Paper server or import an existing server. Both flows have their own fields and do not interfere.", 0x9296a8, 14.0, 95)
+        create_form(s, mut v)
+        import_form(s, mut v)
+        if eula_target(s).is_some() {
+            let notice = surface(mut v, 0x24171b, 0x77303a)
+            v.col("eula", card(notice, 16.0, 8.0)) { mut v =>
+                label(mut v, "title", "Minecraft EULA", 0xffd5dc, 14.0)
+                label(mut v, "text", "Accepting writes eula=true to eula.txt of the created or scanned server.", 0xa6a9ba, 12.0)
+                let primary = accent(mut v)
+                v.button_styled("accept-eula", "I accept the Minecraft EULA", primary, Msg.AcceptEula)
+            }
+        }
+        para(mut v, "message", s.paper_message, 0xa6a9ba, 14.0, 95)
+        label(mut v, "count", "Registered profiles (${s.servers.len()})", 0xa6a9ba, 14.0)
+        let row = fill(mut v, 0x292026)
+        for i in 0..s.servers.len() {
+            v.col_ix(i, card(row, 12.0, 4.0)) { mut v =>
+                label(mut v, "name", s.servers[i].name, 0xffffff, 14.0)
+                label(mut v, "dir", s.servers[i].directory, 0x9296a8, 12.0)
+            }
+        }
+        para(mut v, "detail", s.detail, 0x85899b, 12.0, 105)
+    }
+}
+
+priv fn content_page(s: State, mut v: ui.View<Msg>) {
+    let panel = surface(mut v, 0x1d171b, 0x453039)
+    let row = fill(mut v, 0x292026)
+    v.col("panel", card(panel, 16.0, 12.0)) { mut v =>
+        label(mut v, "title", "Discover & manage content", 0xf0f0f5, 18.0)
+        label(mut v, "intro", "Find plugins and datapacks, then manage them for one selected server.", 0x9296a8, 12.0)
+        label(mut v, "target", "Target server", 0xffc0ca, 14.0)
+        label(mut v, "target-help", "Choose the server you want to manage. Install and update actions require it to be stopped.", 0xa6a9ba, 12.0)
+        let confirm = if s.content_confirmed_stopped { green(mut v) } else { quiet(mut v) }
+        v.button_styled("confirm-stopped", if s.content_confirmed_stopped { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" }, confirm, Msg.ConfirmContentStop)
+        for i in 0..s.servers.len() {
+            let selected = s.content_directory == s.servers[i].directory
+            v.row_ix(i, ui.Box {}) { mut v =>
+                let style = button_style(mut v, if selected { 0x451b27 } else { 0x292026 }, 0x30252b, 0xe8e8ee)
+                v.button_box("server", "${s.servers[i].name} · ${s.servers[i].directory}", .Fill, .Hug, style, Msg.SelectServer { directory: s.servers[i].directory.clone() })
+            }
+        }
+        v.row("inventory-actions", ui.Box { gap: 8.0 }) { mut v =>
+            let secondary = quiet(mut v)
+            v.button_styled("scan", if s.content_loading { "Working..." } else { "Scan installed content" }, secondary, Msg.Scan)
+            v.button_styled("check", "Check for updates", secondary, Msg.CheckUpdates)
+            let primary = accent(mut v)
+            v.button_styled("update-selected", "Update selected (${s.selected_ids.len()})", primary, Msg.UpdateSelected)
+        }
+        label(mut v, "browse", "Browse by content type", 0xffc0ca, 14.0)
+        v.row("kinds", ui.Box { gap: 8.0 }) { mut v =>
+            let plugin = button_style(mut v, if s.kind == .Plugin { 0xa8213a } else { 0x292b38 }, 0x49303a, 0xffffff)
+            v.button_styled("plugins", "Plugins", plugin, Msg.Kind { kind: .Plugin })
+            let pack = button_style(mut v, if s.kind == .Datapack { 0xa8213a } else { 0x292b38 }, 0x49303a, 0xffffff)
+            v.button_styled("datapacks", "Datapacks", pack, Msg.Kind { kind: .Datapack })
+        }
+        v.col("query", ui.Box { gap: 4.0 }) { mut v =>
+            label(mut v, "label", "MODRINTH SEARCH", 0xa6a9ba, 12.0)
+            input(mut v, "input", "Search Modrinth...", s.query, { move value => Msg.Query { value } })
+        }
+        v.col("world", ui.Box { gap: 4.0, w: .Fixed { pt: 320.0 } }) { mut v =>
+            label(mut v, "label", "DATAPACK WORLD FOLDER", 0xa6a9ba, 12.0)
+            input(mut v, "input", "World folder", s.world, { move value => Msg.World { value } })
+        }
+        let search = accent(mut v)
+        v.button_styled("search", if s.content_loading { "Searching..." } else { "Search Modrinth" }, search, Msg.Search)
+        para(mut v, "message", s.content_message, 0xa6a9ba, 14.0, 95)
+
+        label(mut v, "results-title", "Discover on Modrinth", 0xf0f0f5, 18.0)
+        v.col("results", ui.Box { gap: 8.0 }) { mut v =>
+            for i in 0..s.results.len() {
+                v.col_ix(i, card(row, 12.0, 4.0)) { mut v =>
+                    label(mut v, "title", s.results[i].title, 0xffffff, 14.0)
+                    para(mut v, "description", s.results[i].description, 0x9296a8, 12.0, 105)
+                    label(mut v, "meta", "${s.results[i].downloads} downloads · ${s.results[i].slug}", 0x9296a8, 12.0)
+                    let go = green(mut v)
+                    v.button_styled("install", "Install & verify", go, Msg.Install { project_id: s.results[i].id.clone(), kind: s.results[i].kind })
+                }
+            }
+        }
+        if s.results.is_empty() {
+            label(mut v, "no-results", if s.query.trim().is_empty() { "Search Modrinth to discover compatible plugins or datapacks." } else { "No projects found yet. Try another search term or switch the content type." }, 0xffffff, 14.0)
+        }
+
+        label(mut v, "installed-title", "Installed on this server (${s.installed.len()})", 0xf0f0f5, 18.0)
+        v.col("installed", ui.Box { gap: 8.0 }) { mut v =>
+            for i in 0..s.installed.len() {
+                v.col_ix(i, card(row, 12.0, 4.0)) { mut v =>
+                    let managed = s.installed[i].record.managed
+                    let status = if !managed { "Detected" } else if s.installed[i].update_available { "Update available" } else { "Managed · current" }
+                    v.row("head", ui.Box { justify: .SpaceBetween }) { mut v =>
+                        label(mut v, "title", s.installed[i].record.project_title, 0xffffff, 14.0)
+                        label(mut v, "status", status, 0x9296a8, 12.0)
+                    }
+                    let version: str = s.installed[i].record.version_number.clone() ?? "version unknown"
+                    label(mut v, "meta", "${s.installed[i].record.kind} · $version · ${s.installed[i].record.install_path}", 0x9296a8, 12.0)
+                    if managed && s.installed[i].update_available {
+                        let selected = s.selected_ids.contains(s.installed[i].record.id)
+                        let style = button_style(mut v, if selected { 0x6f202e } else { 0x39252d }, 0x4a2f39, 0xffffff)
+                        v.button_styled("select", if selected { "✓ Selected" } else { "Select for update" }, style, Msg.ToggleSelect { id: s.installed[i].record.id.clone() })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn settings_page(s: State, mut v: ui.View<Msg>) {
+    let panel = surface(mut v, 0x1d171b, 0x453039)
+    v.col("updater", card(panel, 20.0, 8.0)) { mut v =>
+        label(mut v, "title", "BloodMC updates", 0xffffff, 18.0)
+        label(mut v, "build", "Current build · $BUILD_COMMIT", 0x9296a8, 12.0)
+        para(mut v, "message", s.app_message, 0xa6a9ba, 14.0, 95)
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            let secondary = quiet(mut v)
+            v.button_styled("check-app", if s.app_loading { "Working..." } else { "Check for updates" }, secondary, Msg.CheckApp)
+            if s.update.is_some() {
+                let primary = accent(mut v)
+                v.button_styled("install-app", "Update & restart", primary, Msg.InstallApp)
+            }
+        }
+    }
+    if s.update is .Some(info) {
+        v.col("latest", card(panel, 20.0, 8.0)) { mut v =>
+            label(mut v, "title", "Latest build · ${info.tag}", 0xffffff, 18.0)
+            label(mut v, "commit", "Commit ${info.commit} · ${info.size / 1024 / 1024} MB", 0xe38a99, 12.0)
+            label(mut v, "changed", "What's changed", 0xd8d9e2, 14.0)
+            para(mut v, "changelog", info.changelog, 0xa6a9ba, 14.0, 95)
+            para(mut v, "safety", "The updater checks SHA-256 before replacing the running executable. The previous EXE is kept as a backup.", 0x8f8990, 12.0, 105)
+        }
+    }
+    v.col("behavior", card(panel, 20.0, 8.0)) { mut v =>
+        label(mut v, "title", "Update behavior", 0xffffff, 18.0)
+        para(mut v, "text", "BloodMC compares the installed executable hash with the release manifest. If the file is already identical, nothing is downloaded. Only changed release files are fetched; the executable is currently distributed as one signed-by-checksum file, so a changed EXE itself must be downloaded in full.", 0xa6a9ba, 14.0, 95)
+    }
+}
+
+priv fn placeholder_page(s: State, mut v: ui.View<Msg>) {
+    let panel = surface(mut v, 0x1d171b, 0x453039)
+    let console = s.page == .Console
+    v.col("placeholder", card(panel, 20.0, 12.0)) { mut v =>
+        label(mut v, "title", if console { "Live console is coming with Minecraft Core" } else { "Backups are not available yet" }, 0xffffff, 18.0)
+        label(mut v, "description", page_description(s.page), 0xa6a9ba, 14.0)
+        para(mut v, "text", if console { "BloodMC will show real server output and lifecycle controls here once the backend supports them. No simulated console is shown." } else { "Backup creation and restore workflows are planned for BMC-006. Your server files are not changed from this page." }, 0x9296a8, 14.0, 95)
+        let primary = accent(mut v)
+        v.button_styled("open-servers", "Open servers", primary, Msg.Nav { page: .Servers })
+    }
+}
+
+/// The whole window.
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let window = v.style(ui.Style { bg: .Some(rgb(0x111014)), color: .Some(rgb(0xe8e8ee)) })
+    v.row("window", ui.Box { style: window, h: .Fill }) { mut v =>
+        sidebar(s, mut v)
+        v.col("main", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.all(24.0) }) { mut v =>
+            v.row("header", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.col("titles", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+                    label(mut v, "heading", page_title(s.page), 0xffffff, 24.0)
+                    label(mut v, "description", page_description(s.page), 0x9296a8, 14.0)
+                }
+                let badge = fill(mut v, 0x292026)
+                v.col("connection", ui.Box { style: badge, w: .Hug, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                    label(mut v, "text", s.connection, 0xffa8b5, 14.0)
+                }
+            }
+            v.scroll("page", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
+                match s.page {
+                    .Home => home_page(s, mut v)
+                    .Servers => servers_page(s, mut v)
+                    .Content => content_page(s, mut v)
+                    .Console => placeholder_page(s, mut v)
+                    .Backups => placeholder_page(s, mut v)
+                    .Settings => settings_page(s, mut v)
+                }
+            }
+        }
+    }
+}

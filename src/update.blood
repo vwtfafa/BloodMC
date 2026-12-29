@@ -1,0 +1,456 @@
+namespace bloodmc
+
+priv fn metadata_summary(m: ServerMetadata) -> str {
+    let version: str = m.minecraft_version.clone() ?? "unknown"
+    let eula = if m.eula_accepted { "accepted" } else { "not accepted" }
+    let worlds: str = if m.worlds.is_empty() { "none detected" } else { std.text.join(m.worlds.clone(), ", ") }
+    "${m.server_type} · Minecraft $version · ${m.plugin_count} plugin JAR(s) · EULA $eula · worlds: $worlds"
+}
+
+priv fn folder_name(path: str) -> str {
+    let normal = path.replace("\\", "/")
+    let name = ""
+    for part in normal.split("/") {
+        if !part.is_empty() { name = "$part" }
+    }
+    name
+}
+
+/// A folder was picked in the dialog: fill the fields of that form.
+pub fn apply_folder(mut s: State, create: bool, path: str) {
+    let name = folder_name(path)
+    if create {
+        s.create_directory = path.clone()
+        if s.create_name.trim().is_empty() { s.create_name = name }
+    } else {
+        s.import_directory = path.clone()
+        if s.import_name.trim().is_empty() { s.import_name = name }
+    }
+    s.paper_message = "Selected folder: $path"
+}
+
+priv fn content_target(s: State) -> str {
+    if !s.content_directory.is_empty() { return s.content_directory.clone() }
+    if s.servers.len() > 0 { s.servers[0].directory.clone() } else { "" }
+}
+
+/// Handles a user message. Returns the work for the background thread, if any.
+pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
+    match move msg {
+        .Nav { page } => {
+            s.page = page
+            s.version_menu_open = false
+        }
+        .CreateName { value } => s.create_name = value
+        .CreateDirectory { value } => s.create_directory = value
+        .ImportName { value } => s.import_name = value
+        .ImportDirectory { value } => s.import_directory = value
+        .Query { value } => s.query = value
+        .World { value } => s.world = value
+        // Opening the dialog needs the window host, so `main` handles these.
+        .ChooseCreate => {}
+        .ChooseImport => {}
+        .Poll => {}
+        .Refresh => return .Some(.Refresh)
+        .LoadVersions => {
+            if s.paper_loading { return .None }
+            s.paper_loading = true
+            s.paper_message = "Loading Paper versions from the official API..."
+            return .Some(.Versions)
+        }
+        .ToggleVersionMenu => s.version_menu_open = !s.version_menu_open
+        .PickVersion { version } => {
+            if s.paper_loading { return .None }
+            s.selected_version = .Some(version.clone())
+            s.selected_build = .None
+            s.builds = []
+            s.version_menu_open = false
+            s.paper_loading = true
+            s.paper_message = "Loading Paper builds for $version..."
+            return .Some(.Builds { version })
+        }
+        .PickBuild { build } => {
+            s.selected_build = .Some(build)
+            s.paper_message = "Selected Paper build $build."
+        }
+        .Create => {
+            if s.paper_loading { return .None }
+            let name: str = s.create_name.trim().clone()
+            let directory: str = s.create_directory.trim().clone()
+            let .Some(version) = s.selected_version.clone() else {
+                s.paper_message = "Select a Minecraft version first."
+                return .None
+            }
+            let .Some(build) = s.selected_build else {
+                s.paper_message = "Select a Paper build first."
+                return .None
+            }
+            if name.is_empty() || directory.is_empty() {
+                s.paper_message = "Enter a server name and an empty target directory."
+                return .None
+            }
+            s.paper_loading = true
+            s.paper_message = "Downloading and verifying Paper $version build $build..."
+            return .Some(.Create { name, directory, version, build })
+        }
+        .Import => {
+            if s.paper_loading { return .None }
+            let name: str = s.import_name.trim().clone()
+            let directory: str = s.import_directory.trim().clone()
+            if name.is_empty() || directory.is_empty() {
+                s.paper_message = "Enter a server name and an existing server directory."
+                return .None
+            }
+            s.paper_loading = true
+            s.paper_message = "Scanning server directory..."
+            return .Some(.Import { name, directory })
+        }
+        .Register => {
+            let name: str = s.import_name.trim().clone()
+            let directory: str = s.import_directory.trim().clone()
+            if name.is_empty() || directory.is_empty() {
+                s.detail = "Enter both a server name and a directory."
+                return .None
+            }
+            return .Some(.Register { name, directory })
+        }
+        .ConfirmUpdateStop => s.update_confirmed_stopped = !s.update_confirmed_stopped
+        .UpdatePaper => {
+            if s.paper_loading { return .None }
+            if !s.update_confirmed_stopped {
+                s.paper_message = "Confirm that the Minecraft server is fully stopped before updating."
+                return .None
+            }
+            let .Some(metadata) = s.metadata.clone() else {
+                s.paper_message = "Scan a Paper server before updating it."
+                return .None
+            }
+            let .Some(version) = metadata.minecraft_version.clone() else {
+                s.paper_message = "The installed Paper version/build could not be detected from its JAR name."
+                return .None
+            }
+            let .Some(build) = metadata.paper_build else {
+                s.paper_message = "The installed Paper version/build could not be detected from its JAR name."
+                return .None
+            }
+            let .Some(jar) = metadata.jar_name.clone() else {
+                s.paper_message = "The installed Paper version/build could not be detected from its JAR name."
+                return .None
+            }
+            if metadata.server_type != "Paper" {
+                s.paper_message = "Automatic updates are currently supported for Paper servers only."
+                return .None
+            }
+            let .Some(directory) = s.metadata_directory.clone() else {
+                s.paper_message = "Scan a Paper server before updating it."
+                return .None
+            }
+            s.paper_loading = true
+            s.paper_message = "Downloading and verifying the latest stable Paper build for $version..."
+            s.update_confirmed_stopped = false
+            return .Some(.UpdatePaper { directory, version, build, jar })
+        }
+        .AcceptEula => {
+            let .Some(directory) = eula_target(s) else {
+                s.paper_message = "Create or scan a server before accepting its EULA."
+                return .None
+            }
+            return .Some(.AcceptEula { directory })
+        }
+        .SelectServer { directory } => {
+            s.content_directory = directory
+            s.content_confirmed_stopped = false
+            s.installed = []
+            s.selected_ids = []
+            s.content_message = "Server selected. Scan its content to refresh the inventory."
+        }
+        .ConfirmContentStop => s.content_confirmed_stopped = !s.content_confirmed_stopped
+        .Scan => {
+            if s.content_loading { return .None }
+            let directory = content_target(s)
+            if directory.is_empty() {
+                s.content_message = "Register or import a server before scanning plugins."
+                return .None
+            }
+            s.content_directory = directory.clone()
+            s.content_loading = true
+            s.content_message = "Scanning plugins and world datapacks..."
+            return .Some(.Scan { directory })
+        }
+        .Kind { kind } => s.kind = kind
+        .Search => {
+            if s.content_loading { return .None }
+            s.content_loading = true
+            s.content_message = "Searching Modrinth for ${kind_name(s.kind)} projects..."
+            return .Some(.Search { query: s.query.trim().clone(), kind: s.kind })
+        }
+        .Install { project_id, kind } => {
+            if s.content_loading { return .None }
+            if !s.content_confirmed_stopped {
+                s.content_message = "Confirm that the Minecraft server is fully stopped before installing content."
+                return .None
+            }
+            let directory = content_target(s)
+            if directory.is_empty() {
+                s.content_message = "Select a server before installing content."
+                return .None
+            }
+            s.content_loading = true
+            s.content_confirmed_stopped = false
+            s.content_message = "Resolving a compatible version and verifying its SHA-512 hash..."
+            return .Some(.Install { directory, project_id, kind, world: s.world.trim().clone() })
+        }
+        .ToggleSelect { id } => {
+            let next: Vec<str> = []
+            let found = false
+            for selected in s.selected_ids {
+                if selected == id { found = true } else { next.push(selected.clone()) }
+            }
+            if !found { next.push(id) }
+            s.selected_ids = next
+        }
+        .CheckUpdates => {
+            if s.content_loading { return .None }
+            if s.content_directory.is_empty() {
+                s.content_message = "Select a server before checking updates."
+                return .None
+            }
+            s.content_loading = true
+            s.content_message = "Checking compatible Modrinth versions..."
+            return .Some(.CheckUpdates { directory: s.content_directory.clone() })
+        }
+        .UpdateSelected => {
+            if s.content_loading { return .None }
+            if !s.content_confirmed_stopped {
+                s.content_message = "Confirm that the Minecraft server is fully stopped before updating plugins or datapacks."
+                return .None
+            }
+            if s.selected_ids.is_empty() {
+                s.content_message = "Select one or more BloodMC-managed entries first."
+                return .None
+            }
+            s.content_loading = true
+            s.content_confirmed_stopped = false
+            s.content_message = "Preparing ${s.selected_ids.len()} update(s); downloads are verified before replacement..."
+            return .Some(.UpdateContent { directory: s.content_directory.clone(), ids: s.selected_ids.clone() })
+        }
+        .CheckApp => {
+            if s.app_loading { return .None }
+            s.app_loading = true
+            s.app_message = "Checking the latest GitHub build and its checksum..."
+            s.update = .None
+            return .Some(.CheckApp)
+        }
+        .InstallApp => {
+            if s.app_loading { return .None }
+            let .Some(update) = s.update.clone() else {
+                s.app_message = "Check for updates first."
+                return .None
+            }
+            s.app_loading = true
+            s.app_message = "Downloading and verifying BloodMC.exe..."
+            return .Some(.InstallApp { update })
+        }
+    }
+    .None
+}
+
+priv fn set_servers(mut s: State, servers: [ServerProfile]) {
+    let next: Vec<ServerProfile> = []
+    for server in servers { next.push(server.clone()) }
+    s.servers = next
+    if s.content_directory.is_empty() && s.servers.len() > 0 {
+        s.content_directory = s.servers[0].directory.clone()
+    }
+}
+
+priv fn set_installed(mut s: State, move items: Vec<InstalledContent>) {
+    s.installed = items
+    s.selected_ids = []
+}
+
+/// Applies the answer of the background thread to the window state.
+pub fn apply(mut s: State, move done: Done) {
+    match move done {
+        .Loaded { servers, error } => {
+            if error.is_empty() {
+                s.online = true
+                s.connection = "Connected · ready"
+                s.detail = "Server registry loaded."
+                set_servers(mut s, servers.view_of())
+            } else {
+                s.online = false
+                s.connection = "Registry unavailable"
+                s.detail = error
+            }
+        }
+        .Refreshed { servers, error } => {
+            if error.is_empty() {
+                s.online = true
+                s.connection = "Connected · ready"
+                set_servers(mut s, servers.view_of())
+                s.detail = "Server registry refreshed successfully."
+            } else {
+                s.detail = error
+            }
+        }
+        .Versions { versions, error } => {
+            s.paper_loading = false
+            if error.is_empty() {
+                s.paper_message = "Loaded ${versions.len()} Paper versions."
+                s.versions = versions
+            } else {
+                s.paper_message = "Paper API error: $error"
+            }
+        }
+        .Builds { builds, error } => {
+            s.paper_loading = false
+            if error.is_empty() {
+                let version: str = s.selected_version.clone() ?? "Paper"
+                s.paper_message = "Loaded ${builds.len()} builds for $version."
+                s.builds = builds
+            } else {
+                s.paper_message = "Paper API error: $error"
+            }
+        }
+        .Created { directory, version, build, servers, installed, error } => {
+            s.paper_loading = false
+            if !installed {
+                s.paper_message = "Server creation failed: $error"
+                return
+            }
+            s.created_directory = .Some(directory)
+            s.metadata = .None
+            s.metadata_directory = .None
+            if error.is_empty() {
+                set_servers(mut s, servers.view_of())
+                s.paper_message = "Paper $version build $build installed and verified. eula.txt was created with eula=false."
+            } else {
+                s.paper_message = "Paper files installed, but profile registration failed: $error"
+            }
+        }
+        .Imported { directory, metadata, servers, error } => {
+            s.paper_loading = false
+            let .Some(found) = move metadata else {
+                s.metadata = .None
+                s.metadata_directory = .None
+                s.paper_message = "Could not scan server directory: $error"
+                return
+            }
+            let summary = metadata_summary(found)
+            s.created_directory = .None
+            s.metadata = .Some(found)
+            s.metadata_directory = .Some(directory)
+            if error.is_empty() {
+                set_servers(mut s, servers.view_of())
+                s.paper_message = "Existing server imported. $summary"
+            } else {
+                s.paper_message = "Scan complete ($summary), but import failed: $error"
+            }
+        }
+        .Registered { servers, error } => {
+            if error.is_empty() {
+                set_servers(mut s, servers.view_of())
+                s.import_name = ""
+                s.import_directory = ""
+                s.detail = "Server profile registered. No server files were changed."
+            } else {
+                s.detail = error
+            }
+        }
+        .PaperUpdated { build, metadata, error } => {
+            s.paper_loading = false
+            if error.is_empty() {
+                s.metadata = metadata
+                s.paper_message = "Paper updated to build $build. The previous JAR was kept as a timestamped .bloodmc-backup file."
+            } else {
+                s.paper_message = "Paper update failed: $error"
+            }
+        }
+        .Eula { error } => {
+            if error.is_empty() {
+                if s.metadata is .Some(found) {
+                    let next = found.clone()
+                    next.eula_accepted = true
+                    s.metadata = .Some(next)
+                }
+                s.created_directory = .None
+                s.paper_message = "EULA acceptance saved. You confirmed that you agree to the Minecraft EULA."
+            } else {
+                s.paper_message = "Could not update eula.txt: $error"
+            }
+        }
+        .Scanned { items, error } => {
+            s.content_loading = false
+            if error.is_empty() {
+                s.content_message = "Found ${items.len()} installed plugin(s) and datapack(s)."
+                set_installed(mut s, move items)
+            } else {
+                s.content_message = "Inventory scan failed: $error"
+            }
+        }
+        .Searched { projects, error } => {
+            s.content_loading = false
+            if error.is_empty() {
+                s.content_message = "Found ${projects.len()} project candidate(s)."
+                s.results = projects
+            } else {
+                s.content_message = "Modrinth search failed: $error"
+            }
+        }
+        .Installed { items, error } => {
+            s.content_loading = false
+            if error.is_empty() {
+                set_installed(mut s, move items)
+                s.content_message = "Content installed and verified successfully."
+            } else {
+                s.content_message = "Installation failed: $error"
+            }
+        }
+        .Checked { items, error } => {
+            s.content_loading = false
+            if error.is_empty() {
+                let count: u64 = 0
+                for item in items {
+                    if item.update_available { count += 1 }
+                }
+                set_installed(mut s, move items)
+                s.content_message = "$count compatible update(s) available."
+            } else {
+                s.content_message = "Update check failed: $error"
+            }
+        }
+        .ContentUpdated { count, items, error } => {
+            s.content_loading = false
+            if error.is_empty() {
+                set_installed(mut s, move items)
+                s.content_message = "$count update(s) installed successfully; previous files are backed up."
+            } else {
+                s.content_message = "Batch update cancelled or rolled back: $error"
+            }
+        }
+        .AppChecked { update, error } => {
+            s.app_loading = false
+            if !error.is_empty() {
+                s.app_message = "Update check failed: $error"
+                return
+            }
+            if update is .Some(info) {
+                let end = if info.commit.len() < 12 { info.commit.len() } else { 12 }
+                s.app_message = "Build ${info.tag} is available · commit ${info.commit[0..end]}"
+                s.update = .Some(info.clone())
+            } else {
+                s.app_message = "BloodMC is up to date · $BUILD_COMMIT"
+            }
+        }
+        .AppLaunched { error } => {
+            s.app_loading = false
+            if error.is_empty() {
+                s.app_message = "Verified update staged. Restarting BloodMC..."
+                s.quit = true
+            } else {
+                s.app_message = "Update failed safely: $error"
+            }
+        }
+    }
+}

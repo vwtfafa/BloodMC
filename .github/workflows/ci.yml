@@ -14,101 +14,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  validate:
-    name: Validate repository
+  test:
+    name: Check and test (Linux)
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Validate protocol JSON
-        shell: bash
-        run: |
-          set -euo pipefail
-          while IFS= read -r -d '' file; do
-            echo "Checking $file"
-            jq empty "$file"
-          done < <(find protocol -type f -name '*.json' -print0)
-
-      - name: Check whitespace errors
-        run: git diff --check
-
-  blood-backend:
-    name: Blood backend (Linux)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
+      - uses: actions/checkout@v7
       - name: Install native build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld
-
-      - name: Set up pinned Blood toolchain
-        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.26
-        with:
-          working-directory: backend
-
-      - name: Check Blood source
-        working-directory: backend
-        run: |
+      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.26
+      - run: |
           blood --version
-          blood pkg lock
           blood check
           blood test
 
-      - name: Build backend
-        working-directory: backend
-        run: |
-          mkdir -p ../target
-          blood build bloodmc_backend.main -o ../target/bloodmc-backend
-
-      - name: Smoke-test JSON-RPC over stdin/stdout
-        shell: bash
-        run: |
-          set -euo pipefail
-          printf '%s\n' \
-            '{"jsonrpc":"2.0","id":1,"method":"system.health"}' \
-            '{"jsonrpc":"2.0","id":2,"method":"server.list"}' \
-            | target/bloodmc-backend > target/backend-smoke.jsonl
-          jq -s -e 'length == 2 and .[0].result.status == "ok" and .[1].result == []' target/backend-smoke.jsonl
-
-  desktop-windows:
-    name: GPUI desktop (Windows)
+  build-windows:
+    name: Build BloodMC.exe (Windows)
     runs-on: windows-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-          cache-on-failure: true
-
-      - name: Format and verify Rust sources
+      - uses: actions/checkout@v7
+      - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.26
+      - name: Stamp build commit
+        shell: bash
+        run: sed -i "s/BUILD_COMMIT: str = \"dev\"/BUILD_COMMIT: str = \"${GITHUB_SHA}\"/" src/build_info.blood
+      - name: Build
+        shell: bash
         run: |
-          cargo fmt --all
-          cargo fmt --all -- --check
-
-      - name: Run tests (release profile)
-        run: cargo test --release --workspace --all-targets
-
-      - name: Build BloodMC Windows executable
-        env:
-          BLOODMC_COMMIT: ${{ github.sha }}
-        run: |
-          cargo build --release --package bloodmc-desktop
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/bloodmc-desktop.exe dist/BloodMC.exe
-
-      - name: Upload Windows executable artifact
-        uses: actions/upload-artifact@v6
+          mkdir -p dist
+          blood build bloodmc.main -o dist/BloodMC.exe
+      - uses: actions/upload-artifact@v6
         with:
           name: BloodMC-windows-${{ github.sha }}
           path: dist/BloodMC.exe
@@ -117,7 +52,7 @@ jobs:
 
   publish-release:
     name: Publish latest BloodMC build
-    needs: [validate, blood-backend, desktop-windows]
+    needs: [test, build-windows]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

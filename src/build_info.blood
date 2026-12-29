@@ -1,0 +1,4 @@
+namespace bloodmc
+
+/// The Git commit of this build. CI rewrites this line before building.
+pub const BUILD_COMMIT: str = "dev"

@@ -1,4 +1,6 @@
-/target/
-/backend/.bloodmc/
+/bloodmc
+/BloodMC.exe
+/dist/
+/.blood/
 /.bloodmc/
 *.log

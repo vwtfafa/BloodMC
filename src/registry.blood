@@ -1,0 +1,65 @@
+namespace bloodmc
+
+/// The server registry. The file format (`servers.json`) is the one BloodMC 0.1 wrote.
+@derive(std.Json)
+pub struct ServerProfile {
+    pub id: u64
+    pub name: str
+    pub directory: str
+}
+
+@derive(std.Json)
+pub struct Registry {
+    pub servers: Vec<ServerProfile>
+    pub next_id: u64
+}
+
+/// Normalizes a directory for duplicate detection: trimmed, forward slashes,
+/// ASCII lowercase, and one trailing slash ignored.
+pub fn same_directory(left: str, right: str) -> bool {
+    let a = lower(left.trim().replace("\\", "/"))
+    let b = lower(right.trim().replace("\\", "/"))
+    a == b || a == "${b}/" || b == "${a}/"
+}
+
+pub fn load_registry_file(path: str) -> Registry needs { std.sys.Fs } fails { Fail } {
+    if !path_exists(path) { return Registry { servers: [], next_id: 1 } }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail failure("Could not read the server registry.")
+        std.Malformed => fail failure("The server registry is not valid UTF-8.")
+    }
+    try { std.json.decode<Registry>(text)? } catch { _e => fail failure("The server registry is invalid JSON.") }
+}
+
+pub fn save_registry_file(registry: Registry, path: str) needs { std.sys.Fs } fails { Fail } {
+    let contents = std.json.encode<Registry>(registry.clone())
+    let bytes: [u8] = contents
+    try { std.sys.Fs.write_atomic(path, bytes)? } catch { e => fail failure("Could not save the server registry: $e") }
+}
+
+pub fn register_profile(mut registry: Registry, name: str, directory: str) -> ServerProfile fails { Fail } {
+    if name.trim().is_empty() || directory.trim().is_empty() {
+        fail failure("name and directory must not be empty")
+    }
+    for existing in registry.servers {
+        if same_directory(existing.directory, directory) {
+            fail failure("that directory is already registered")
+        }
+    }
+    let profile = ServerProfile {
+        id: registry.next_id,
+        name: name.trim().clone(),
+        directory: directory.trim().clone(),
+    }
+    registry.next_id += 1
+    registry.servers.push(profile.clone())
+    profile
+}
+
+/// Registers a profile and persists the registry. Returns the new registry content.
+pub fn register_server_at(path: str, name: str, directory: str) -> Registry needs { std.sys.Fs } fails { Fail } {
+    let registry = load_registry_file(path)?
+    let _ = register_profile(mut registry, name, directory)?
+    save_registry_file(registry, path)?
+    registry
+}

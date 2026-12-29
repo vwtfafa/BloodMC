@@ -1,0 +1,757 @@
+namespace bloodmc
+
+const MODRINTH_API: str = "https://api.modrinth.com/v2"
+const MAX_DOWNLOAD_BYTES: u64 = 268_435_456
+const MAX_BATCH_BYTES: u64 = 1_073_741_824
+
+@derive(Copy, Eq)
+pub enum ContentKind {
+    Plugin
+    Datapack
+}
+
+pub fn kind_name(kind: ContentKind) -> str {
+    match kind { .Plugin => "plugin", .Datapack => "datapack" }
+}
+
+priv fn install_dir(kind: ContentKind) -> str {
+    match kind { .Plugin => "plugins", .Datapack => "datapacks" }
+}
+
+pub struct ModrinthProject {
+    pub id: str
+    pub slug: str
+    pub title: str
+    pub description: str
+    pub downloads: u64
+    pub kind: ContentKind
+}
+
+/// One entry of the managed-content registry, with the field names of `managed-content.json`.
+@derive(std.Json)
+pub struct ContentRecord {
+    pub id: str
+    pub project_id: Option<str>
+    pub project_slug: Option<str>
+    pub project_title: str
+    pub kind: str
+    pub version_id: Option<str>
+    pub version_number: Option<str>
+    pub filename: str
+    pub install_path: str
+    pub sha512: Option<str>
+    pub game_versions: Vec<str>
+    pub loaders: Vec<str>
+    pub dependencies: Vec<str>
+    pub installed_at: u64
+    pub managed: bool
+}
+
+@derive(std.Json)
+priv struct ContentFile {
+    pub schema_version: u64
+    pub items: Vec<ContentRecord>
+}
+
+/// A registry record plus what is only known at run time.
+pub struct InstalledContent {
+    pub record: ContentRecord
+    pub update_available: bool = false
+}
+
+pub struct DownloadPlan {
+    pub record_id: str
+    pub target: str
+    pub previous_target: Option<str>
+    pub filename: str
+    pub bytes: Vec<u8>
+    pub hash: str
+    pub version_id: str
+    pub version_number: str
+    pub project_id: str
+    pub project_slug: str
+    pub project_title: str
+    pub kind: ContentKind
+    pub game_versions: Vec<str>
+    pub loaders: Vec<str>
+    pub dependencies: Vec<str>
+}
+
+pub fn parse_search(text: str, kind: ContentKind) -> Vec<ModrinthProject> fails { Fail } {
+    let body = parse_json(text, "The Modrinth search response")?
+    let .Some(hits) = body.get_view("hits") else { fail failure("Modrinth search response did not contain project results.") }
+    let results: Vec<ModrinthProject> = []
+    let wanted = kind_name(kind)
+    for i in 0..hits.len() {
+        let .Some(hit) = hits.at_view(i) else { continue }
+        if !json_strings(hit, "all_project_types").contains(wanted) { continue }
+        let .Some(id) = json_str(hit, "project_id") else { continue }
+        let .Some(slug) = json_str(hit, "slug") else { continue }
+        let title: str = json_str(hit, "title") ?? slug.clone()
+        let description: str = json_str(hit, "description") ?? ""
+        results.push(ModrinthProject {
+            id: id.clone(),
+            slug: slug.clone(),
+            title,
+            description,
+            downloads: json_u64(hit, "downloads") ?? 0,
+            kind,
+        })
+    }
+    results
+}
+
+pub fn search_modrinth(query: str, kind: ContentKind) -> Vec<ModrinthProject> needs { std.sys.Process } fails { Fail } {
+    let params = ["query=$query", "limit=40"]
+    let text = try { http_get("$MODRINTH_API/search", params)? } catch { Fail { msg } => fail failure("Modrinth search failed: $msg") }
+    parse_search(text, kind)?
+}
+
+/// Paper and its forks accept legacy Spigot and Bukkit plugins. Datapacks must be tagged
+/// `datapack`, so that a mod JAR can never end up in a world folder.
+pub fn loader_matches(kind: ContentKind, wanted: Option<str>, loaders: [str]) -> bool {
+    let tags: Vec<str> = []
+    for loader in loaders { tags.push(lower(loader)) }
+    let accepted: Vec<str> = []
+    if kind == .Datapack {
+        accepted.push("datapack")
+    } else {
+        let name: str = match wanted { .Some(w) => lower(w), .None => "" }
+        let list: Vec<str> = if name == "" { "paper spigot bukkit purpur folia".split(" ").clone() }
+            else if name == "paper" { "paper spigot bukkit".split(" ").clone() }
+            else if name == "purpur" { "purpur paper spigot bukkit".split(" ").clone() }
+            else if name == "spigot" { "spigot bukkit".split(" ").clone() }
+            else { "$name".split(" ").clone() }
+        for entry in list { accepted.push("$entry") }
+    }
+    for entry in accepted {
+        if tags.contains(entry) { return true }
+    }
+    false
+}
+
+/// Index of the newest compatible stable release (Modrinth lists newest first).
+pub fn find_compatible_version(versions: std.json.Value, minecraft_version: Option<str>, loader: Option<str>, kind: ContentKind) -> Option<u64> {
+    for i in 0..versions.len() {
+        let .Some(version) = versions.at_view(i) else { continue }
+        let release = match json_str(version, "version_type") {
+            .Some(t) => lower(t) == "release"
+            .None => false
+        }
+        let game_ok = match minecraft_version {
+            .Some(wanted) => json_strings(version, "game_versions").contains(wanted)
+            .None => true
+        }
+        let loaders = json_strings(version, "loaders")
+        let files_ok = match version.get_view("files") {
+            .Some(files) => files.is_array() && files.len() > 0
+            .None => false
+        }
+        if release && game_ok && loader_matches(kind, loader, loaders.view_of()) && files_ok { return .Some(i) }
+    }
+    .None
+}
+
+/// A path below `root` built only from plain names.
+pub fn safe_join(root: str, relative: str) -> str fails { Fail } {
+    if relative.is_empty() || relative.contains("\\") || relative.contains(":") || relative.starts_with("/") {
+        fail failure("Registry contains an unsafe install path.")
+    }
+    let out = root.clone()
+    for part in relative.split("/") {
+        if part == ".." || part == "." || part.is_empty() { fail failure("Registry contains an unsafe install path.") }
+        out = std.path.join(out, "$part")
+    }
+    out
+}
+
+/// `path` relative to `root`, with forward slashes.
+pub fn relative_to(root: str, path: str) -> str fails { Fail } {
+    let base = root.replace("\\", "/")
+    let full = path.replace("\\", "/")
+    let prefix: str = if base.ends_with("/") { base.clone() } else { "$base/" }
+    if !full.starts_with(prefix) { fail failure("Content path is outside the server directory.") }
+    "${full[prefix.len()..full.len()]}"
+}
+
+/// The world a datapack install path (`<world>/datapacks/<file>`) belongs to.
+pub fn world_from_path(path: str) -> Option<str> {
+    let parts = path.split("/")
+    if parts.len() < 2 || parts[1] != "datapacks" { return .None }
+    .Some("${parts[0]}")
+}
+
+priv fn registry_path(root: str) -> str { std.path.join(std.path.join(root, ".bloodmc"), "managed-content.json") }
+
+pub fn parse_record(value: std.json.Value) -> ContentRecord fails { Fail } {
+    let kind: str = json_str(value, "kind") ?? ""
+    if kind != "plugin" && kind != "datapack" { fail failure("Managed-content registry contains an unknown content type.") }
+    let .Some(id) = json_str(value, "id") else { fail failure("Registry item is missing id.") }
+    let .Some(filename) = json_str(value, "filename") else { fail failure("Registry item is missing filename.") }
+    let .Some(install_path) = json_str(value, "install_path") else { fail failure("Registry item is missing install_path.") }
+    let title: str = json_str(value, "project_title") ?? "Unknown"
+    let managed = match value.get_view("managed") {
+        .Some(flag) => flag.as_bool() ?? false
+        .None => false
+    }
+    ContentRecord {
+        id: id.clone(),
+        project_id: json_str(value, "project_id"),
+        project_slug: json_str(value, "project_slug"),
+        project_title: title,
+        kind,
+        version_id: json_str(value, "version_id"),
+        version_number: json_str(value, "version_number"),
+        filename: filename.clone(),
+        install_path: install_path.clone(),
+        sha512: json_str(value, "sha512"),
+        game_versions: json_strings(value, "game_versions"),
+        loaders: json_strings(value, "loaders"),
+        dependencies: json_strings(value, "dependencies"),
+        installed_at: json_u64(value, "installed_at") ?? 0,
+        managed,
+    }
+}
+
+pub fn load_content_registry(root: str) -> Vec<ContentRecord> needs { std.sys.Fs } fails { Fail } {
+    let path = registry_path(root)
+    let records: Vec<ContentRecord> = []
+    if !path_exists(path) { return records }
+    let .Some(text) = read_optional(path) else { fail failure("Could not read managed-content registry.") }
+    let value = parse_json(text, "Managed-content registry")?
+    let .Some(items) = value.get_view("items") else { fail failure("Managed-content registry has no items array.") }
+    if !items.is_array() { fail failure("Managed-content registry has no items array.") }
+    for i in 0..items.len() {
+        let .Some(item) = items.at_view(i) else { continue }
+        records.push(parse_record(item)?)
+    }
+    records
+}
+
+pub fn save_content_registry(root: str, records: [ContentRecord]) needs { std.sys.Fs } fails { Fail } {
+    let items: Vec<ContentRecord> = []
+    for record in records { items.push(record.clone()) }
+    let text = std.json.encode_pretty<ContentFile>(ContentFile { schema_version: 1, items })
+    let bytes: [u8] = text
+    try {
+        std.sys.Fs.make_dir_all(std.path.join(root, ".bloodmc"))?
+        std.sys.Fs.write_atomic(registry_path(root), bytes)?
+    } catch { e => fail failure("Could not atomically save registry: $e") }
+}
+
+priv fn zip_text(path: str, names: [str]) -> Option<str> needs { std.sys.Fs } {
+    let data = try { std.sys.Fs.read(path)? } catch { _e => return .None }
+    let archive = try { zip.Archive.from_bytes(data.view_of())? } catch { _e => return .None }
+    for name in names {
+        if archive.find(name).is_none() { continue }
+        try {
+            let raw = zip.Archive.bytes(archive, name, zip.Options.default())?
+            return .Some(std.text.from_utf8_lossy(raw.view_of()))
+        } catch { _e => return .None }
+    }
+    .None
+}
+
+priv fn yaml_field(content: str, key: str) -> Option<str> {
+    for line in content.lines() {
+        let at = line.find(":") ?? line.len()
+        if at == line.len() { continue }
+        let name = "${line[0..at]}"
+        if name.trim() != key { continue }
+        let value = "${line[at + 1..line.len()]}"
+        let start: u64 = 0
+        let trimmed = "${value.trim()}"
+        let end = trimmed.len()
+        while start < end && (trimmed.byte(start) == '"' || trimmed.byte(start) == '\'') { start += 1 }
+        while end > start && (trimmed.byte(end - 1) == '"' || trimmed.byte(end - 1) == '\'') { end -= 1 }
+        if start == end { return .None }
+        return .Some("${trimmed[start..end]}")
+    }
+    .None
+}
+
+/// Plugin name and version from `paper-plugin.yml` or `plugin.yml`.
+priv fn read_plugin_metadata(path: str) -> (Option<str>, Option<str>) needs { std.sys.Fs } {
+    match zip_text(path, ["paper-plugin.yml", "plugin.yml"]) {
+        .Some(content) => (yaml_field(content, "name"), yaml_field(content, "version"))
+        .None => (Option<str>.None, Option<str>.None)
+    }
+}
+
+/// Description and pack format from `pack.mcmeta`.
+priv fn read_datapack_metadata(path: str) -> (Option<str>, Option<u64>) needs { std.sys.Fs } {
+    let none = (Option<str>.None, Option<u64>.None)
+    let found: Option<str> = if is_dir(path) { read_optional(std.path.join(path, "pack.mcmeta")) } else { zip_text(path, ["pack.mcmeta"]) }
+    let .Some(text) = found else { return none }
+    let value = try { parse_json(text, "pack.mcmeta")? } catch { _e => return none }
+    let .Some(pack) = value.get_view("pack") else { return none }
+    let description: str = ""
+    if pack.get_view("description") is .Some(node) {
+        if node.as_str() is .Some(plain) {
+            description = plain.clone()
+        } else if node.is_array() {
+            for i in 0..node.len() {
+                if node.at_view(i) is .Some(part) {
+                    if part.as_str() is .Some(piece) { description.push(piece) }
+                }
+            }
+        }
+    }
+    let title: Option<str> = if description.is_empty() { .None } else { .Some(description) }
+    (title, json_u64(pack, "pack_format"))
+}
+
+priv fn discover_worlds(root: str) -> Vec<str> needs { std.sys.Fs } fails { Fail } {
+    let worlds: Vec<str> = []
+    for name in list_names(root)? {
+        let folder = std.path.join(root, name)
+        if is_dir(folder) && is_file(std.path.join(folder, "level.dat")) { worlds.push(folder) }
+    }
+    worlds
+}
+
+priv fn without_suffix(name: str, suffix: str) -> str {
+    if name.ends_with(suffix) { "${name[0..name.len() - suffix.len()]}" } else { name.clone() }
+}
+
+priv fn unmanaged(kind: str, title: str, version: Option<str>, filename: str, relative: str) -> ContentRecord {
+    ContentRecord {
+        id: "unmanaged:$relative",
+        project_id: .None,
+        project_slug: .None,
+        project_title: title.clone(),
+        kind: kind.clone(),
+        version_id: .None,
+        version_number: version.clone(),
+        filename: filename.clone(),
+        install_path: relative.clone(),
+        sha512: .None,
+        game_versions: [],
+        loaders: [],
+        dependencies: [],
+        installed_at: 0,
+        managed: false,
+    }
+}
+
+priv fn compare_content(a: InstalledContent, b: InstalledContent) -> Ordering {
+    // "datapack" sorts before "plugin"; within a kind by title.
+    let ak = "${a.record.kind}\n${lower(a.record.project_title)}"
+    let bk = "${b.record.kind}\n${lower(b.record.project_title)}"
+    if ak < bk { Ordering.Less } else if ak > bk { Ordering.Greater } else { Ordering.Equal }
+}
+
+/// Managed entries plus every unmanaged plugin and datapack found on disk.
+pub fn inventory(server: str) -> Vec<InstalledContent> needs { std.sys.Fs } fails { Fail } {
+    let root = open_root(server)?
+    let items: Vec<InstalledContent> = []
+    let known: Vec<str> = []
+    for record in load_content_registry(root)? {
+        // Managed records whose file was removed outside BloodMC are dropped.
+        if record.managed {
+            let present = try {
+                let path = safe_join(root, record.install_path)?
+                is_file(path) || is_dir(path)
+            } catch { _e => false }
+            if !present { continue }
+        }
+        known.push(record.install_path.clone())
+        items.push(InstalledContent { record: record.clone() })
+    }
+
+    let plugins = std.path.join(root, "plugins")
+    if is_dir(plugins) {
+        for name in list_names(plugins)? {
+            let path = std.path.join(plugins, name)
+            if !is_file(path) || !lower(name).ends_with(".jar") { continue }
+            let relative = relative_to(root, path)?
+            if known.contains(relative) { continue }
+            let (detected_name, detected_version) = read_plugin_metadata(path)
+            let title: str = detected_name ?? without_suffix(name, ".jar")
+            items.push(InstalledContent { record: unmanaged("plugin", title, detected_version, name, relative) })
+            known.push(relative)
+        }
+    }
+
+    for world in discover_worlds(root)? {
+        let datapacks = std.path.join(world, "datapacks")
+        if !is_dir(datapacks) { continue }
+        for name in list_names(datapacks)? {
+            let path = std.path.join(datapacks, name)
+            if !(is_dir(path) || lower(name).ends_with(".zip")) { continue }
+            let relative = relative_to(root, path)?
+            if known.contains(relative) { continue }
+            let (description, format) = read_datapack_metadata(path)
+            let title: str = description ?? without_suffix(name, ".zip")
+            let version: Option<str> = match format { .Some(f) => .Some("pack_format $f"), .None => .None }
+            items.push(InstalledContent { record: unmanaged("datapack", title, version, name, relative) })
+            known.push(relative)
+        }
+    }
+    items.sort_by { a, b => compare_content(a, b) }
+    items
+}
+
+priv fn modrinth_json(url: str, what: str) -> std.json.Value needs { std.sys.Process } fails { Fail } {
+    let text = try { http_get(url, [])? } catch { Fail { msg } => fail failure("$what: $msg") }
+    parse_json(text, "The Modrinth response")?
+}
+
+priv fn is_alphanumeric(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { return false }
+    }
+    !text.is_empty()
+}
+
+priv fn safe_content_name(name: str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains(":")
+}
+
+/// Index of the file marked primary, otherwise the first one.
+priv fn primary_file(files: std.json.Value) -> u64 {
+    for i in 0..files.len() {
+        if files.at_view(i) is .Some(file) {
+            if file.get_view("primary") is .Some(flag) {
+                if flag.as_bool() ?? false { return i }
+            }
+        }
+    }
+    0
+}
+
+/// Downloads into the server's own staging folder, so that nothing is replaced before the hash is checked.
+priv fn fetch_bytes(root: str, url: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let folder = std.path.join(root, ".bloodmc")
+    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail failure("$e") }
+    let temp = std.path.join(folder, "download-${unix_nanos()}.tmp")
+    try { http_download(url, temp, MAX_DOWNLOAD_BYTES)? } catch { Fail { msg } => fail failure("Download failed: $msg") }
+    let bytes = try { std.sys.Fs.read(temp)? } catch { e => {
+        discard_file(temp)
+        fail failure("Download failed: $e")
+    } }
+    discard_file(temp)
+    if bytes.len() > MAX_DOWNLOAD_BYTES { fail failure("Download exceeds the 256 MiB safety limit.") }
+    bytes
+}
+
+/// `.None` when the newest compatible version is the one already installed.
+priv fn resolve_download(
+    root: str,
+    project_id: str,
+    kind: ContentKind,
+    minecraft_version: Option<str>,
+    loader: Option<str>,
+    world: Option<str>,
+    existing: Option<ContentRecord>,
+) -> Option<DownloadPlan> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    if !is_alphanumeric(project_id) { fail failure("Invalid Modrinth project ID.") }
+    let project = modrinth_json("$MODRINTH_API/project/$project_id", "Could not load Modrinth project")?
+    let slug: str = json_str(project, "slug") ?? project_id.clone()
+    let title: str = json_str(project, "title") ?? slug.clone()
+    let versions = modrinth_json("$MODRINTH_API/project/$project_id/version", "Could not load Modrinth versions")?
+    let .Some(index) = find_compatible_version(versions, minecraft_version, loader, kind) else {
+        fail failure("No Modrinth version matches the selected Minecraft version and loader.")
+    }
+    let .Some(chosen) = versions.at_view(index) else { fail failure("Version response is incomplete.") }
+    let .Some(version_id) = json_str(chosen, "id") else { fail failure("Version response has no ID.") }
+    let version_number: str = json_str(chosen, "version_number") ?? "unknown"
+    if existing is .Some(record) {
+        let installed: str = record.version_id.clone() ?? ""
+        if installed == version_id { return .None }
+    }
+    let .Some(files) = chosen.get_view("files") else { fail failure("Version has no files.") }
+    let .Some(file) = files.at_view(primary_file(files)) else { fail failure("Version has no files.") }
+    let .Some(filename) = json_str(file, "filename") else { fail failure("Version file has no filename.") }
+    if !safe_content_name(filename) { fail failure("Modrinth returned an unsafe content filename.") }
+    if kind == .Plugin && !lower(filename).ends_with(".jar") { fail failure("Modrinth returned a non-JAR file for a plugin install.") }
+    if kind == .Datapack && !lower(filename).ends_with(".zip") { fail failure("Modrinth returned a non-datapack archive for a datapack install.") }
+
+    let dependencies: Vec<str> = []
+    if chosen.get_view("dependencies") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(dependency) = list.at_view(i) else { continue }
+            if json_str(dependency, "project_id") is .Some(id) {
+                dependencies.push(id.clone())
+            } else if json_str(dependency, "version_id") is .Some(id) {
+                dependencies.push(id.clone())
+            }
+        }
+    }
+    let .Some(url) = json_str(file, "url") else { fail failure("Version file has no URL.") }
+    if !url.starts_with("https://cdn.modrinth.com/") {
+        fail failure("Refusing download: Modrinth file URL is not on the trusted HTTPS CDN.")
+    }
+    let .Some(hashes) = file.get_view("hashes") else { fail failure("Modrinth did not provide a SHA-512 hash; refusing unverified download.") }
+    let .Some(expected) = json_str(hashes, "sha512") else { fail failure("Modrinth did not provide a SHA-512 hash; refusing unverified download.") }
+    let bytes = fetch_bytes(root, url)?
+    let actual = sha512_hex(bytes.view_of())
+    if actual != lower(expected) { fail failure("SHA-512 verification failed for $filename; no files were changed.") }
+
+    let target: str = ""
+    let previous: Option<str> = .None
+    if existing is .Some(record) {
+        // Updates may rename the file: the new name goes into the same folder.
+        let old = safe_join(root, record.install_path)?
+        let parent = try { std.path.parent(old)? } catch { _e => fail failure("Installed content target has no parent directory.") }
+        target = std.path.join(parent, filename)
+        if target != old { previous = .Some(old) }
+    } else if kind == .Plugin {
+        target = std.path.join(std.path.join(root, install_dir(kind)), filename)
+    } else {
+        let .Some(world_name) = world else { fail failure("Choose a world before installing a datapack.") }
+        if !safe_content_name(world_name) { fail failure("Invalid world name.") }
+        let world_dir = std.path.join(root, world_name)
+        if !is_file(std.path.join(world_dir, "level.dat")) { fail failure("The selected datapack world does not exist or has no level.dat.") }
+        target = std.path.join(std.path.join(world_dir, install_dir(kind)), filename)
+    }
+    let parent = try { std.path.parent(target)? } catch { _e => fail failure("Install target has no parent directory.") }
+    try { std.sys.Fs.make_dir_all(parent)? } catch { e => fail failure("Could not create install directory: $e") }
+    let real = try { std.path.resolve(parent)? } catch { e => fail failure("$e") }
+    let _ = try { relative_to(root, real)? } catch { _e => fail failure("Install path escapes the selected server directory.") }
+
+    let record_id: str = match existing {
+        .Some(record) => record.id.clone()
+        .None => {
+            if kind == .Plugin {
+                "modrinth:$project_id"
+            } else {
+                let w: str = world.clone() ?? "world"
+                "modrinth:$project_id:$w"
+            }
+        }
+    }
+    .Some(DownloadPlan {
+        record_id,
+        target,
+        previous_target: previous,
+        filename: filename.clone(),
+        bytes,
+        hash: actual,
+        version_id: version_id.clone(),
+        version_number,
+        project_id: project_id.clone(),
+        project_slug: slug,
+        project_title: title,
+        kind,
+        game_versions: json_strings(chosen, "game_versions"),
+        loaders: json_strings(chosen, "loaders"),
+        dependencies,
+    })
+}
+
+priv struct Backup {
+    pub original: str
+    pub copy: str
+}
+
+priv fn backup_existing(source: str, mut backups: Vec<Backup>) needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
+    if !path_exists(source) { return }
+    let stamp = unix_nanos()
+    let counter: u64 = 0
+    let candidate = "$source.bloodmc-backup-$stamp-$counter"
+    while path_exists(candidate) {
+        counter += 1
+        candidate = "$source.bloodmc-backup-$stamp-$counter"
+    }
+    try { std.sys.Fs.rename(source, candidate)? } catch { e => fail failure("Could not move $source into its backup: $e") }
+    backups.push(Backup { original: source.clone(), copy: candidate })
+}
+
+priv fn rollback_files(committed: [str], backups: [Backup]) needs { std.sys.Fs } {
+    for i in 0..committed.len() {
+        let target = "${committed[committed.len() - 1 - i]}"
+        let restored = false
+        for backup in backups {
+            if backup.original == target {
+                try { let _ = std.sys.Fs.copy_file(backup.copy, target)? } catch { _e => {} }
+                restored = true
+                break
+            }
+        }
+        if !restored { discard_file(target) }
+    }
+    // Files that were moved aside but never replaced, e.g. the old name of a renamed plugin.
+    for backup in backups {
+        let replaced = false
+        for target in committed {
+            if target == backup.original { replaced = true }
+        }
+        if !replaced && !path_exists(backup.original) {
+            try { let _ = std.sys.Fs.copy_file(backup.copy, backup.original)? } catch { _e => {} }
+        }
+    }
+}
+
+priv fn stage(plans: [DownloadPlan], folder: str) -> Vec<str> needs { std.sys.Fs } fails { Fail } {
+    let staged: Vec<str> = []
+    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail failure("$e") }
+    for i in 0..plans.len() {
+        let path = std.path.join(folder, "$i.download")
+        let written = try {
+            std.sys.Fs.write_atomic(path, plans[i].bytes.view_of())?
+            std.sys.Fs.read(path)?
+        } catch { e => fail failure("$e") }
+        if sha512_hex(written.view_of()) != plans[i].hash {
+            fail failure("Staged file hash verification failed; transaction cancelled.")
+        }
+        staged.push(path)
+    }
+    staged
+}
+
+priv fn commit_plans(
+    root: str,
+    plans: [DownloadPlan],
+    staged: [str],
+    mut registry: Vec<ContentRecord>,
+    mut backups: Vec<Backup>,
+    mut committed: Vec<str>,
+) needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
+    for i in 0..plans.len() {
+        backup_existing(plans[i].target, mut backups)?
+        if plans[i].previous_target is .Some(previous) {
+            if previous != plans[i].target { backup_existing(previous, mut backups)? }
+        }
+        try { std.sys.Fs.rename(staged[i], plans[i].target)? } catch { e => fail failure("Could not replace ${plans[i].target}: $e") }
+        committed.push(plans[i].target.clone())
+        let record = ContentRecord {
+            id: plans[i].record_id.clone(),
+            project_id: .Some(plans[i].project_id.clone()),
+            project_slug: .Some(plans[i].project_slug.clone()),
+            project_title: plans[i].project_title.clone(),
+            kind: kind_name(plans[i].kind),
+            version_id: .Some(plans[i].version_id.clone()),
+            version_number: .Some(plans[i].version_number.clone()),
+            filename: plans[i].filename.clone(),
+            install_path: relative_to(root, plans[i].target)?,
+            sha512: .Some(plans[i].hash.clone()),
+            game_versions: plans[i].game_versions.clone(),
+            loaders: plans[i].loaders.clone(),
+            dependencies: plans[i].dependencies.clone(),
+            installed_at: (unix_nanos() / 1_000_000_000).to_u64(),
+            managed: true,
+        }
+        let next: Vec<ContentRecord> = []
+        let replaced = false
+        for entry in registry {
+            if entry.id == record.id {
+                next.push(record.clone())
+                replaced = true
+            } else {
+                next.push(entry.clone())
+            }
+        }
+        if !replaced { next.push(record.clone()) }
+        registry = next
+    }
+    try { save_content_registry(root, registry.view_of())? } catch {
+        Fail { msg } => fail failure("Could not save managed-content registry; installed files were rolled back: $msg")
+    }
+}
+
+/// Installs all plans or none of them. Backups of replaced files are kept after success.
+pub fn apply_batch(root: str, plans: [DownloadPlan]) needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
+    if plans.len() == 0 { fail failure("There are no files to install.") }
+    let targets: Vec<str> = []
+    for plan in plans {
+        if targets.contains(plan.target) { fail failure("The batch contains multiple updates targeting the same file.") }
+        if path_exists(plan.target) && !is_file(plan.target) { fail failure("Install target is not a regular file: ${plan.target}") }
+        targets.push(plan.target.clone())
+    }
+    let folder = std.path.join(std.path.join(root, ".bloodmc"), "staging-${unix_nanos()}")
+    let staged = try { stage(plans, folder)? } catch { Fail { msg } => {
+        discard_tree(folder)
+        fail failure(msg)
+    } }
+    let registry = load_content_registry(root)?
+    let backups: Vec<Backup> = []
+    let committed: Vec<str> = []
+    try { commit_plans(root, plans, staged.view_of(), mut registry, mut backups, mut committed)? } catch { Fail { msg } => {
+        rollback_files(committed.view_of(), backups.view_of())
+        discard_tree(folder)
+        fail failure(msg)
+    } }
+    discard_tree(folder)
+}
+
+pub fn install_content(
+    server: str,
+    project_id: str,
+    kind: ContentKind,
+    minecraft_version: Option<str>,
+    loader: Option<str>,
+    world: Option<str>,
+) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let root = open_root(server)?
+    let existing: Option<ContentRecord> = .None
+    for record in load_content_registry(root)? {
+        let same_project = match record.project_id {
+            .Some(id) => id == project_id
+            .None => false
+        }
+        if !(record.managed && record.kind == kind_name(kind) && same_project) { continue }
+        if kind == .Datapack {
+            let a: str = world_from_path(record.install_path) ?? ""
+            let b: str = world.clone() ?? ""
+            if a != b { continue }
+        }
+        existing = .Some(record.clone())
+        break
+    }
+    let plan = resolve_download(root, project_id, kind, minecraft_version, loader, world, existing)?
+    let .Some(found) = plan else { fail failure("The latest compatible version is already installed.") }
+    apply_batch(root, [found.clone()])?
+}
+
+pub fn check_updates(server: str, minecraft_version: Option<str>, loader: Option<str>) -> Vec<InstalledContent> needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+    let root = open_root(server)?
+    let items = inventory(root)?
+    for i in 0..items.len() {
+        if !items[i].record.managed { continue }
+        let .Some(project_id) = items[i].record.project_id.clone() else { continue }
+        if !is_alphanumeric(project_id) { fail failure("Invalid Modrinth project ID.") }
+        let kind: ContentKind = if items[i].record.kind == "plugin" { .Plugin } else { .Datapack }
+        let versions = modrinth_json("$MODRINTH_API/project/$project_id/version", "Could not check updates for ${items[i].record.project_title}")?
+        if find_compatible_version(versions, minecraft_version, loader, kind) is .Some(index) {
+            if versions.at_view(index) is .Some(latest) {
+                if json_str(latest, "id") is .Some(id) {
+                    let installed: str = items[i].record.version_id.clone() ?? ""
+                    items[i].update_available = installed != id
+                }
+            }
+        }
+    }
+    items
+}
+
+/// Downloads and verifies every selected update before the first file is replaced.
+pub fn update_many(server: str, record_ids: [str], minecraft_version: Option<str>, loader: Option<str>) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    if record_ids.len() == 0 { fail failure("Select at least one managed plugin or datapack to update.") }
+    let root = open_root(server)?
+    let records = load_content_registry(root)?
+    let plans: Vec<DownloadPlan> = []
+    let total: u64 = 0
+    for id in record_ids {
+        let found = false
+        for record in records {
+            if record.id != id { continue }
+            found = true
+            if !record.managed { fail failure("'${record.project_title}' is not managed by BloodMC and cannot be updated automatically.") }
+            let .Some(project_id) = record.project_id.clone() else { fail failure("'${record.project_title}' has no Modrinth project ID.") }
+            let kind: ContentKind = if record.kind == "plugin" { .Plugin } else { .Datapack }
+            let plan = resolve_download(root, project_id, kind, minecraft_version, loader, world_from_path(record.install_path), .Some(record.clone()))?
+            if plan is .Some(next) {
+                total += next.bytes.len()
+                if total > MAX_BATCH_BYTES { fail failure("The selected batch exceeds the 1 GiB download safety limit.") }
+                plans.push(next.clone())
+            }
+            break
+        }
+        if !found { fail failure("Managed content record '$id' was not found.") }
+    }
+    if plans.is_empty() { return 0 }
+    apply_batch(root, plans.view_of())?
+    plans.len()
+}

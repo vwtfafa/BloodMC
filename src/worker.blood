@@ -1,0 +1,133 @@
+namespace bloodmc
+
+/// The folder that holds `servers.json`: `BLOODMC_DATA_DIR`, else `.bloodmc` next to the executable.
+pub fn data_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if std.sys.Env.var("BLOODMC_DATA_DIR") is .Some(dir) {
+        if !dir.is_empty() { return dir.clone() }
+    }
+    try {
+        let exe = current_exe()?
+        let parent = std.path.parent(exe)?
+        std.path.join(parent, ".bloodmc")
+    } catch { _e => ".bloodmc" }
+}
+
+priv fn registry_file(dir: str) -> str { std.path.join(dir, "servers.json") }
+
+priv fn load_servers(dir: str) -> (Vec<ServerProfile>, str) needs { std.sys.Fs } {
+    try {
+        let registry = load_registry_file(registry_file(dir))?
+        (registry.servers.clone(), "")
+    } catch { Fail { msg } => (Vec<ServerProfile>.new(), "$msg") }
+}
+
+priv fn register_in(dir: str, name: str, directory: str) -> (Vec<ServerProfile>, str) needs { std.sys.Fs } {
+    try {
+        try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail failure("Could not create the data folder: $e") }
+        let registry = register_server_at(registry_file(dir), name, directory)?
+        (registry.servers.clone(), "")
+    } catch { Fail { msg } => (Vec<ServerProfile>.new(), "$msg") }
+}
+
+priv fn loader_for(server_type: str) -> Option<str> {
+    if server_type == "Paper" { .Some("paper") }
+    else if server_type == "Purpur" { .Some("purpur") }
+    else if server_type == "Spigot" { .Some("spigot") }
+    else if server_type == "CraftBukkit" { .Some("bukkit") }
+    else { .None }
+}
+
+priv fn server_target(directory: str, action: str) -> ServerMetadata needs { std.sys.Fs } fails { Fail } {
+    let metadata = scan_server(directory)?
+    if metadata.minecraft_version.is_none() {
+        fail failure("BloodMC could not detect the server's Minecraft version. $action")
+    }
+    metadata
+}
+
+/// Runs one job to completion. Failures travel back inside the answer.
+pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    match move job {
+        .LoadState => {
+            let (servers, error) = load_servers(dir)
+            .Loaded { servers, error }
+        }
+        .Refresh => {
+            let (servers, error) = load_servers(dir)
+            .Refreshed { servers, error }
+        }
+        .Versions => try {
+            .Versions { versions: paper_versions()?, error: "" }
+        } catch { Fail { msg } => .Versions { versions: [], error: msg } }
+        .Builds { version } => try {
+            .Builds { builds: paper_builds(version)?, error: "" }
+        } catch { Fail { msg } => .Builds { builds: [], error: msg } }
+        .Create { name, directory, version, build } => {
+            let failed = try {
+                let _ = create_server_files(version, build, directory)?
+                ""
+            } catch { Fail { msg } => "$msg" }
+            if !failed.is_empty() {
+                .Created { directory, version, build, servers: [], installed: false, error: failed }
+            } else {
+                let (servers, error) = register_in(dir, name, directory)
+                .Created { directory, version, build, servers, installed: true, error }
+            }
+        }
+        .Import { name, directory } => try {
+            let metadata = scan_server(directory)?
+            let (servers, error) = register_in(dir, name, directory)
+            .Imported { directory: directory.clone(), metadata: .Some(metadata), servers, error }
+        } catch { Fail { msg } => .Imported { directory: directory.clone(), metadata: .None, servers: [], error: msg } }
+        .Register { name, directory } => {
+            let (servers, error) = register_in(dir, name, directory)
+            .Registered { servers, error }
+        }
+        .UpdatePaper { directory, version, build, jar } => try {
+            let updated = update_server_jar(version, build, jar, directory)?
+            let metadata = try { Option<ServerMetadata>.Some(scan_server(directory)?) } catch { Fail { .. } => Option<ServerMetadata>.None }
+            .PaperUpdated { build: updated.id, metadata, error: "" }
+        } catch { Fail { msg } => .PaperUpdated { build: 0, metadata: .None, error: msg } }
+        .AcceptEula { directory } => try {
+            accept_eula(directory)?
+            .Eula { error: "" }
+        } catch { Fail { msg } => .Eula { error: msg } }
+        .Scan { directory } => try {
+            .Scanned { items: inventory(directory)?, error: "" }
+        } catch { Fail { msg } => .Scanned { items: [], error: msg } }
+        .Search { query, kind } => try {
+            .Searched { projects: search_modrinth(query, kind)?, error: "" }
+        } catch { Fail { msg } => .Searched { projects: [], error: msg } }
+        .Install { directory, project_id, kind, world } => try {
+            let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.")?
+            let target: Option<str> = if kind == .Datapack { .Some(world.clone()) } else { .None }
+            install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target)?
+            .Installed { items: inventory(directory)?, error: "" }
+        } catch { Fail { msg } => .Installed { items: [], error: msg } }
+        .CheckUpdates { directory } => try {
+            let metadata = server_target(directory, "Identify it before checking updates.")?
+            .Checked { items: check_updates(directory, metadata.minecraft_version.clone(), loader_for(metadata.server_type))?, error: "" }
+        } catch { Fail { msg } => .Checked { items: [], error: msg } }
+        .UpdateContent { directory, ids } => try {
+            let metadata = server_target(directory, "Identify it before updating.")?
+            let count = update_many(directory, ids.view_of(), metadata.minecraft_version.clone(), loader_for(metadata.server_type))?
+            .ContentUpdated { count, items: inventory(directory)?, error: "" }
+        } catch { Fail { msg } => .ContentUpdated { count: 0, items: [], error: msg } }
+        .CheckApp => try {
+            .AppChecked { update: check_latest()?, error: "" }
+        } catch { Fail { msg } => .AppChecked { update: .None, error: msg } }
+        .InstallApp { update } => try {
+            download_and_launch(update, temp)?
+            .AppLaunched { error: "" }
+        } catch { Fail { msg } => .AppLaunched { error: msg } }
+    }
+}
+
+/// The background thread: runs jobs one after another until the window closes.
+/// `std.sys.Env` cannot be used on this thread, so `temp` is read by the caller.
+pub fn work(dir: str, temp: str, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    while true {
+        let job = try { jobs.recv()? } catch { _e => return }
+        let _ = results.try_send(run_job(dir, temp, move job))
+    }
+}
