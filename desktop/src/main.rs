@@ -117,6 +117,7 @@ impl BloodMcApp {
                         Err(error) => (Vec::new(), error),
                     };
                     let server_count = server_profiles.len();
+                    let default_content_server_directory = server_profiles.first().map(|profile| profile.directory.clone()).unwrap_or_default();
                     Self {
                         page: Page::Dashboard,
                         backend: Some(backend),
@@ -143,7 +144,7 @@ impl BloodMcApp {
                     content_query: String::new(),
                     content_world: "world".to_string(),
                     content_kind: ContentKind::Plugin,
-                    content_server_directory: String::new(),
+                    content_server_directory: default_content_server_directory,
                     content_results: Vec::new(),
                     installed_content: Vec::new(),
                     selected_content_ids: Vec::new(),
@@ -1238,9 +1239,10 @@ impl Render for BloodMcApp {
                 .border_1()
                 .border_color(rgb(0x453039))
                 .rounded_lg()
-                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Content manager · Modrinth"))
-                .child(div().text_xs().text_color(rgb(0x9296a8)).child("Choose the server whose plugins and datapacks you want to manage."))
-                .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Install and update actions require the server to be stopped."))
+                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Discover & manage content"))
+                .child(div().text_xs().text_color(rgb(0x9296a8)).child("Find plugins and datapacks, then manage them for one selected server."))
+                .child(div().text_sm().text_color(rgb(0xffc0ca)).child("Target server"))
+                .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Choose the server you want to manage. Install and update actions require it to be stopped."))
                 .child(div().id("confirm-content-server-stopped").px_3().py_2().w(px(250.0))
                     .bg(if content_server_stopped_confirmed { rgb(0x26734b) } else { rgb(0x39252d) })
                     .rounded_md().cursor_pointer().text_color(rgb(0xffffff))
@@ -1265,7 +1267,7 @@ impl Render for BloodMcApp {
                 .child(div().id("scan-content").px_3().py_2().w(px(190.0)).bg(rgb(0x39252d)).rounded_md().cursor_pointer()
                     .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.scan_content_inventory(cx)))
                     .child(if content_loading { "Working..." } else { "Scan installed content" }))
-                .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Search type"))
+                .child(div().text_sm().text_color(rgb(0xffc0ca)).child("Browse by content type"))
                 .child(div().flex().gap_2()
                     .child(div().id("content-kind-plugin").px_3().py_2().rounded_md().cursor_pointer()
                         .bg(if content_kind == ContentKind::Plugin { rgb(0xa8213a) } else { rgb(0x292b38) })
@@ -1293,7 +1295,7 @@ impl Render for BloodMcApp {
                     .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.search_modrinth(cx)))
                     .child(if content_loading { "Searching..." } else { "Search Modrinth" }))
                 .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(content_message.clone()))
-                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Search results"))
+                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Discover on Modrinth"))
                 .children(content_results.iter().map(|project| {
                     let id = project.id.clone();
                     let kind = project.kind;
@@ -1306,7 +1308,7 @@ impl Render for BloodMcApp {
                             .on_click(cx.listener(move |this, _, _, cx| this.install_modrinth_project(id.clone(), kind, cx)))
                             .child("Install & verify"))
                 }))
-                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child(format!("Installed content ({})", installed_content.len())))
+                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child(format!("Installed on this server ({})", installed_content.len())))
                 .children(installed_content.iter().map(|item| {
                     let id = item.id.clone();
                     let selected_item = selected_content_ids.iter().any(|selected| selected == &id);
