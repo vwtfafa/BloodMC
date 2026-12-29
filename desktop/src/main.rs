@@ -9,6 +9,7 @@ use server_metadata::{ServerMetadata, ServerMetadataScanner};
 use content_manager::{ContentKind, ContentManager, InstalledContent, ModrinthProject};
 use updater::{AppUpdater, UpdateInfo};
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, QuitMode,
     Keystroke, Render, StatefulInteractiveElement, Styled, TaskExt, Window, WindowBounds, WindowOptions, div,
