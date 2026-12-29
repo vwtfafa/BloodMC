@@ -1072,7 +1072,7 @@ impl Render for BloodMcApp {
                         .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER DIRECTORY"))
                         .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_directory_input.is_empty() { "e.g. C:\\Minecraft\\Survival".to_string() } else { server_directory_input.clone() })),
                 )
-                
+
                 .child(div().text_sm().text_color(rgb(0xffc0ca)).child("Create a new Paper server"))
                 .child(
                     div()
