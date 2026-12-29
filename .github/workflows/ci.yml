@@ -37,7 +37,8 @@ jobs:
       - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.26
       - name: Stamp build commit
         shell: bash
-        run: sed -i "s/BUILD_COMMIT: str = \"dev\"/BUILD_COMMIT: str = \"${GITHUB_SHA}\"/" src/build_info.blood
+        run: |
+          sed -i "s/BUILD_COMMIT: str = \"dev\"/BUILD_COMMIT: str = \"${GITHUB_SHA}\"/" src/build_info.blood
       - name: Build
         shell: bash
         run: |
