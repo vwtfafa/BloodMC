@@ -218,7 +218,7 @@ priv fn serve() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { s
             let payload = pending.view_range(0, newline)
             if !payload.is_empty() {
                 let response = server.handle_bytes(payload)
-                let mut core = jsonrpc.Server.into_handler(move server)
+                let core = jsonrpc.Server.into_handler(move server)
                 if core.dirty {
                     save_core(Core { servers: core.servers.clone(), next_id: core.next_id }, registry_path)?
                     core.dirty = false
@@ -239,7 +239,7 @@ priv fn serve() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { s
 
     if !pending.is_empty() {
         let response = server.handle_bytes(pending.view_of())
-        let mut core = jsonrpc.Server.into_handler(move server)
+        let core = jsonrpc.Server.into_handler(move server)
         if core.dirty {
             save_core(Core { servers: core.servers.clone(), next_id: core.next_id }, registry_path)?
             core.dirty = false
