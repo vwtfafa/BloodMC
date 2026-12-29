@@ -49,6 +49,15 @@ priv struct Core {
     pub servers: Vec<ServerProfile>,
     pub next_id: u64,
     pub events: Vec<EventEnvelope> = [],
+    pub dirty: bool = false,
+}
+
+/// Normalizes a directory for duplicate detection: trimmed, forward slashes,
+/// ASCII lowercase, and trailing slashes ignored.
+priv fn same_directory(left: str, right: str) -> bool {
+    let a = std.text.ascii_lower_str(std.text.trim(left).replace("\\", "/"))
+    let b = std.text.ascii_lower_str(std.text.trim(right).replace("\\", "/"))
+    a == b || a == "${b}/" || b == "${a}/"
 }
 
 impl jsonrpc.Handler for Core {
@@ -92,7 +101,7 @@ impl jsonrpc.Handler for Core {
             }
             for i in 0..h.servers.len() {
                 let .Some(existing) = h.servers.get_cloned(i) else { continue }
-                if existing.directory == params.directory {
+                if same_directory(existing.directory, params.directory) {
                     h.events.push(EventEnvelope {
                         event: "system.error",
                         payload: EventPayload {
@@ -108,10 +117,11 @@ impl jsonrpc.Handler for Core {
             }
             let profile = ServerProfile {
                 id: h.next_id,
-                name: params.name,
-                directory: params.directory,
+                name: params.name.trim(),
+                directory: params.directory.trim(),
             }
             h.next_id += 1
+            h.dirty = true
             h.servers.push(profile.clone())
             h.events.push(EventEnvelope {
                 event: "server.registered",
@@ -178,7 +188,8 @@ priv fn save_core(core: Core, path: str) needs { std.sys.Fs } fails { std.sys.Io
         next_id: core.next_id,
     }
     let contents = std.json.encode<Registry>(registry)
-    std.sys.write_text(path, contents)?
+    let bytes: [u8] = contents
+    std.sys.Fs.write_atomic(path, bytes)?
 }
 
 /// Reads newline-delimited JSON-RPC requests until stdin closes. stdout is protocol-only.
@@ -207,8 +218,11 @@ priv fn serve() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { s
             let payload = pending.view_range(0, newline)
             if !payload.is_empty() {
                 let response = server.handle_bytes(payload)
-                let core = jsonrpc.Server.into_handler(move server)
-                save_core(core, registry_path)?
+                let mut core = jsonrpc.Server.into_handler(move server)
+                if core.dirty {
+                    save_core(Core { servers: core.servers.clone(), next_id: core.next_id }, registry_path)?
+                    core.dirty = false
+                }
                 server = jsonrpc.Server.new<Core>(core)
                 if response is .Some(response) {
                     std.sys.Stdio.write_out(response.view_of())?
@@ -225,8 +239,11 @@ priv fn serve() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { s
 
     if !pending.is_empty() {
         let response = server.handle_bytes(pending.view_of())
-        let core = jsonrpc.Server.into_handler(move server)
-        save_core(core, registry_path)?
+        let mut core = jsonrpc.Server.into_handler(move server)
+        if core.dirty {
+            save_core(Core { servers: core.servers.clone(), next_id: core.next_id }, registry_path)?
+            core.dirty = false
+        }
         server = jsonrpc.Server.new<Core>(core)
         if response is .Some(response) {
             std.sys.Stdio.write_out(response.view_of())?
@@ -264,6 +281,14 @@ test "duplicate server directories are rejected" {
     let first = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server.register\",\"params\":{\"name\":\"One\",\"directory\":\"C:/Minecraft/Test\"}}") ?? ""
     assert first.contains("\"id\":1")
     let duplicate = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"server.register\",\"params\":{\"name\":\"Two\",\"directory\":\"C:/Minecraft/Test\"}}") ?? ""
+    assert duplicate.contains("\"code\":-32602")
+}
+
+test "duplicate directories are matched case-insensitively and without trailing separators" {
+    let server = jsonrpc.Server.new<Core>(Core { servers: [], next_id: 1 })
+    let first = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server.register\",\"params\":{\"name\":\"One\",\"directory\":\"C:/Minecraft/Test\"}}") ?? ""
+    assert first.contains("\"id\":1")
+    let duplicate = server.handle_str("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"server.register\",\"params\":{\"name\":\"Two\",\"directory\":\"c:/minecraft/test/\"}}") ?? ""
     assert duplicate.contains("\"code\":-32602")
 }
 

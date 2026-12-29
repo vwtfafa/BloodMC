@@ -2,29 +2,28 @@ mod ipc;
 mod paper_api;
 mod server_metadata;
 mod content_manager;
+mod text_field;
 mod updater;
 
 use paper_api::{PaperApi, PaperBuild};
 use server_metadata::{ServerMetadata, ServerMetadataScanner};
 use content_manager::{ContentKind, ContentManager, InstalledContent, ModrinthProject};
+use text_field::TextField;
 use updater::{AppUpdater, UpdateInfo};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Bounds, Context, InteractiveElement, IntoElement, ParentElement, QuitMode,
-    Keystroke, Render, StatefulInteractiveElement, Styled, TaskExt, Window, WindowBounds, WindowOptions, div,
-    px, rgb, size,
+    App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    PathPromptOptions, QuitMode, Render, StatefulInteractiveElement, Styled, TaskExt, Window,
+    WindowBounds, WindowOptions, div, px, rgb, size,
 };
 use gpui_platform::application;
-use ipc::{BackendClient, ServerProfile};
+use ipc::{BackendHandle, ServerProfile};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum InputTarget {
-    None,
-    Name,
-    Directory,
-    ContentQuery,
-    ContentWorld,
+enum DirectoryTarget {
+    Create,
+    Import,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,27 +62,29 @@ impl Page {
 
 struct BloodMcApp {
     page: Page,
-    backend: Option<BackendClient>,
+    backend: Option<BackendHandle>,
     connection: String,
     detail: String,
     server_count: usize,
     server_profiles: Vec<ServerProfile>,
-    server_name_input: String,
-    server_directory_input: String,
-    active_input: InputTarget,
+    create_name_input: Entity<TextField>,
+    create_directory_input: Entity<TextField>,
+    import_name_input: Entity<TextField>,
+    import_directory_input: Entity<TextField>,
     paper_versions: Vec<String>,
     paper_builds: Vec<PaperBuild>,
     paper_selected_version: Option<String>,
     paper_selected_build: Option<u64>,
+    paper_version_menu_open: bool,
     created_server_directory: Option<String>,
     paper_loading: bool,
     paper_message: String,
     metadata_scanner: ServerMetadataScanner,
     detected_metadata: Option<ServerMetadata>,
-    loading_frame: usize,
+    detected_metadata_directory: Option<String>,
     update_confirmed_stopped: bool,
-    content_query: String,
-    content_world: String,
+    content_query: Entity<TextField>,
+    content_world: Entity<TextField>,
     content_kind: ContentKind,
     content_server_directory: String,
     content_results: Vec<ModrinthProject>,
@@ -98,143 +99,170 @@ struct BloodMcApp {
 }
 
 impl BloodMcApp {
-    fn new() -> Self {
-        match BackendClient::spawn() {
-            Ok(mut backend) => match backend.health() {
-                Ok(status) => {
-                    let ready_event_received = backend
-                        .poll_events()
-                        .map(|events| events.iter().any(|event| event.event == "system.ready"))
-                        .unwrap_or(false);
-                    let (server_profiles, detail) = match backend.servers() {
-                        Ok(profiles) => (
-                            profiles,
-                            if ready_event_received {
-                                "Blood backend ready event received; server registry loaded.".to_string()
-                            } else {
-                                "Blood backend connected and server registry loaded.".to_string()
-                            },
-                        ),
-                        Err(error) => (Vec::new(), error),
-                    };
-                    let server_count = server_profiles.len();
-                    let default_content_server_directory = server_profiles.first().map(|profile| profile.directory.clone()).unwrap_or_default();
-                    Self {
-                        page: Page::Dashboard,
-                        backend: Some(backend),
-                        connection: format!("Connected · {status}"),
-                        detail,
-                        server_count,
-                        server_profiles,
-                        server_name_input: String::new(),
-                        server_directory_input: String::new(),
-                        active_input: InputTarget::None,
-                        paper_versions: Vec::new(),
-
-                        paper_builds: Vec::new(),
-
-                        paper_selected_version: None,
-                        paper_selected_build: None,
-                        created_server_directory: None,
-                        paper_loading: false,
-                        paper_message: String::new(),
-                    metadata_scanner: ServerMetadataScanner::default(),
-                    detected_metadata: None,
-                    loading_frame: 0,
-                    update_confirmed_stopped: false,
-                    content_query: String::new(),
-                    content_world: "world".to_string(),
-                    content_kind: ContentKind::Plugin,
-                    content_server_directory: default_content_server_directory,
-                    content_results: Vec::new(),
-                    installed_content: Vec::new(),
-                    selected_content_ids: Vec::new(),
-                    content_message: "Select a server, then scan its installed content.".to_string(),
-                    content_loading: false,
-                    content_server_stopped_confirmed: false,
-                    update_loading: false,
-                    update_message: "Check GitHub for the newest BloodMC build.".to_string(),
-                    update_info: None,
-                    }
-                },
-                Err(error) => Self {
-                    page: Page::Dashboard,
-                    backend: None,
-                    connection: "Backend unavailable".to_string(),
-                    detail: error,
-                    server_count: 0,
-                    server_profiles: Vec::new(),
-                    server_name_input: String::new(),
-                    server_directory_input: String::new(),
-                    active_input: InputTarget::None,
-                    paper_versions: Vec::new(),
-
-                    paper_builds: Vec::new(),
-
-                    paper_selected_version: None,
-                    paper_selected_build: None,
-                    created_server_directory: None,
-                    paper_loading: false,
-                    paper_message: String::new(),
-                    metadata_scanner: ServerMetadataScanner::default(),
-                    detected_metadata: None,
-                    loading_frame: 0,
-                    update_confirmed_stopped: false,
-                    content_query: String::new(),
-                    content_world: "world".to_string(),
-                    content_kind: ContentKind::Plugin,
-                    content_server_directory: String::new(),
-                    content_results: Vec::new(),
-                    installed_content: Vec::new(),
-                    selected_content_ids: Vec::new(),
-                    content_message: "Select a server, then scan its installed content.".to_string(),
-                    content_loading: false,
-                    content_server_stopped_confirmed: false,
-                    update_loading: false,
-                    update_message: "Check GitHub for the newest BloodMC build.".to_string(),
-                    update_info: None,
-                },
-            },
-            Err(error) => Self {
-                page: Page::Dashboard,
-                backend: None,
-                connection: "Backend offline".to_string(),
-                detail: error,
-                server_count: 0,
-                server_profiles: Vec::new(),
-                server_name_input: String::new(),
-                server_directory_input: String::new(),
-                active_input: InputTarget::None,
-                paper_versions: Vec::new(),
-
-                paper_builds: Vec::new(),
-
-                paper_selected_version: None,
-                paper_selected_build: None,
-                created_server_directory: None,
-                paper_loading: false,
-                paper_message: String::new(),
-                metadata_scanner: ServerMetadataScanner::default(),
-                detected_metadata: None,
-                loading_frame: 0,
-                update_confirmed_stopped: false,
-                content_query: String::new(),
-                content_world: "world".to_string(),
-                content_kind: ContentKind::Plugin,
-                content_server_directory: String::new(),
-                content_results: Vec::new(),
-                installed_content: Vec::new(),
-                selected_content_ids: Vec::new(),
-                content_message: "Select a server, then scan its installed content.".to_string(),
-                content_loading: false,
-                content_server_stopped_confirmed: false,
-                update_loading: false,
-                update_message: "Check GitHub for the newest BloodMC build.".to_string(),
-                update_info: None,
-            },
+    fn new(cx: &mut Context<Self>) -> Self {
+        let (backend, connection, detail) = match BackendHandle::spawn() {
+            Ok(handle) => (
+                Some(handle),
+                "Connecting…".to_string(),
+                "Starting the Blood backend…".to_string(),
+            ),
+            Err(error) => (None, "Backend offline".to_string(), error),
+        };
+        let mut app = Self {
+            page: Page::Dashboard,
+            backend,
+            connection,
+            detail,
+            server_count: 0,
+            server_profiles: Vec::new(),
+            create_name_input: cx.new(|cx| TextField::new("e.g. Survival", cx)),
+            create_directory_input: cx.new(|cx| TextField::new("e.g. C:\\Minecraft\\Survival", cx)),
+            import_name_input: cx.new(|cx| TextField::new("e.g. Survival", cx)),
+            import_directory_input: cx.new(|cx| TextField::new("e.g. C:\\Minecraft\\Survival", cx)),
+            paper_versions: Vec::new(),
+            paper_builds: Vec::new(),
+            paper_selected_version: None,
+            paper_selected_build: None,
+            paper_version_menu_open: false,
+            created_server_directory: None,
+            paper_loading: false,
+            paper_message: String::new(),
+            metadata_scanner: ServerMetadataScanner::default(),
+            detected_metadata: None,
+            detected_metadata_directory: None,
+            update_confirmed_stopped: false,
+            content_query: cx.new(|cx| TextField::new("Search Modrinth...", cx)),
+            content_world: cx.new(|cx| TextField::with_value("World folder", "world", cx)),
+            content_kind: ContentKind::Plugin,
+            content_server_directory: String::new(),
+            content_results: Vec::new(),
+            installed_content: Vec::new(),
+            selected_content_ids: Vec::new(),
+            content_message: "Select a server, then scan its installed content.".to_string(),
+            content_loading: false,
+            content_server_stopped_confirmed: false,
+            update_loading: false,
+            update_message: "Check GitHub for the newest BloodMC build.".to_string(),
+            update_info: None,
+        };
+        if app.backend.is_some() {
+            app.load_backend_state(cx);
         }
+        app
     }
 
+    fn load_backend_state(&mut self, cx: &mut Context<Self>) {
+        let Some(backend) = self.backend.clone() else { return; };
+        let task = cx.background_spawn(async move {
+            let health = backend.health();
+            let events = backend.poll_events();
+            let servers = backend.servers();
+            (health, events, servers)
+        });
+        cx.spawn(async move |this, cx| {
+            let (health, events, servers) = task.await;
+            let _ = this.update(cx, |app, cx| {
+                match health {
+                    Ok(status) => {
+                        app.connection = format!("Connected · {status}");
+                        let ready_event_received = events
+                            .as_ref()
+                            .map(|events| events.iter().any(|event| event.event == "system.ready"))
+                            .unwrap_or(false);
+                        match servers {
+                            Ok(profiles) => {
+                                app.detail = if ready_event_received {
+                                    "Blood backend ready event received; server registry loaded.".to_string()
+                                } else {
+                                    "Blood backend connected and server registry loaded.".to_string()
+                                };
+                                app.server_count = profiles.len();
+                                if app.content_server_directory.is_empty() {
+                                    app.content_server_directory = profiles
+                                        .first()
+                                        .map(|profile| profile.directory.clone())
+                                        .unwrap_or_default();
+                                }
+                                app.server_profiles = profiles;
+                            }
+                            Err(error) => app.detail = error,
+                        }
+                    }
+                    Err(error) => {
+                        app.connection = "Backend unavailable".to_string();
+                        app.detail = error;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.paper_version_menu_open = false;
+        cx.notify();
+    }
+
+    fn choose_directory(&mut self, target: DirectoryTarget, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select a server folder".into()),
+        });
+        let (name_input, directory_input) = match target {
+            DirectoryTarget::Create => (self.create_name_input.clone(), self.create_directory_input.clone()),
+            DirectoryTarget::Import => (self.import_name_input.clone(), self.import_directory_input.clone()),
+        };
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |app, cx| {
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.first() {
+                            let selected = path.display().to_string();
+                            directory_input.update(cx, |field, cx| {
+                                field.set_content(selected.clone(), cx);
+                            });
+                            if let Some(folder_name) = path.file_name() {
+                                let folder_name = folder_name.to_string_lossy().to_string();
+                                let name_is_empty = name_input.read(cx).content().trim().is_empty();
+                                if name_is_empty {
+                                    name_input.update(cx, |field, cx| {
+                                        field.set_content(folder_name.clone(), cx);
+                                    });
+                                }
+                            }
+                            app.paper_message = format!("Selected folder: {}", path.display());
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(error)) => app.paper_message = format!("Folder selection failed: {error}"),
+                    Err(_) => {
+                        app.paper_message = "The folder picker closed unexpectedly.".to_string();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn eula_target_directory(&self) -> Option<String> {
+        if let Some(metadata) = self.detected_metadata.as_ref() {
+            if !metadata.eula_accepted {
+                if let Some(directory) = self.detected_metadata_directory.clone() {
+                    return Some(directory);
+                }
+            }
+        }
+        if let Some(directory) = self.created_server_directory.as_ref() {
+            return Some(directory.clone());
+        }
+        None
+    }
 
     fn check_app_updates(&mut self, cx: &mut Context<Self>) {
         if self.update_loading { return; }
@@ -306,25 +334,28 @@ impl BloodMcApp {
         }).detach();
     }
 
-    fn refresh_servers(&mut self) {
-        match self.backend.as_mut() {
-            Some(backend) => match backend.servers() {
-                Ok(profiles) => {
-                    self.server_count = profiles.len();
-                    self.server_profiles = profiles;
-                    self.detail = "Server registry refreshed successfully.".to_string();
+    fn refresh_servers(&mut self, cx: &mut Context<Self>) {
+        let Some(backend) = self.backend.clone() else {
+            self.detail = "Backend is offline. Build it with blood build bloodmc_backend.main -o target/bloodmc-backend.exe.".to_string();
+            cx.notify();
+            return;
+        };
+        let task = cx.background_spawn(async move { backend.servers() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                match result {
+                    Ok(profiles) => {
+                        app.server_count = profiles.len();
+                        app.server_profiles = profiles;
+                        app.detail = "Server registry refreshed successfully.".to_string();
+                    }
+                    Err(error) => app.detail = error,
                 }
-                Err(error) => self.detail = error,
-            },
-            None => {
-                self.detail = "Backend is offline. Build it with blood build bloodmc_backend.main -o target/bloodmc-backend.exe.".to_string();
-            }
-        }
-    }
-
-    fn start_loading_animation(&mut self, _cx: &mut Context<Self>) {
-        // Keep a stable loading indicator without spawning a UI-thread timer.
-        self.loading_frame = 0;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn load_paper_versions(&mut self, cx: &mut Context<Self>) {
@@ -332,7 +363,6 @@ impl BloodMcApp {
             return;
         }
         self.paper_loading = true;
-        self.start_loading_animation(cx);
         self.paper_message = "Loading Paper versions from the official API...".to_string();
         cx.notify();
 
@@ -365,8 +395,8 @@ impl BloodMcApp {
         self.paper_selected_version = Some(version.clone());
         self.paper_selected_build = None;
         self.paper_builds.clear();
+        self.paper_version_menu_open = false;
         self.paper_loading = true;
-        self.start_loading_animation(cx);
         self.paper_message = format!("Loading Paper builds for {version}...");
         cx.notify();
 
@@ -398,8 +428,8 @@ impl BloodMcApp {
         if self.paper_loading {
             return;
         }
-        let name = self.server_name_input.trim().to_owned();
-        let directory = self.server_directory_input.trim().to_owned();
+        let name = self.create_name_input.read(cx).content().trim().to_owned();
+        let directory = self.create_directory_input.read(cx).content().trim().to_owned();
         let Some(version) = self.paper_selected_version.clone() else {
             self.paper_message = "Select a Minecraft version first.".to_string();
             cx.notify();
@@ -419,26 +449,34 @@ impl BloodMcApp {
         self.paper_loading = true;
         self.paper_message = format!("Downloading and verifying Paper {version} build {build_id}...");
         cx.notify();
+        let backend = self.backend.clone();
         let target_directory = directory.clone();
         let task_version = version.clone();
+        let task_name = name.clone();
         let task = cx.background_spawn(async move {
             let api = PaperApi::new()?;
-            api.create_server_files(&task_version, build_id, std::path::Path::new(&target_directory))
+            let build = api.create_server_files(&task_version, build_id, std::path::Path::new(&target_directory))?;
+            let registration = match backend {
+                Some(backend) => backend.register_server(&task_name, &target_directory),
+                None => Err("Paper files were installed, but the backend is offline; register this directory after reconnecting.".to_string()),
+            };
+            Ok::<_, String>((build, registration))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.paper_loading = false;
                 match result {
-                    Ok(build) => {
-                        let registration = app.backend.as_mut().ok_or_else(|| {
-                            "Paper files were installed, but the backend is offline; register this directory after reconnecting.".to_string()
-                        }).and_then(|backend| backend.register_server(&name, &directory));
+                    Ok((build, registration)) => {
                         match registration {
                             Ok(profile) => {
-                                app.server_profiles.push(profile);
+                                if !app.server_profiles.iter().any(|existing| existing.id == profile.id) {
+                                    app.server_profiles.push(profile);
+                                }
                                 app.server_count = app.server_profiles.len();
                                 app.created_server_directory = Some(directory.clone());
+                                app.detected_metadata = None;
+                                app.detected_metadata_directory = None;
                                 app.paper_message = format!(
                                     "Paper {} build {} installed and verified. eula.txt was created with eula=false.",
                                     version, build.id
@@ -446,6 +484,8 @@ impl BloodMcApp {
                             }
                             Err(error) => {
                                 app.created_server_directory = Some(directory.clone());
+                                app.detected_metadata = None;
+                                app.detected_metadata_directory = None;
                                 app.paper_message = format!("Paper files installed, but profile registration failed: {error}");
                             }
                         }
@@ -461,26 +501,35 @@ impl BloodMcApp {
         if self.paper_loading {
             return;
         }
-        let name = self.server_name_input.trim().to_owned();
-        let directory = self.server_directory_input.trim().to_owned();
+        let name = self.import_name_input.read(cx).content().trim().to_owned();
+        let directory = self.import_directory_input.read(cx).content().trim().to_owned();
         if name.is_empty() || directory.is_empty() {
             self.paper_message = "Enter a server name and an existing server directory.".to_string();
             cx.notify();
             return;
         }
         self.paper_loading = true;
-        self.start_loading_animation(cx);
         self.paper_message = "Scanning server directory and checking cached metadata...".to_string();
         let scanner = self.metadata_scanner.clone();
+        let backend = self.backend.clone();
         let path = std::path::PathBuf::from(directory.clone());
+        let task_name = name.clone();
+        let task_directory = directory.clone();
         cx.notify();
-        let task = cx.background_spawn(async move { scanner.scan(&path) });
+        let task = cx.background_spawn(async move {
+            let metadata = scanner.scan(&path)?;
+            let registration = match backend {
+                Some(backend) => Some(backend.register_server(&task_name, &task_directory)),
+                None => None,
+            };
+            Ok::<_, String>((metadata, registration))
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.paper_loading = false;
                 match result {
-                    Ok(metadata) => {
+                    Ok((metadata, registration)) => {
                         let summary = format!(
                             "{} · Minecraft {} · {} plugin JAR(s) · EULA {} · worlds: {}",
                             metadata.server_type,
@@ -489,23 +538,26 @@ impl BloodMcApp {
                             if metadata.eula_accepted { "accepted" } else { "not accepted" },
                             if metadata.worlds.is_empty() { "none detected".to_string() } else { metadata.worlds.join(", ") }
                         );
+                        app.created_server_directory = None;
                         app.detected_metadata = Some(metadata);
-                        match app.backend.as_mut() {
-                            Some(backend) => match backend.register_server(&name, &directory) {
-                                Ok(profile) => {
-                                    if !app.server_profiles.iter().any(|existing| existing.directory == profile.directory) {
-                                        app.server_profiles.push(profile);
-                                    }
-                                    app.server_count = app.server_profiles.len();
-                                    app.paper_message = format!("Existing server imported. {summary}");
+                        app.detected_metadata_directory = Some(directory.clone());
+                        match registration {
+                            Some(Ok(profile)) => {
+                                if !app.server_profiles.iter().any(|existing| existing.id == profile.id) {
+                                    app.server_profiles.push(profile);
                                 }
-                                Err(error) => app.paper_message = format!("Scan complete ({summary}), but import failed: {error}"),
-                            },
+                                app.server_count = app.server_profiles.len();
+                                app.paper_message = format!("Existing server imported. {summary}");
+                            }
+                            Some(Err(error)) => {
+                                app.paper_message = format!("Scan complete ({summary}), but import failed: {error}");
+                            }
                             None => app.paper_message = format!("Scan complete ({summary}), but backend is offline."),
                         }
                     }
                     Err(error) => {
                         app.detected_metadata = None;
+                        app.detected_metadata_directory = None;
                         app.paper_message = format!("Could not scan server directory: {error}");
                     }
                 }
@@ -542,32 +594,33 @@ impl BloodMcApp {
             cx.notify();
             return;
         }
-        let directory = self.server_directory_input.trim().to_owned();
-        if directory.is_empty() {
-            self.paper_message = "Enter the server directory to update.".to_string();
+        let Some(directory) = self.detected_metadata_directory.clone() else {
+            self.paper_message = "Scan a Paper server before updating it.".to_string();
             cx.notify();
             return;
-        }
+        };
         self.paper_loading = true;
-        self.start_loading_animation(cx);
         self.paper_message = format!("Downloading and verifying the latest stable Paper build for {version}...");
         self.update_confirmed_stopped = false;
         cx.notify();
-        let path = std::path::PathBuf::from(directory);
+        let task_path = std::path::PathBuf::from(directory);
+        let scanner = self.metadata_scanner.clone();
         let task = cx.background_spawn(async move {
             let api = PaperApi::new()?;
-            api.update_server_jar(&version, installed_build, &jar_name, &path)
+            let build = api.update_server_jar(&version, installed_build, &jar_name, &task_path)?;
+            scanner.invalidate(&task_path);
+            let metadata = scanner.scan(&task_path).ok();
+            Ok::<_, String>((build, metadata))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.paper_loading = false;
                 match result {
-                    Ok(build) => {
-                        app.metadata_scanner.invalidate(std::path::Path::new(&app.server_directory_input));
-                        app.detected_metadata = app.metadata_scanner.scan(std::path::Path::new(&app.server_directory_input)).ok();
+                    Ok((build, metadata)) => {
+                        app.detected_metadata = metadata;
                         app.paper_message = format!(
-                            "Paper updated to build {}. The previous JAR was kept as a .bloodmc-backup file.",
+                            "Paper updated to build {}. The previous JAR was kept as a timestamped .bloodmc-backup file.",
                             build.id
                         );
                     }
@@ -579,59 +632,80 @@ impl BloodMcApp {
     }
 
     fn accept_server_eula(&mut self, cx: &mut Context<Self>) {
-        let Some(directory) = self.created_server_directory.as_ref() else {
-            self.paper_message = "Create a Paper server before accepting its EULA.".to_string();
+        let Some(directory) = self.eula_target_directory() else {
+            self.paper_message = "Create or scan a server before accepting its EULA.".to_string();
             cx.notify();
             return;
         };
-        let eula_path = std::path::Path::new(directory).join("eula.txt");
+        let eula_path = std::path::Path::new(&directory).join("eula.txt");
         let content = "# By changing the setting below to TRUE you are indicating your agreement to the EULA (https://aka.ms/MinecraftEULA).\neula=true\n";
         self.paper_message = match std::fs::write(&eula_path, content) {
-            Ok(()) => "EULA acceptance saved. You confirmed that you agree to the Minecraft EULA.".to_string(),
+            Ok(()) => {
+                if let Some(metadata) = self.detected_metadata.as_mut() {
+                    metadata.eula_accepted = true;
+                }
+                self.created_server_directory = None;
+                self.metadata_scanner.invalidate(std::path::Path::new(&directory));
+                "EULA acceptance saved. You confirmed that you agree to the Minecraft EULA.".to_string()
+            }
             Err(error) => format!("Could not update eula.txt: {error}"),
         };
         cx.notify();
     }
 
-    fn register_server(&mut self) {
-        let name = self.server_name_input.trim().to_owned();
-        let directory = self.server_directory_input.trim().to_owned();
+    fn register_server(&mut self, cx: &mut Context<Self>) {
+        let name = self.import_name_input.read(cx).content().trim().to_owned();
+        let directory = self.import_directory_input.read(cx).content().trim().to_owned();
         if name.is_empty() || directory.is_empty() {
             self.detail = "Enter both a server name and a directory.".to_string();
+            cx.notify();
             return;
         }
 
-        match self.backend.as_mut() {
-            Some(backend) => match backend.register_server(&name, &directory) {
-                Ok(profile) => {
-                    let events = backend.poll_events().unwrap_or_default();
-                    let registered_event_received = events
-                        .iter()
-                        .any(|event| event.event == "server.registered");
-                    self.server_profiles.push(profile);
-                    self.server_count = self.server_profiles.len();
-                    self.server_name_input.clear();
-                    self.server_directory_input.clear();
-                    self.active_input = InputTarget::None;
-                    self.detail = if registered_event_received {
-                        "server.registered event received. Profile saved; no server files were changed.".to_string()
-                    } else {
-                        "Server profile registered. No server files were changed.".to_string()
-                    };
+        let Some(backend) = self.backend.clone() else {
+            self.detail = "Backend is offline. Start the Blood backend before registering servers.".to_string();
+            cx.notify();
+            return;
+        };
+        let task = cx.background_spawn(async move {
+            let result = backend.register_server(&name, &directory);
+            let events = backend.poll_events().unwrap_or_default();
+            (result, events)
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, events) = task.await;
+            let _ = this.update(cx, |app, cx| {
+                match result {
+                    Ok(profile) => {
+                        if !app.server_profiles.iter().any(|existing| existing.id == profile.id) {
+                            app.server_profiles.push(profile);
+                        }
+                        app.server_count = app.server_profiles.len();
+                        app.import_name_input.update(cx, |field, cx| field.clear(cx));
+                        app.import_directory_input.update(cx, |field, cx| field.clear(cx));
+                        let registered_event_received = events
+                            .iter()
+                            .any(|event| event.event == "server.registered");
+                        app.detail = if registered_event_received {
+                            "server.registered event received. Profile saved; no server files were changed.".to_string()
+                        } else {
+                            "Server profile registered. No server files were changed.".to_string()
+                        };
+                    }
+                    Err(error) => {
+                        let event_message = events
+                            .iter()
+                            .find(|event| event.event == "system.error")
+                            .and_then(|event| event.payload.get("message"))
+                            .and_then(|message| message.as_str())
+                            .map(str::to_owned);
+                        app.detail = event_message.unwrap_or(error);
+                    }
                 }
-                Err(error) => {
-                    let events = backend.poll_events().unwrap_or_default();
-                    let event_message = events
-                        .iter()
-                        .find(|event| event.event == "system.error")
-                        .and_then(|event| event.payload.get("message"))
-                        .and_then(|message| message.as_str())
-                        .map(str::to_owned);
-                    self.detail = event_message.unwrap_or(error);
-                },
-            },
-            None => self.detail = "Backend is offline. Start the Blood backend before registering servers.".to_string(),
-        }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
 
@@ -671,7 +745,7 @@ impl BloodMcApp {
 
     fn search_modrinth(&mut self, cx: &mut Context<Self>) {
         if self.content_loading { return; }
-        let query = self.content_query.trim().to_owned();
+        let query = self.content_query.read(cx).content().trim().to_owned();
         let kind = self.content_kind;
         self.content_loading = true;
         self.content_message = format!("Searching Modrinth for {} projects...", kind.as_str());
@@ -710,7 +784,7 @@ impl BloodMcApp {
             cx.notify();
             return;
         }
-        let world = self.content_world.trim().to_owned();
+        let world = self.content_world.read(cx).content().trim().to_owned();
         let scanner = self.metadata_scanner.clone();
         let path = std::path::PathBuf::from(directory.clone());
         self.content_loading = true;
@@ -865,50 +939,6 @@ impl BloodMcApp {
         }).detach();
     }
 
-    fn handle_keystroke(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        if !matches!(self.page, Page::Servers | Page::Plugins) || self.active_input == InputTarget::None {
-            return;
-        }
-
-        if keystroke.key == "tab" {
-            self.active_input = match self.active_input {
-                InputTarget::Name => InputTarget::Directory,
-                InputTarget::Directory => InputTarget::Name,
-                InputTarget::ContentQuery => InputTarget::ContentWorld,
-                InputTarget::ContentWorld => InputTarget::ContentQuery,
-                InputTarget::None => InputTarget::Name,
-            };
-        } else if keystroke.key == "enter" {
-            self.active_input = match self.active_input {
-                InputTarget::Name => InputTarget::Directory,
-                InputTarget::Directory => InputTarget::None,
-                InputTarget::ContentQuery => InputTarget::None,
-                InputTarget::ContentWorld => InputTarget::None,
-                InputTarget::None => InputTarget::Name,
-            };
-        } else if keystroke.key == "escape" {
-            self.active_input = InputTarget::None;
-        } else if keystroke.key == "backspace" {
-            match self.active_input {
-                InputTarget::Name => { self.server_name_input.pop(); }
-                InputTarget::Directory => { self.server_directory_input.pop(); }
-                InputTarget::ContentQuery => { self.content_query.pop(); }
-                InputTarget::ContentWorld => { self.content_world.pop(); }
-                InputTarget::None => {}
-            }
-        } else if let Some(character) = keystroke.key_char.as_ref() {
-            if !character.chars().any(char::is_control) {
-                match self.active_input {
-                    InputTarget::Name => self.server_name_input.push_str(character),
-                    InputTarget::Directory => self.server_directory_input.push_str(character),
-                    InputTarget::ContentQuery => self.content_query.push_str(character),
-                    InputTarget::ContentWorld => self.content_world.push_str(character),
-                    InputTarget::None => {}
-                }
-            }
-        }
-        cx.notify();
-    }
 }
 
 impl Render for BloodMcApp {
@@ -920,21 +950,23 @@ impl Render for BloodMcApp {
         let detail = self.detail.clone();
         let server_count = self.server_count;
         let server_profiles = self.server_profiles.clone();
-        let server_name_input = self.server_name_input.clone();
-        let server_directory_input = self.server_directory_input.clone();
-        let active_input = self.active_input;
+        let create_name_input = self.create_name_input.clone();
+        let create_directory_input = self.create_directory_input.clone();
+        let import_name_input = self.import_name_input.clone();
+        let import_directory_input = self.import_directory_input.clone();
         let paper_versions = self.paper_versions.clone();
         let paper_builds = self.paper_builds.clone();
         let paper_selected_version = self.paper_selected_version.clone();
         let paper_selected_build = self.paper_selected_build;
-        let created_server_directory = self.created_server_directory.clone();
+        let paper_version_menu_open = self.paper_version_menu_open;
+        let eula_available = self.eula_target_directory().is_some();
         let paper_loading = self.paper_loading;
-        let loading_frame = self.loading_frame;
         let update_confirmed_stopped = self.update_confirmed_stopped;
         let paper_message = self.paper_message.clone();
         let detected_metadata = self.detected_metadata.clone();
-        let content_query = self.content_query.clone();
-        let content_world = self.content_world.clone();
+        let content_query_input = self.content_query.clone();
+        let content_world_input = self.content_world.clone();
+        let content_query_empty = self.content_query.read(cx).content().trim().is_empty();
         let content_kind = self.content_kind;
         let content_server_directory = self.content_server_directory.clone();
         let content_results = self.content_results.clone();
@@ -975,11 +1007,11 @@ impl Render for BloodMcApp {
                         .child(div().flex().gap_2()
                             .child(div().id("home-refresh").px_3().py_2().bg(rgb(0x30252b)).hover(|style| style.bg(rgb(0x49303a)))
                                 .rounded_md().cursor_pointer().text_color(rgb(0xffffff)).text_sm()
-                                .on_click(cx.listener(|this, _, _, cx| { this.refresh_servers(); cx.notify(); }))
+                                .on_click(cx.listener(|this, _, _, cx| this.refresh_servers(cx)))
                                 .child("Refresh"))
                             .child(div().id("home-open-servers").px_3().py_2().bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xc93650)))
                                 .rounded_md().cursor_pointer().text_color(rgb(0xffffff)).text_sm()
-                                .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Servers; cx.notify(); }))
+                                .on_click(cx.listener(|this, _, _, cx| { this.open_page(Page::Servers, cx) }))
                                 .child("Manage servers"))
                         )
                 )
@@ -1005,7 +1037,7 @@ impl Render for BloodMcApp {
                                 .child(div().id("home-add-first-server").px_3().py_2().w(px(180.0))
                                     .bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xc93650)))
                                     .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
-                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Servers; cx.notify(); }))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.open_page(Page::Servers, cx) }))
                                     .child("Add your first server"))
                         ))
                 )
@@ -1019,7 +1051,7 @@ impl Render for BloodMcApp {
                                 .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Find plugins and datapacks on Modrinth."))
                                 .child(div().id("home-browse-content").mt_2().px_3().py_2().bg(rgb(0xb9233e))
                                     .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
-                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Plugins; cx.notify(); }))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.open_page(Page::Plugins, cx) }))
                                     .child("Browse content")))
                             .child(div().flex_1().flex().flex_col().gap_1().p_3()
                                 .bg(rgb(0x1d171b)).border_1().border_color(rgb(0x453039)).rounded_lg()
@@ -1027,7 +1059,7 @@ impl Render for BloodMcApp {
                                 .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Create a Paper server or import an existing one."))
                                 .child(div().id("home-add-server").mt_2().px_3().py_2().bg(rgb(0x30252b))
                                     .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
-                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Servers; cx.notify(); }))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.open_page(Page::Servers, cx) }))
                                     .child("Open server setup")))
                         )
                 )
@@ -1035,187 +1067,179 @@ impl Render for BloodMcApp {
             div()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap_4()
                 .p_4()
                 .bg(rgb(0x1d171b))
                 .border_1()
                 .border_color(rgb(0x453039))
                 .rounded_lg()
-                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Register a local Paper profile"))
-                .child(div().text_sm().text_color(rgb(0x9296a8)).child("Start with a name and folder. Then choose whether to create a new Paper server, import an existing server, or register a profile only."))
-                .child(div().text_sm().text_color(rgb(0xffc0ca)).child("Server details")).child(
-                    div()
-                        .id("server-name-input")
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .p_3()
-                        .bg(if active_input == InputTarget::Name { rgb(0x451b27) } else { rgb(0x292026) })
-                        .border_1()
-                        .border_color(if active_input == InputTarget::Name { rgb(0xd43b52) } else { rgb(0x383b4b) })
-                        .rounded_md()
-                                        .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Name; cx.notify(); }))
-                        .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER NAME"))
-                        .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_name_input.is_empty() { "e.g. Survival".to_string() } else { server_name_input.clone() })),
-                )
+                .child(div().text_lg().text_color(rgb(0xf0f0f5)).child("Set up a server"))
+                .child(div().text_sm().text_color(rgb(0x9296a8)).child("Create a new Paper server or import an existing server. Both flows have their own fields and do not interfere."))
                 .child(
-                    div()
-                        .id("server-directory-input")
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .p_3()
-                        .bg(if active_input == InputTarget::Directory { rgb(0x451b27) } else { rgb(0x292026) })
-                        .border_1()
-                        .border_color(if active_input == InputTarget::Directory { rgb(0xd43b52) } else { rgb(0x383b4b) })
-                        .rounded_md()
-                        .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::Directory; cx.notify(); }))
-                        .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER DIRECTORY"))
-                        .child(div().text_sm().text_color(rgb(0xffffff)).child(if server_directory_input.is_empty() { "e.g. C:\\Minecraft\\Survival".to_string() } else { server_directory_input.clone() })),
-                )
+                    div().flex().flex_col().gap_3().p_4()
+                        .bg(rgb(0x241a20)).border_1().border_color(rgb(0x50313b)).rounded_lg()
+                        .child(div().text_base().text_color(rgb(0xffd5dc)).child("Create a new Paper server"))
+                        .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Downloads and verifies a Paper build into an empty target folder, writes eula.txt with eula=false, and registers the profile."))
+                        .child(div().flex().flex_col().gap_1()
+                            .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER NAME"))
+                            .child(create_name_input.clone()))
+                        .child(div().flex().items_end().gap_2()
+                            .child(div().flex_1().flex().flex_col().gap_1()
+                                .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("TARGET FOLDER"))
+                                .child(create_directory_input.clone()))
+                            .child(div().id("choose-create-directory").px_3().py_2().bg(rgb(0x39252d))
+                                .hover(|style| style.bg(rgb(0x4a2f39)))
+                                .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
+                                .on_click(cx.listener(|this, _, _, cx| this.choose_directory(DirectoryTarget::Create, cx)))
+                                .child("Choose folder…")))
 
-                .child(div().text_sm().text_color(rgb(0xffc0ca)).child("Create a new Paper server"))
-                .child(
-                    div()
-                        .id("load-paper-versions")
-                        .px_3()
-                        .py_2()
-                        .w(px(220.0))
-                        .bg(rgb(0xa8213a))
-                        .hover(|style| style.bg(rgb(0xb52f43)))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_color(rgb(0xffffff))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.load_paper_versions(cx);
-                        }))
-                        .child(if paper_loading { ["◴ Loading Paper versions", "◷ Loading Paper versions", "◶ Loading Paper versions", "◵ Loading Paper versions"][loading_frame] } else { "Load Paper versions" }),
+                        .child(div().flex().items_center().gap_2()
+                            .child(div().id("load-paper-versions").px_3().py_2().w(px(220.0))
+                                .bg(rgb(0xa8213a)).hover(|style| style.bg(rgb(0xb52f43)))
+                                .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
+                                .on_click(cx.listener(|this, _, _, cx| this.load_paper_versions(cx)))
+                                .child(if paper_loading { "Loading Paper data..." } else { "Load Paper versions" }))
+                            .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Official version list from fill.papermc.io")))
+                        .child(div().flex().flex_col().gap_1().w(px(340.0))
+                            .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("MINECRAFT VERSION"))
+                            .child(
+                                div().flex().flex_col().gap_1()
+                                    .child(
+                                        div().id("paper-version-dropdown").flex().items_center().justify_between()
+                                            .px_3().py_2()
+                                            .bg(rgb(0x292026))
+                                            .border_1()
+                                            .border_color(if paper_version_menu_open { rgb(0xd43b52) } else { rgb(0x383b4b) })
+                                            .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.paper_version_menu_open = !this.paper_version_menu_open;
+                                                cx.notify();
+                                            }))
+                                            .child(paper_selected_version.clone().unwrap_or_else(|| "Select a version".to_string()))
+                                            .child(div().text_xs().text_color(rgb(0xa6a9ba)).child(if paper_version_menu_open { "▲" } else { "▼" }))
+                                    )
+                                    .when(paper_version_menu_open, |this| {
+                                        this.child(
+                                            div().id("paper-version-menu").flex().flex_col().gap_1().p_2()
+                                                .bg(rgb(0x1d171b)).border_1().border_color(rgb(0x453039)).rounded_md()
+                                                .max_h(px(220.0)).overflow_y_scroll()
+                                                .children(paper_versions.iter().map(|version| {
+                                                    let version = version.clone();
+                                                    let selected = paper_selected_version.as_deref() == Some(version.as_str());
+                                                    let selected_version = version.clone();
+                                                    div().id(format!("paper-version-{version}"))
+                                                        .px_2().py_1().rounded_md().cursor_pointer().text_sm()
+                                                        .bg(if selected { rgb(0x451b27) } else { rgb(0x1d171b) })
+                                                        .hover(|style| style.bg(rgb(0x30252b)))
+                                                        .text_color(rgb(0xd8d9e2))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.load_paper_builds(selected_version.clone(), cx);
+                                                        }))
+                                                        .child(version)
+                                                }))
+                                                .when(paper_versions.is_empty(), |this| {
+                                                    this.child(div().p_2().text_xs().text_color(rgb(0xa6a9ba)).child("No Paper versions loaded yet."))
+                                                })
+                                        )
+                                    })
+                            ))
+                        .child(div().text_xs().text_color(rgb(0xa6a9ba)).child(
+                            match (&paper_selected_version, paper_selected_build) {
+                                (Some(version), Some(build)) => format!("Selected: Paper {version} · build {build}"),
+                                (Some(version), None) => format!("Choose a Paper build for {version}"),
+                                _ => "Select a Minecraft version to see its Paper builds.".to_string(),
+                            }
+                        ))
+                        .child(
+                            div().id("paper-build-list").flex().flex_col().gap_1()
+                                .max_h(px(180.0)).overflow_y_scroll()
+                                .children(paper_builds.iter().map(|build| {
+                                    let build_id = build.id;
+                                    let selected = paper_selected_build == Some(build_id);
+                                    div().id(format!("paper-build-{build_id}"))
+                                        .px_3().py_2().rounded_md().cursor_pointer().text_sm()
+                                        .bg(if selected { rgb(0x451b27) } else { rgb(0x292026) })
+                                        .hover(|style| style.bg(rgb(0x30252b)))
+                                        .text_color(if build.channel.eq_ignore_ascii_case("STABLE") { rgb(0x8ed6a2) } else { rgb(0xe4c17a) })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.paper_selected_build = Some(build_id);
+                                            this.paper_message = format!("Selected Paper build {build_id}.");
+                                            cx.notify();
+                                        }))
+                                        .child(format!("Build {} · {}", build.id, build.channel))
+                                }))
+                        )
+                        .child(div().id("create-paper-server").px_3().py_2().w(px(220.0))
+                            .bg(rgb(0x26734b)).hover(|style| style.bg(rgb(0x318d5e)))
+                            .rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                            .on_click(cx.listener(|this, _, _, cx| this.create_paper_server(cx)))
+                            .child(if paper_loading { "Creating server..." } else { "Create Paper server" }))
+                        .child(div().text_xs().text_color(rgb(0x9296a8)).child("New servers start with eula=false. Read the Minecraft EULA before accepting it."))
                 )
+                .child(
+                    div().flex().flex_col().gap_3().p_4()
+                        .bg(rgb(0x1a1a22)).border_1().border_color(rgb(0x343445)).rounded_lg()
+                        .child(div().text_base().text_color(rgb(0xffd5dc)).child("Import an existing server"))
+                        .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Scans the folder for Paper/Spigot/vanilla metadata, plugins and worlds, then registers a profile without changing server files."))
+                        .child(div().flex().flex_col().gap_1()
+                            .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("SERVER NAME"))
+                            .child(import_name_input.clone()))
+                        .child(div().flex().items_end().gap_2()
+                            .child(div().flex_1().flex().flex_col().gap_1()
+                                .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("EXISTING SERVER FOLDER"))
+                                .child(import_directory_input.clone()))
+                            .child(div().id("choose-import-directory").px_3().py_2().bg(rgb(0x39252d))
+                                .hover(|style| style.bg(rgb(0x4a2f39)))
+                                .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
+                                .on_click(cx.listener(|this, _, _, cx| this.choose_directory(DirectoryTarget::Import, cx)))
+                                .child("Choose folder…")))
+                        .child(div().flex().items_center().gap_2()
+                            .child(div().id("import-existing-server").px_3().py_2().w(px(220.0))
+                                .bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xb52f43)))
+                                .rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                                .on_click(cx.listener(|this, _, _, cx| this.import_existing_server(cx)))
+                                .child(if paper_loading { "Scanning..." } else { "Scan & import server" }))
+                            .child(div().id("register-server").px_3().py_2().w(px(210.0))
+                                .bg(rgb(0x39252d)).hover(|style| style.bg(rgb(0x4a2f39)))
+                                .rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                                .on_click(cx.listener(|this, _, _, cx| this.register_server(cx)))
+                                .child("Register profile only")))
+                        .children(detected_metadata.iter().map(|metadata| {
+                            let summary = format!(
+                                "Detected: {} · MC {} · {} plugin(s) · {}",
+                                metadata.server_type,
+                                metadata.minecraft_version.as_deref().unwrap_or("unknown"),
+                                metadata.plugin_count,
+                                if metadata.eula_accepted { "EULA accepted" } else { "EULA not accepted" }
+                            );
+                            div().p_3().bg(rgb(0x29191c)).border_1().border_color(rgb(0x77303a)).rounded_md()
+                                .text_sm().text_color(rgb(0xf0c4c8)).child(summary)
+                        }))
+                        .children(detected_metadata.iter().filter(|metadata| metadata.server_type == "Paper" && metadata.paper_build.is_some() && metadata.minecraft_version.is_some()).map(|metadata| {
+                            let installed = metadata.paper_build.unwrap_or_default();
+                            let version = metadata.minecraft_version.as_deref().unwrap_or("unknown");
+                            div().flex().flex_col().gap_2().p_3().bg(rgb(0x24171b)).border_1().border_color(rgb(0x77303a)).rounded_md()
+                                .child(div().text_sm().text_color(rgb(0xffd5dc)).child(format!("Installed Paper: {version} · build {installed}")))
+                                .child(div().id("confirm-server-stopped").px_3().py_2().bg(if update_confirmed_stopped { rgb(0x6f202e) } else { rgb(0x451b27) }).rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.update_confirmed_stopped = !this.update_confirmed_stopped; cx.notify(); }))
+                                    .child(if update_confirmed_stopped { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" }))
+                                .child(div().id("update-paper-build").px_3().py_2().bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xc12b43))).rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                                    .on_click(cx.listener(|this, _, _, cx| this.update_paper_server(cx)))
+                                    .child(if paper_loading { "Updating Paper..." } else { "Update to latest stable build" }))
+                        }))
+                )
+                .when(eula_available, |this| this.child(
+                    div().flex().flex_col().gap_2().p_4()
+                        .bg(rgb(0x24171b)).border_1().border_color(rgb(0x77303a)).rounded_md()
+                        .child(div().text_sm().text_color(rgb(0xffd5dc)).child("Minecraft EULA"))
+                        .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("Accepting writes eula=true to eula.txt of the created or scanned server."))
+                        .child(div().id("accept-paper-eula").px_3().py_2().w(px(240.0))
+                            .bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xc93650)))
+                            .rounded_md().cursor_pointer().text_color(rgb(0xffffff))
+                            .on_click(cx.listener(|this, _, _, cx| this.accept_server_eula(cx)))
+                            .child("I accept the Minecraft EULA"))
+                ))
                 .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(paper_message.clone()))
-                .children(detected_metadata.iter().map(|metadata| {
-                    let summary = format!(
-                        "Detected: {} · MC {} · {} plugin(s) · {}",
-                        metadata.server_type,
-                        metadata.minecraft_version.as_deref().unwrap_or("unknown"),
-                        metadata.plugin_count,
-                        if metadata.eula_accepted { "EULA accepted" } else { "EULA not accepted" }
-                    );
-                    div().p_3().bg(rgb(0x29191c)).border_1().border_color(rgb(0x77303a)).rounded_md()
-                        .text_sm().text_color(rgb(0xf0c4c8)).child(summary)
-                }))
-                .children(detected_metadata.iter().filter(|metadata| metadata.server_type == "Paper" && metadata.paper_build.is_some() && metadata.minecraft_version.is_some()).map(|metadata| {
-                    let installed = metadata.paper_build.unwrap_or_default();
-                    let version = metadata.minecraft_version.as_deref().unwrap_or("unknown");
-                    div().flex().flex_col().gap_2().p_3().bg(rgb(0x24171b)).border_1().border_color(rgb(0x77303a)).rounded_md()
-                        .child(div().text_sm().text_color(rgb(0xffd5dc)).child(format!("Installed Paper: {version} · build {installed}")))
-                        .child(div().id("confirm-server-stopped").px_3().py_2().bg(if update_confirmed_stopped { rgb(0x6f202e) } else { rgb(0x451b27) }).rounded_md().cursor_pointer().text_color(rgb(0xffffff))
-                            .on_click(cx.listener(|this, _, _, cx| { this.update_confirmed_stopped = !this.update_confirmed_stopped; cx.notify(); }))
-                            .child(if update_confirmed_stopped { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" }))
-                        .child(div().id("update-paper-build").px_3().py_2().bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xc12b43))).rounded_md().cursor_pointer().text_color(rgb(0xffffff))
-                            .on_click(cx.listener(|this, _, _, cx| this.update_paper_server(cx)))
-                            .child(if paper_loading { "Updating Paper..." } else { "Update to latest stable build" }))
-                }))
-                .children(paper_versions.iter().map(|version| {
-                    let version = version.clone();
-                    let selected = paper_selected_version.as_deref() == Some(version.as_str());
-                    let selected_version = version.clone();
-                    div()
-                        .id(format!("paper-version-{version}"))
-                        .p_2()
-                        .bg(if selected { rgb(0x451b27) } else { rgb(0x292026) })
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(rgb(0xd8d9e2))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.load_paper_builds(selected_version.clone(), cx);
-                        }))
-                        .child(version)
-                }))
-                .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(
-                    paper_selected_version
-                        .as_ref()
-                        .map(|version| format!("Builds for {version}"))
-                        .unwrap_or_else(|| "Select a Minecraft version to load its builds.".to_string())
-                ))
-                .children(paper_builds.iter().map(|build| {
-                    let build_id = build.id;
-                    let selected = paper_selected_build == Some(build_id);
-                    div()
-                        .id(format!("paper-build-{build_id}"))
-                        .p_2()
-                        .bg(if selected { rgb(0x451b27) } else { rgb(0x292026) })
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(if build.channel == "STABLE" { rgb(0x8ed6a2) } else { rgb(0xe4c17a) })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.paper_selected_build = Some(build_id);
-                            this.paper_message = format!("Selected Paper build {build_id}.");
-                            cx.notify();
-                        }))
-                        .child(format!("Build {} · {}", build.id, build.channel))
-                }))
-                .child(
-                    div()
-                        .id("create-paper-server")
-                        .px_3()
-                        .py_2()
-                        .w(px(220.0))
-                        .bg(rgb(0x26734b))
-                        .hover(|style| style.bg(rgb(0x318d5e)))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_color(rgb(0xffffff))
-                        .on_click(cx.listener(|this, _, _, cx| this.create_paper_server(cx)))
-                        .child(if paper_loading { ["◴ Working...", "◷ Working...", "◶ Working...", "◵ Working..."][loading_frame] } else { "Create Paper server" }),
-                )
-                .child(div().text_xs().text_color(rgb(0x9296a8)).child(
-                    "New servers start with eula=false. Read the Minecraft EULA before accepting it."
-                ))
-                .children(created_server_directory.iter().map(|_| {
-                    div()
-                        .id("accept-paper-eula")
-                        .px_3()
-                        .py_2()
-                        .w(px(240.0))
-                        .bg(rgb(0xb9233e))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_color(rgb(0xffffff))
-                        .on_click(cx.listener(|this, _, _, cx| this.accept_server_eula(cx)))
-                        .child("I accept the Minecraft EULA")
-                }))
-                .child(div().text_sm().text_color(rgb(0xffc0ca)).child("Import an existing server"))
-                .child(
-                    div()
-                        .id("import-existing-server")
-                        .px_3()
-                        .py_2()
-                        .w(px(230.0))
-                        .bg(rgb(0xb9233e))
-                        .hover(|style| style.bg(rgb(0xb52f43)))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_color(rgb(0xffffff))
-                        .on_click(cx.listener(|this, _, _, cx| this.import_existing_server(cx)))
-                        .child(if paper_loading { ["◴ Scanning...", "◷ Scanning...", "◶ Scanning...", "◵ Scanning..."][loading_frame] } else { "Scan & import existing server" }),
-                )
-                .child(div().text_sm().text_color(rgb(0xffc0ca)).child("Register a profile only"))
-                .child(
-                    div()
-                        .id("register-server")
-                        .px_3()
-                        .py_2()
-                        .w(px(180.0))
-                        .bg(rgb(0xb9233e))
-                        .hover(|style| style.bg(rgb(0xc12b43)))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_color(rgb(0xffffff))
-                        .on_click(cx.listener(|this, _, _, cx| { this.register_server(); cx.notify(); }))
-                        .child("Register profile"),
-                )
                 .child(div().text_sm().text_color(rgb(0xa6a9ba)).child(format!("Registered profiles ({})", server_profiles.len())))
                 .children(server_profiles.iter().map(|profile| {
                     div()
@@ -1280,18 +1304,12 @@ impl Render for BloodMcApp {
                         .text_sm().text_color(rgb(0xffffff))
                         .on_click(cx.listener(|this, _, _, cx| { this.content_kind = ContentKind::Datapack; cx.notify(); }))
                         .child("Datapacks")))
-                .child(div().id("content-query-input").p_3().bg(if active_input == InputTarget::ContentQuery { rgb(0x451b27) } else { rgb(0x292026) })
-                    .border_1().border_color(if active_input == InputTarget::ContentQuery { rgb(0xd43b52) } else { rgb(0x383b4b) })
-                    .rounded_md().cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::ContentQuery; cx.notify(); }))
+                .child(div().flex().flex_col().gap_1()
                     .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("MODRINTH SEARCH"))
-                    .child(div().text_sm().text_color(rgb(0xffffff)).child(if content_query.is_empty() { "Click and type a project name".to_string() } else { content_query.clone() })))
-                .child(div().id("content-world-input").p_3().bg(if active_input == InputTarget::ContentWorld { rgb(0x451b27) } else { rgb(0x292026) })
-                    .border_1().border_color(if active_input == InputTarget::ContentWorld { rgb(0xd43b52) } else { rgb(0x383b4b) })
-                    .rounded_md().cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| { this.active_input = InputTarget::ContentWorld; cx.notify(); }))
+                    .child(content_query_input.clone()))
+                .child(div().flex().flex_col().gap_1().w(px(320.0))
                     .child(div().text_xs().text_color(rgb(0xa6a9ba)).child("DATAPACK WORLD FOLDER"))
-                    .child(div().text_sm().text_color(rgb(0xffffff)).child(content_world.clone())))
+                    .child(content_world_input.clone()))
                 .child(div().id("search-modrinth").px_3().py_2().w(px(180.0)).bg(rgb(0xb9233e)).rounded_md().cursor_pointer()
                     .text_color(rgb(0xffffff)).on_click(cx.listener(|this, _, _, cx| this.search_modrinth(cx)))
                     .child(if content_loading { "Searching..." } else { "Search Modrinth" }))
@@ -1312,7 +1330,7 @@ impl Render for BloodMcApp {
                 .when(content_results.is_empty(), |this| this.child(
                     div().p_3().bg(rgb(0x211b20)).rounded_md()
                         .child(div().text_sm().text_color(rgb(0xffffff)).child(
-                            if content_query.is_empty() { "Search Modrinth to discover compatible plugins or datapacks." } else { "No projects found yet. Try another search term or switch the content type." }
+                            if content_query_empty { "Search Modrinth to discover compatible plugins or datapacks." } else { "No projects found yet. Try another search term or switch the content type." }
                         ))
                 ))
                 .child(div().text_lg().text_color(rgb(0xf0f0f5)).child(format!("Installed on this server ({})", installed_content.len())))
@@ -1406,7 +1424,7 @@ impl Render for BloodMcApp {
                 .child(div().id("placeholder-open-servers").px_3().py_2().w(px(160.0))
                     .bg(rgb(0xb9233e)).hover(|style| style.bg(rgb(0xc93650)))
                     .rounded_md().cursor_pointer().text_sm().text_color(rgb(0xffffff))
-                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Servers; cx.notify(); }))
+                    .on_click(cx.listener(|this, _, _, cx| { this.open_page(Page::Servers, cx) }))
                     .child("Open servers"))
         };
 
@@ -1445,7 +1463,7 @@ impl Render for BloodMcApp {
                                     .bg(if selected == Page::Dashboard { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Dashboard { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Dashboard; cx.notify(); }))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.open_page(Page::Dashboard, cx) }))
                                     .child("Home"),
                             )
                             .child(
@@ -1453,7 +1471,7 @@ impl Render for BloodMcApp {
                                     .bg(if selected == Page::Servers { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Servers { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Servers; cx.notify(); }))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.open_page(Page::Servers, cx) }))
                                     .child("Servers"),
                             )
                             .child(
@@ -1461,7 +1479,7 @@ impl Render for BloodMcApp {
                                     .bg(if selected == Page::Plugins { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Plugins { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Plugins; cx.notify(); }))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.open_page(Page::Plugins, cx) }))
                                     .child("Content"),
                             )
                             .child(
@@ -1469,7 +1487,7 @@ impl Render for BloodMcApp {
                                     .bg(if selected == Page::Console { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Console { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Console; cx.notify(); }))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.open_page(Page::Console, cx) }))
                                     .child("Console"),
                             )
                             .child(
@@ -1477,7 +1495,7 @@ impl Render for BloodMcApp {
                                     .bg(if selected == Page::Backups { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Backups { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Backups; cx.notify(); }))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.open_page(Page::Backups, cx) }))
                                     .child("Backups"),
                             )
                             .child(
@@ -1485,7 +1503,7 @@ impl Render for BloodMcApp {
                                     .bg(if selected == Page::Settings { rgb(0x451b27) } else { rgb(0x191216) })
                                     .text_color(if selected == Page::Settings { rgb(0xffd5dc) } else { rgb(0xa1a4b3) })
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| { this.page = Page::Settings; cx.notify(); }))
+                                    .on_click(cx.listener(|this, _, _, cx| { this.open_page(Page::Settings, cx) }))
                                     .child("Settings"),
                             ),
                     )
@@ -1525,7 +1543,14 @@ impl Render for BloodMcApp {
                                     .child(connection),
                             ),
                     )
-                    .child(main_panel),
+                    .child(
+                        div()
+                            .id("page-scroll")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .child(main_panel),
+                    ),
             )
     }
 }
@@ -1549,14 +1574,9 @@ fn main() {
     application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            text_field::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1120.0), px(720.0)), cx);
-            let app = cx.new(|_| BloodMcApp::new());
-            let keyboard_app = app.clone();
-            cx.observe_keystrokes(move |event, _, cx| {
-                let keystroke = event.keystroke.clone();
-                keyboard_app.update(cx, |app, cx| app.handle_keystroke(&keystroke, cx))
-            })
-            .detach();
+            let app = cx.new(|cx| BloodMcApp::new(cx));
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),

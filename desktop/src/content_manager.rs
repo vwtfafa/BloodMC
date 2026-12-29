@@ -71,6 +71,7 @@ pub struct InstalledContent {
 struct DownloadPlan {
     record_id: String,
     target: PathBuf,
+    previous_target: Option<PathBuf>,
     filename: String,
     bytes: Vec<u8>,
     hash: String,
@@ -145,6 +146,17 @@ impl ContentManager {
             return Err("The selected server path is not a directory.".to_string());
         }
         let mut records = load_registry(&root)?;
+        // Drop stale managed records whose file was removed outside BloodMC so
+        // they do not linger forever as "Managed" entries.
+        records.retain(|record| {
+            if !record.managed {
+                return true;
+            }
+            match safe_join(&root, &record.install_path) {
+                Ok(path) => path.is_file() || path.is_dir(),
+                Err(_) => false,
+            }
+        });
         let mut known_paths: Vec<String> = records.iter().map(|record| record.install_path.clone()).collect();
 
         // Discover unmanaged plugin JARs as well as BloodMC-managed entries.
@@ -228,11 +240,33 @@ impl ContentManager {
         world: Option<&str>,
     ) -> Result<InstalledContent, String> {
         let root = server.canonicalize().map_err(|error| error.to_string())?;
-        let plan = self.resolve_download(&root, project_id, kind, minecraft_version, loader, world, None)?;
+        let existing = load_registry(&root)?.into_iter().find(|record| {
+            record.managed
+                && record.kind == kind
+                && record.project_id.as_deref() == Some(project_id)
+                && (kind == ContentKind::Plugin || world_from_path(&record.install_path) == world)
+        });
+        let plan = self
+            .resolve_download(
+                &root,
+                project_id,
+                kind,
+                minecraft_version,
+                loader,
+                world,
+                existing.as_ref(),
+            )?
+            .ok_or_else(|| "The latest compatible version is already installed.".to_string())?;
+        let record_id = plan.record_id.clone();
         apply_batch(&root, vec![plan])?;
         let records = load_registry(&root)?;
-        records.into_iter().find(|record| record.project_id.as_deref() == Some(project_id))
-            .ok_or_else(|| "Installed content was written, but its registry entry could not be reloaded.".to_string())
+        records
+            .into_iter()
+            .find(|record| record.id == record_id)
+            .ok_or_else(|| {
+                "Installed content was written, but its registry entry could not be reloaded."
+                    .to_string()
+            })
     }
 
     pub fn check_updates(
@@ -250,19 +284,7 @@ impl ContentManager {
                 .map_err(|error| format!("Could not check updates for {}: {error}", record.project_title))?
                 .error_for_status().map_err(|error| error.to_string())?
                 .json().map_err(|error| error.to_string())?;
-            if let Some(latest) = versions.iter().find(|version| {
-                let game_ok = minecraft_version.map(|wanted| {
-                    version.get("game_versions").and_then(Value::as_array)
-                        .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(wanted)))
-                }).unwrap_or(true);
-                let loader_ok = if record.kind == ContentKind::Datapack { true } else {
-                    loader.map(|wanted| {
-                        version.get("loaders").and_then(Value::as_array)
-                            .is_some_and(|values| values.iter().any(|value| value.as_str().is_some_and(|value| value.eq_ignore_ascii_case(wanted))))
-                    }).unwrap_or(true)
-                };
-                game_ok && loader_ok && version.get("files").and_then(Value::as_array).is_some_and(|files| !files.is_empty())
-            }) {
+            if let Some(latest) = find_compatible_version(&versions, minecraft_version, loader, record.kind) {
                 let latest_id = latest.get("id").and_then(Value::as_str);
                 record.update_available = latest_id.is_some() && latest_id != record.version_id.as_deref();
             }
@@ -296,14 +318,14 @@ impl ContentManager {
                 &root, project_id, record.kind, minecraft_version, loader,
                 world_from_path(&record.install_path), Some(record),
             ) {
-                Ok(plan) => {
+                Ok(Some(plan)) => {
                     total_download_bytes = total_download_bytes.saturating_add(plan.bytes.len());
                     if total_download_bytes > 1024 * 1024 * 1024 {
                         return Err("The selected batch exceeds the 1 GiB download safety limit.".to_string());
                     }
                     plans.push(plan);
                 },
-                Err(error) if error.contains("is already up to date") => {}
+                Ok(None) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -322,7 +344,7 @@ impl ContentManager {
         loader: Option<&str>,
         world: Option<&str>,
         existing: Option<&InstalledContent>,
-    ) -> Result<DownloadPlan, String> {
+    ) -> Result<Option<DownloadPlan>, String> {
         if project_id.is_empty() || !project_id.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err("Invalid Modrinth project ID.".to_string());
         }
@@ -339,24 +361,12 @@ impl ContentManager {
             .map_err(|error| format!("Could not load Modrinth versions: {error}"))?
             .error_for_status().map_err(|error| error.to_string())?
             .json().map_err(|error| error.to_string())?;
-        let chosen = versions.iter().find(|version| {
-            let game_ok = minecraft_version.map(|wanted| {
-                version.get("game_versions").and_then(Value::as_array)
-                    .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(wanted)))
-            }).unwrap_or(true);
-            let loader_ok = if kind == ContentKind::Datapack { true } else {
-                loader.map(|wanted| {
-                    version.get("loaders").and_then(Value::as_array)
-                        .is_some_and(|values| values.iter().any(|value| value.as_str().is_some_and(|v| v.eq_ignore_ascii_case(wanted))))
-                }).unwrap_or(true)
-            };
-            let kind_ok = version.get("files").and_then(Value::as_array).is_some_and(|files| !files.is_empty());
-            game_ok && loader_ok && kind_ok
-        }).ok_or_else(|| "No Modrinth version matches the selected Minecraft version and loader.".to_string())?;
+        let chosen = find_compatible_version(&versions, minecraft_version, loader, kind)
+            .ok_or_else(|| "No Modrinth version matches the selected Minecraft version and loader.".to_string())?;
         let version_id = chosen.get("id").and_then(Value::as_str).ok_or("Version response has no ID.")?.to_string();
         let version_number = chosen.get("version_number").and_then(Value::as_str).unwrap_or("unknown").to_string();
         if existing.and_then(|record| record.version_id.as_deref()) == Some(version_id.as_str()) {
-            return Err(format!("'{}' is already up to date.", title));
+            return Ok(None);
         }
         let files = chosen.get("files").and_then(Value::as_array).ok_or("Version has no files.")?;
         let file = files.iter().find(|file| file.get("primary").and_then(Value::as_bool) == Some(true)).unwrap_or(&files[0]);
@@ -366,6 +376,16 @@ impl ContentManager {
             || Path::new(&filename).components().count() != 1
         {
             return Err("Modrinth returned an unsafe content filename.".to_string());
+        }
+        let lower_filename = filename.to_ascii_lowercase();
+        match kind {
+            ContentKind::Plugin if !lower_filename.ends_with(".jar") => {
+                return Err("Modrinth returned a non-JAR file for a plugin install.".to_string());
+            }
+            ContentKind::Datapack if !lower_filename.ends_with(".zip") => {
+                return Err("Modrinth returned a non-datapack archive for a datapack install.".to_string());
+            }
+            _ => {}
         }
         let game_versions = chosen.get("game_versions").and_then(Value::as_array)
             .map(|values| values.iter().filter_map(Value::as_str).map(str::to_string).collect())
@@ -398,11 +418,17 @@ impl ContentManager {
             return Err(format!("SHA-512 verification failed for {filename}; no files were changed."));
         }
 
-        let target = if let Some(record) = existing {
-            if filename != record.filename {
-                return Err(format!("The upstream filename for '{}' changed; refusing an ambiguous in-place update.", title));
-            }
-            safe_join(root, &record.install_path)?
+        let (target, previous_target) = if let Some(record) = existing {
+            // Updates may rename the file (plugins commonly include the
+            // version in their filename). Install the new name in the same
+            // directory and move the previous file into a backup.
+            let old_target = safe_join(root, &record.install_path)?;
+            let old_parent = old_target
+                .parent()
+                .ok_or("Installed content target has no parent directory.")?;
+            let new_target = old_parent.join(&filename);
+            let previous = (old_target != new_target).then_some(old_target);
+            (new_target, previous)
         } else {
             let directory = if kind == ContentKind::Plugin {
                 root.join(kind.install_dir())
@@ -417,16 +443,24 @@ impl ContentManager {
                 }
                 world_dir.join(kind.install_dir())
             };
-            directory.join(&filename)
+            (directory.join(&filename), None)
         };
         let parent = target.parent().ok_or("Install target has no parent directory.")?;
         fs::create_dir_all(parent).map_err(|error| format!("Could not create install directory: {error}"))?;
         if !parent.canonicalize().map_err(|error| error.to_string())?.starts_with(root) {
             return Err("Install path escapes the selected server directory.".to_string());
         }
-        Ok(DownloadPlan {
-            record_id: existing.map(|record| record.id.clone()).unwrap_or_else(|| format!("modrinth:{project_id}")),
+        let record_id = match existing {
+            Some(record) => record.id.clone(),
+            None => match kind {
+                ContentKind::Plugin => format!("modrinth:{project_id}"),
+                ContentKind::Datapack => format!("modrinth:{project_id}:{}", world.unwrap_or("world")),
+            },
+        };
+        Ok(Some(DownloadPlan {
+            record_id,
             target,
+            previous_target,
             filename,
             bytes,
             hash: actual_hash,
@@ -439,8 +473,65 @@ impl ContentManager {
             game_versions,
             loaders,
             dependencies,
-        })
+        }))
     }
+}
+
+/// Returns whether a version's Modrinth loader tags can be used on a server.
+/// Paper and its forks accept legacy Spigot/Bukkit plugins; datapacks must be
+/// tagged `datapack` so a mod JAR can never be placed in a world's folder.
+fn loader_matches(kind: ContentKind, wanted: Option<&str>, loaders: &[&str]) -> bool {
+    let loaders: Vec<String> = loaders.iter().map(|loader| loader.to_ascii_lowercase()).collect();
+    let has_any = |names: &[&str]| names.iter().any(|name| loaders.iter().any(|loader| loader == name));
+    if kind == ContentKind::Datapack {
+        return has_any(&["datapack"]);
+    }
+    let Some(wanted) = wanted else {
+        return has_any(&["paper", "spigot", "bukkit", "purpur", "folia"]);
+    };
+    match wanted.to_ascii_lowercase().as_str() {
+        "paper" => has_any(&["paper", "spigot", "bukkit"]),
+        "purpur" => has_any(&["purpur", "paper", "spigot", "bukkit"]),
+        "spigot" => has_any(&["spigot", "bukkit"]),
+        "bukkit" => has_any(&["bukkit"]),
+        other => has_any(&[other]),
+    }
+}
+
+/// Chooses the newest compatible stable Modrinth release. Alpha and beta
+/// versions are ignored so users do not accidentally install prereleases.
+fn find_compatible_version<'a>(
+    versions: &'a [Value],
+    minecraft_version: Option<&str>,
+    loader: Option<&str>,
+    kind: ContentKind,
+) -> Option<&'a Value> {
+    let compatible = |version: &Value| -> bool {
+        let is_release = version
+            .get("version_type")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.eq_ignore_ascii_case("release"));
+        let game_ok = minecraft_version
+            .map(|wanted| {
+                version
+                    .get("game_versions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(wanted)))
+            })
+            .unwrap_or(true);
+        let loaders: Vec<&str> = version
+            .get("loaders")
+            .and_then(Value::as_array)
+            .map(|values| values.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let loader_ok = loader_matches(kind, loader, &loaders);
+        let files_ok = version
+            .get("files")
+            .and_then(Value::as_array)
+            .is_some_and(|files| !files.is_empty());
+        is_release && game_ok && loader_ok && files_ok
+    };
+    versions.iter().find(|version| compatible(version))
 }
 
 fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
@@ -474,25 +565,40 @@ fn apply_batch(root: &Path, plans: Vec<DownloadPlan>) -> Result<(), String> {
     let mut registry = load_registry(root)?;
     let mut backups: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let mut committed = Vec::new();
+    let backup_existing = |source: &Path,
+                           backups: &mut Vec<(PathBuf, Option<PathBuf>)>|
+     -> Result<(), String> {
+        if !source.exists() {
+            return Ok(());
+        }
+        let backup = unique_backup_path(source);
+        fs::rename(source, &backup).map_err(|error| {
+            format!("Could not move {} into its backup: {error}", source.display())
+        })?;
+        backups.push((source.to_path_buf(), Some(backup)));
+        Ok(())
+    };
     for (index, plan) in plans.iter().enumerate() {
-        let backup = if plan.target.exists() {
-            let backup = plan.target.with_file_name(format!(
-                "{}.bloodmc-backup-{}", plan.target.file_name().unwrap_or_default().to_string_lossy(), now_nanos()
-            ));
-            if let Err(error) = fs::rename(&plan.target, &backup) {
-                rollback_files(&committed, &backups);
-                let _ = fs::remove_dir_all(&transaction);
-                return Err(format!("Could not move the old file into its backup: {error}"));
+        if let Err(error) = backup_existing(&plan.target, &mut backups) {
+            rollback_files(&committed, &backups);
+            let _ = fs::remove_dir_all(&transaction);
+            return Err(error);
+        }
+        if let Some(previous) = plan.previous_target.as_ref() {
+            if previous != &plan.target {
+                if let Err(error) = backup_existing(previous, &mut backups) {
+                    rollback_files(&committed, &backups);
+                    let _ = fs::remove_dir_all(&transaction);
+                    return Err(error);
+                }
             }
-            Some(backup)
-        } else { None };
-        backups.push((plan.target.clone(), backup));
-        committed.push(plan.target.clone());
+        }
         if let Err(error) = fs::rename(&staged[index], &plan.target) {
             rollback_files(&committed, &backups);
             let _ = fs::remove_dir_all(&transaction);
             return Err(format!("Could not replace {}: {error}", plan.target.display()));
         }
+        committed.push(plan.target.clone());
         let relative = relative_string(root, &plan.target)?;
         let record = InstalledContent {
             id: plan.record_id.clone(),
@@ -539,6 +645,34 @@ fn rollback_files(committed: &[PathBuf], backups: &[(PathBuf, Option<PathBuf>)])
             let _ = fs::remove_file(target);
         }
     }
+    // Restore files that were moved aside but never replaced (for example the
+    // previous filename of a renamed plugin update).
+    for (original, backup) in backups {
+        if let Some(backup) = backup {
+            if !committed.iter().any(|path| path == original) && !original.exists() {
+                let _ = fs::copy(backup, original);
+            }
+        }
+    }
+}
+
+fn unique_backup_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "content".to_string());
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let stamp = now_nanos();
+    let mut counter = 0_u32;
+    loop {
+        let candidate = parent.join(format!(
+            "{file_name}.bloodmc-backup-{stamp}-{counter}"
+        ));
+        if !candidate.exists() {
+            return candidate;
+        }
+        counter = counter.saturating_add(1);
+    }
 }
 
 fn load_registry(root: &Path) -> Result<Vec<InstalledContent>, String> {
@@ -577,19 +711,14 @@ fn save_registry(root: &Path, records: &[InstalledContent]) -> Result<(), String
     let mut file = fs::File::create(&temp).map_err(|error| error.to_string())?;
     file.write_all(&data).map_err(|error| error.to_string())?;
     file.sync_all().map_err(|error| error.to_string())?;
-    let old = directory.join("managed-content.json.previous");
-    if old.exists() {
-        fs::remove_file(&old).map_err(|error| format!("Could not clear previous registry snapshot: {error}"))?;
-    }
-    let had_previous = path.exists();
-    if had_previous {
-        fs::rename(&path, &old).map_err(|error| format!("Could not stage previous registry: {error}"))?;
-    }
+    drop(file);
+    // `fs::rename` replaces an existing destination on both Unix and Windows
+    // (MoveFileEx with MOVEFILE_REPLACE_EXISTING), so the previous registry is
+    // never moved away before the new file is ready.
     if let Err(error) = fs::rename(&temp, &path) {
-        if had_previous { let _ = fs::rename(&old, &path); }
+        let _ = fs::remove_file(&temp);
         return Err(format!("Could not atomically save registry: {error}"));
     }
-    if had_previous { let _ = fs::remove_file(old); }
     Ok(())
 }
 
@@ -716,6 +845,7 @@ fn world_from_path(path: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::{fs, time::{SystemTime, UNIX_EPOCH}};
 
     fn temp_dir() -> PathBuf {
@@ -773,5 +903,192 @@ mod tests {
         let root = temp_dir();
         assert!(safe_join(&root, "../outside.jar").is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn inventory_skips_managed_records_whose_file_is_gone() {
+        let root = temp_dir();
+        let record = InstalledContent {
+            id: "modrinth:gone".into(),
+            project_id: Some("gone".into()),
+            project_slug: Some("gone".into()),
+            project_title: "Gone".into(),
+            kind: ContentKind::Plugin,
+            version_id: Some("v1".into()),
+            version_number: Some("1.0".into()),
+            filename: "Gone.jar".into(),
+            install_path: "plugins/Gone.jar".into(),
+            sha512: Some("deadbeef".into()),
+            game_versions: vec![],
+            loaders: vec![],
+            dependencies: vec![],
+            installed_at: 1,
+            managed: true,
+            update_available: false,
+        };
+        save_registry(&root, &[record]).unwrap();
+        let manager = ContentManager::new().unwrap();
+        let entries = manager.inventory(&root).unwrap();
+        assert!(entries.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn compatible_version_prefers_stable_release() {
+        let versions = vec![
+            json!({
+                "id": "beta1",
+                "version_type": "beta",
+                "game_versions": ["1.21.4"],
+                "loaders": ["paper"],
+                "files": [{"primary": true}]
+            }),
+            json!({
+                "id": "old-release",
+                "version_type": "release",
+                "game_versions": ["1.20.6"],
+                "loaders": ["paper"],
+                "files": [{"primary": true}]
+            }),
+            json!({
+                "id": "new-release",
+                "version_type": "release",
+                "game_versions": ["1.21.4"],
+                "loaders": ["paper"],
+                "files": [{"primary": true}]
+            }),
+        ];
+        let chosen = find_compatible_version(&versions, Some("1.21.4"), Some("paper"), ContentKind::Plugin)
+            .and_then(|version| version.get("id"))
+            .and_then(Value::as_str);
+        assert_eq!(chosen, Some("new-release"));
+        let beta_only = &versions[..1];
+        let chosen_beta = find_compatible_version(beta_only, Some("1.21.4"), Some("paper"), ContentKind::Plugin)
+            .and_then(|version| version.get("id"))
+            .and_then(Value::as_str);
+        assert_eq!(chosen_beta, None);
+    }
+
+    #[test]
+    fn paper_accepts_spigot_and_bukkit_plugins() {
+        let versions = vec![
+            json!({
+                "id": "paper-only",
+                "version_type": "release",
+                "game_versions": ["1.21.4"],
+                "loaders": ["paper"],
+                "files": [{"primary": true}]
+            }),
+            json!({
+                "id": "spigot-only",
+                "version_type": "release",
+                "game_versions": ["1.21.4"],
+                "loaders": ["spigot"],
+                "files": [{"primary": true}]
+            }),
+            json!({
+                "id": "bukkit-only",
+                "version_type": "release",
+                "game_versions": ["1.21.4"],
+                "loaders": ["bukkit"],
+                "files": [{"primary": true}]
+            }),
+        ];
+        let chosen = find_compatible_version(&versions[1..], Some("1.21.4"), Some("paper"), ContentKind::Plugin)
+            .and_then(|version| version.get("id"))
+            .and_then(Value::as_str);
+        assert_eq!(chosen, Some("spigot-only"));
+        let chosen = find_compatible_version(&versions[2..], Some("1.21.4"), Some("paper"), ContentKind::Plugin)
+            .and_then(|version| version.get("id"))
+            .and_then(Value::as_str);
+        assert_eq!(chosen, Some("bukkit-only"));
+    }
+
+    #[test]
+    fn renamed_update_backs_up_previous_file_and_replaces_registry_path() {
+        let root = temp_dir();
+        fs::create_dir_all(root.join("plugins")).unwrap();
+        fs::write(root.join("plugins/Old-1.0.jar"), b"old").unwrap();
+        let record = InstalledContent {
+            id: "modrinth:abc".into(),
+            project_id: Some("abc".into()),
+            project_slug: Some("example".into()),
+            project_title: "Example".into(),
+            kind: ContentKind::Plugin,
+            version_id: Some("v1".into()),
+            version_number: Some("1.0".into()),
+            filename: "Old-1.0.jar".into(),
+            install_path: "plugins/Old-1.0.jar".into(),
+            sha512: Some(sha512_hex(b"old")),
+            game_versions: vec![],
+            loaders: vec![],
+            dependencies: vec![],
+            installed_at: 1,
+            managed: true,
+            update_available: false,
+        };
+        save_registry(&root, &[record]).unwrap();
+        let bytes = b"new-plugin-bytes".to_vec();
+        let hash = sha512_hex(&bytes);
+        let plan = DownloadPlan {
+            record_id: "modrinth:abc".into(),
+            target: root.join("plugins/New-2.0.jar"),
+            previous_target: Some(root.join("plugins/Old-1.0.jar")),
+            filename: "New-2.0.jar".into(),
+            bytes,
+            hash,
+            new_version_id: "v2".into(),
+            new_version_number: "2.0".into(),
+            project_id: "abc".into(),
+            project_slug: "example".into(),
+            project_title: "Example".into(),
+            kind: ContentKind::Plugin,
+            game_versions: vec![],
+            loaders: vec![],
+            dependencies: vec![],
+        };
+        apply_batch(&root, vec![plan]).unwrap();
+        assert!(!root.join("plugins/Old-1.0.jar").exists());
+        assert_eq!(fs::read(root.join("plugins/New-2.0.jar")).unwrap(), b"new-plugin-bytes");
+        let backups: Vec<_> = fs::read_dir(root.join("plugins"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().to_string();
+                name.starts_with("Old-1.0.jar.bloodmc-backup-")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        let records = load_registry(&root).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].install_path, "plugins/New-2.0.jar");
+        assert_eq!(records[0].filename, "New-2.0.jar");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn datapacks_require_datapack_loader() {
+        let versions = vec![
+            json!({
+                "id": "mod-jar",
+                "version_type": "release",
+                "game_versions": ["1.21.4"],
+                "loaders": ["fabric"],
+                "files": [{"primary": true}]
+            }),
+            json!({
+                "id": "datapack",
+                "version_type": "release",
+                "game_versions": ["1.21.4"],
+                "loaders": ["datapack"],
+                "files": [{"primary": true}]
+            }),
+        ];
+        let chosen = find_compatible_version(&versions, Some("1.21.4"), Some("paper"), ContentKind::Datapack)
+            .and_then(|version| version.get("id"))
+            .and_then(Value::as_str);
+        assert_eq!(chosen, Some("datapack"));
+        let rejected = find_compatible_version(&versions[..1], Some("1.21.4"), Some("paper"), ContentKind::Datapack);
+        assert!(rejected.is_none());
     }
 }

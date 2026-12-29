@@ -2,8 +2,10 @@ use serde_json::{json, Value};
 use std::{
     env,
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::mpsc::{self, Sender, SyncSender},
+    thread,
 };
 
 #[derive(Debug, Clone)]
@@ -26,36 +28,97 @@ pub struct BackendClient {
     next_id: u64,
 }
 
+fn backend_executable_name() -> &'static str {
+    if cfg!(windows) {
+        "bloodmc-backend.exe"
+    } else {
+        "bloodmc-backend"
+    }
+}
+
+fn workspace_dir_from_manifest() -> Option<PathBuf> {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+}
+
+/// Resolves how to start the Blood backend without relying on a build-machine
+/// path. Release builds look for the backend next to the desktop executable
+/// (and in a bundled `backend/` folder); source checkouts fall back to the
+/// workspace layout and finally to `blood run`.
+fn resolve_backend_command() -> Result<(Command, Option<PathBuf>), String> {
+    let desktop_exe_dir = env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+
+    if let Some(configured) = env::var_os("BLOODMC_BACKEND").map(PathBuf::from) {
+        if !configured.is_file() {
+            return Err(format!(
+                "BLOODMC_BACKEND points to a missing file: {}",
+                configured.display()
+            ));
+        }
+        return Ok((Command::new(&configured), Some(configured)));
+    }
+
+    let executable_name = backend_executable_name();
+    let mut executable_candidates = Vec::new();
+    if let Some(directory) = &desktop_exe_dir {
+        executable_candidates.push(directory.join(executable_name));
+        executable_candidates.push(directory.join("backend").join(executable_name));
+        if let Some(parent) = directory.parent() {
+            executable_candidates.push(parent.join("target").join(executable_name));
+            executable_candidates.push(parent.join("target").join("release").join(executable_name));
+        }
+    }
+    if let Some(workspace) = workspace_dir_from_manifest() {
+        executable_candidates.push(workspace.join("target").join(executable_name));
+    }
+    for candidate in &executable_candidates {
+        if candidate.is_file() {
+            return Ok((Command::new(candidate), Some(candidate.clone())));
+        }
+    }
+
+    let mut source_directories = Vec::new();
+    if let Some(directory) = &desktop_exe_dir {
+        source_directories.push(directory.join("backend"));
+        if let Some(parent) = directory.parent() {
+            source_directories.push(parent.join("backend"));
+        }
+    }
+    if let Some(workspace) = workspace_dir_from_manifest() {
+        source_directories.push(workspace.join("backend"));
+    }
+    for directory in source_directories {
+        if directory.join("package.blood").is_file() {
+            let mut command = Command::new("blood");
+            command.arg("run").current_dir(&directory);
+            return Ok((command, None));
+        }
+    }
+
+    Err(format!(
+        "Blood backend executable '{executable_name}' was not found next to BloodMC.exe. Bundle it with the app or set BLOODMC_BACKEND."
+    ))
+}
+
 impl BackendClient {
     pub fn spawn() -> Result<Self, String> {
-        let desktop_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let workspace_dir = desktop_dir
-            .parent()
-            .ok_or_else(|| "Could not resolve workspace directory".to_string())?;
-
-        let configured = env::var_os("BLOODMC_BACKEND").map(PathBuf::from);
-        let executable = configured.unwrap_or_else(|| {
-            workspace_dir
-                .join("target")
-                .join(if cfg!(windows) {
-                    "bloodmc-backend.exe"
-                } else {
-                    "bloodmc-backend"
-                })
-        });
-
-        let mut command = if executable.is_file() {
-            Command::new(executable)
-        } else {
-            let mut blood = Command::new("blood");
-            blood.arg("run").current_dir(workspace_dir.join("backend"));
-            blood
-        };
-
-        let mut child = command
+        let (mut command, executable_path) = resolve_backend_command()?;
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::inherit());
+
+        if env::var_os("BLOODMC_DATA_DIR").is_none() {
+            let base = executable_path.or_else(|| env::current_exe().ok());
+            if let Some(directory) = base.as_deref().and_then(Path::parent) {
+                command.env("BLOODMC_DATA_DIR", directory.join(".bloodmc"));
+            }
+        }
+
+        let mut child = command
             .spawn()
             .map_err(|error| format!("Could not start Blood backend: {error}"))?;
 
@@ -155,6 +218,97 @@ impl BackendClient {
     }
 }
 
+impl Drop for BackendClient {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+enum BackendCommand {
+    Request {
+        method: String,
+        params: Option<Value>,
+        reply: SyncSender<Result<Value, String>>,
+    },
+}
+
+/// Cloneable handle around a dedicated backend worker thread. The blocking
+/// stdin/stdout conversation with the Blood process never runs on the UI
+/// thread: callers `await` the result from a background task.
+#[derive(Clone)]
+pub struct BackendHandle {
+    sender: Sender<BackendCommand>,
+}
+
+impl BackendHandle {
+    pub fn spawn() -> Result<Self, String> {
+        let client = BackendClient::spawn()?;
+        let (sender, receiver) = mpsc::channel::<BackendCommand>();
+        thread::Builder::new()
+            .name("bloodmc-backend".to_string())
+            .spawn(move || {
+                let mut client = client;
+                while let Ok(BackendCommand::Request {
+                    method,
+                    params,
+                    reply,
+                }) = receiver.recv()
+                {
+                    let _ = reply.send(client.request(&method, params));
+                }
+                // Dropping `client` here stops the backend child process.
+            })
+            .map_err(|error| format!("Could not start backend worker thread: {error}"))?;
+        Ok(Self { sender })
+    }
+
+    pub fn request(&self, method: &str, params: Option<Value>) -> Result<Value, String> {
+        let (reply_sender, reply_receiver) = mpsc::sync_channel(1);
+        self.sender
+            .send(BackendCommand::Request {
+                method: method.to_string(),
+                params,
+                reply: reply_sender,
+            })
+            .map_err(|_| "Backend worker is not running.".to_string())?;
+        reply_receiver
+            .recv()
+            .map_err(|_| "Backend worker stopped before answering.".to_string())?
+    }
+
+    pub fn health(&self) -> Result<String, String> {
+        let result = self.request("system.health", None)?;
+        result
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "Backend health response had no status".to_string())
+    }
+
+    pub fn servers(&self) -> Result<Vec<ServerProfile>, String> {
+        let result = self.request("server.list", None)?;
+        parse_server_profiles(&result)
+    }
+
+    pub fn poll_events(&self) -> Result<Vec<BackendEvent>, String> {
+        let result = self.request("system.events.poll", None)?;
+        parse_backend_events(&result)
+    }
+
+    pub fn register_server(
+        &self,
+        name: &str,
+        directory: &str,
+    ) -> Result<ServerProfile, String> {
+        let result = self.request(
+            "server.register",
+            Some(json!({ "name": name, "directory": directory })),
+        )?;
+        parse_server_profile(&result)
+    }
+}
+
 fn parse_backend_events(value: &Value) -> Result<Vec<BackendEvent>, String> {
     let events = value
         .as_array()
@@ -205,16 +359,9 @@ fn parse_server_profile(value: &Value) -> Result<ServerProfile, String> {
     })
 }
 
-impl Drop for BackendClient {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{parse_backend_events, parse_server_profiles, parse_server_profile};
+    use super::{parse_backend_events, parse_server_profile, parse_server_profiles};
     use serde_json::json;
 
     #[test]

@@ -80,19 +80,11 @@ impl AppUpdater {
         let manifest: Value = manifest_response.json()
             .map_err(|error| format!("The update manifest is invalid: {error}"))?;
 
-        let manifest_commit = manifest.get("commit").and_then(Value::as_str)
-            .unwrap_or(&commit).to_string();
-        let sha256 = manifest.get("sha256").and_then(Value::as_str)
-            .ok_or("The update manifest has no SHA-256 checksum.")?.to_ascii_lowercase();
-        if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("The update manifest contains an invalid SHA-256 checksum.".into());
-        }
-        let size = manifest.get("size").and_then(Value::as_u64)
-            .or_else(|| asset.get("size").and_then(Value::as_u64))
-            .ok_or("The update manifest has no executable size.")?;
-        if size == 0 || size > MAX_UPDATE_BYTES {
-            return Err("The update executable has an invalid or unsafe size.".into());
-        }
+        let (manifest_commit, sha256, size) = parse_manifest(
+            &manifest,
+            &commit,
+            asset.get("size").and_then(Value::as_u64),
+        )?;
 
         let executable = std::env::current_exe()
             .map_err(|error| format!("Could not locate the running BloodMC executable: {error}"))?;
@@ -145,6 +137,36 @@ impl AppUpdater {
         launch_windows_swap(&executable, &staged)?;
         Ok(())
     }
+}
+
+/// Validates the update manifest and combines it with the release metadata.
+fn parse_manifest(
+    manifest: &Value,
+    fallback_commit: &str,
+    fallback_size: Option<u64>,
+) -> Result<(String, String, u64), String> {
+    let commit = manifest
+        .get("commit")
+        .and_then(Value::as_str)
+        .unwrap_or(fallback_commit)
+        .to_string();
+    let sha256 = manifest
+        .get("sha256")
+        .and_then(Value::as_str)
+        .ok_or("The update manifest has no SHA-256 checksum.")?
+        .to_ascii_lowercase();
+    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("The update manifest contains an invalid SHA-256 checksum.".into());
+    }
+    let size = manifest
+        .get("size")
+        .and_then(Value::as_u64)
+        .or(fallback_size)
+        .ok_or("The update manifest has no executable size.")?;
+    if size == 0 || size > MAX_UPDATE_BYTES {
+        return Err("The update executable has an invalid or unsafe size.".into());
+    }
+    Ok((commit, sha256, size))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -203,4 +225,46 @@ Remove-Item -LiteralPath $PSCommandPath -Force
         return Err(format!("Could not start the Windows update helper: {error}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_manifest, ps_quote, sha256_hex};
+    use serde_json::json;
+    use std::path::Path;
+
+    #[test]
+    fn hashes_known_sha256_vector() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn quotes_single_quotes_for_powershell() {
+        assert_eq!(
+            ps_quote(Path::new("C:/O'Brien/BloodMC.exe")),
+            "C:/O''Brien/BloodMC.exe"
+        );
+    }
+
+    #[test]
+    fn parses_valid_update_manifest() {
+        let hash = "A".repeat(64);
+        let manifest = json!({ "commit": "abc123", "sha256": hash, "size": 2048 });
+        let (commit, sha256, size) =
+            parse_manifest(&manifest, "fallback", Some(1024)).unwrap();
+        assert_eq!(commit, "abc123");
+        assert_eq!(sha256, "a".repeat(64));
+        assert_eq!(size, 2048);
+    }
+
+    #[test]
+    fn rejects_manifest_with_bad_hash_or_size() {
+        let manifest = json!({ "commit": "abc123", "sha256": "not-a-hash", "size": 2048 });
+        assert!(parse_manifest(&manifest, "fallback", None).is_err());
+        let bad_size = json!({ "sha256": "a".repeat(64), "size": 0 });
+        assert!(parse_manifest(&bad_size, "fallback", None).is_err());
+    }
 }

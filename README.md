@@ -2,7 +2,7 @@
 
 A local-first Minecraft Paper server manager built with **Blood**, **GPUI**, and **MCP**.
 
-> **Status:** BMC-001 implementation in progress. The desktop now has a server-profile registration view, and the Blood backend persists the registry. CI results are the source of truth for build status.
+> **Status:** BMC-001 bootstrap plus server import/creation, Paper build updates, Modrinth content management for plugins and datapacks, and a GitHub-release self-updater are implemented. Server lifecycle/console, backups, and MCP remain planned. CI results are the source of truth for build status.
 
 ## Goals
 
@@ -32,17 +32,20 @@ The desktop process launches the Blood backend as a child process. stdout is res
 - **Blood:** application core, server management, Modrinth integration, MCP transports.
 - **Rust + GPUI:** desktop UI and the minimal process/IPC host needed to launch Blood.
 - **No Node.js, Python, or Java backend.**
-- The BMC-001 server registry is persisted by the Blood backend. Set `BLOODMC_DATA_DIR` to choose its data directory; the default is `.bloodmc` relative to the backend working directory.
+- The server registry is persisted atomically by the Blood backend only when it changes. Set `BLOODMC_DATA_DIR` to choose its data directory; the default is `.bloodmc` next to the backend executable (or next to `BloodMC.exe` when started through `blood run`).
 
-## BMC-001 implementation
+## Implemented features
 
-- GPUI desktop shell with Dashboard, Servers, Plugins, Console, Backups, and Settings navigation.
-- Blood backend using the official Blood JSON-RPC package.
-- Implemented RPC methods: `system.health`, `server.list`, `server.register`, and `server.get`.
-- The Servers view registers and lists profiles through JSON-RPC. Profiles persist between backend launches.
-- The desktop consumes `system.ready`, `system.error`, and `server.registered` events through `system.events.poll`.
-- Registration is metadata-only. BMC-001 does not inspect, start, or modify a Minecraft server.
-- Rust desktop launches the backend and performs health/list requests over newline-delimited JSON-RPC.
+- GPUI desktop shell with Home, Servers, Content, Console, Backups, and Settings navigation. Long pages scroll vertically.
+- Blood backend using the official Blood JSON-RPC package. Implemented RPC methods: `system.health`, `server.list`, `server.register`, `server.get`, and `system.events.poll`.
+- Backend communication runs on a dedicated worker thread, so blocking stdin/stdout RPC never blocks the UI thread. Startup connects asynchronously.
+- Server profiles persist between backend launches. Duplicate directories are rejected case-insensitively and with normalized separators/trailing slashes.
+- Servers view: create a new Paper server in an empty directory from the official Paper API (verified SHA-256 download, rollback cleanup, `eula.txt` with `eula=false`), or scan and import an existing server directory.
+- Existing-server metadata scan detects Paper/Purpur/Spigot/CraftBukkit/Vanilla, Minecraft version, Paper build, plugins, `eula.txt`, `server.properties`, and worlds (`level-name` plus folders containing `level.dat`). Results are cached behind file-size/modification fingerprints.
+- Explicit EULA acceptance writes `eula=true` only after the user confirms.
+- Paper updates download the latest stable build with a fresh API lookup, verify size/SHA-256, keep a `.bloodmc-backup` copy, and restore it on failure.
+- Content page: search Modrinth for plugins and datapacks, install compatible versions (stable releases preferred) and update managed entries with SHA-512 verification, backups, and batch rollback. Plugins and datapacks use separate registry records per world.
+- Settings page: self-updater checks GitHub Releases, validates the update manifest and SHA-256, and swaps the executable through a PowerShell helper while keeping a backup.
 
 ## Development
 
@@ -55,7 +58,7 @@ cargo check --workspace
 cargo run -p bloodmc-desktop
 ~~~
 
-If a compiled backend exists at `target/bloodmc-backend.exe`, the desktop launches it. Otherwise it tries `blood run` from the backend package directory. Set `BLOODMC_BACKEND` to override the executable path.
+The desktop looks for a compiled backend next to the desktop executable (`bloodmc-backend.exe` or `backend/bloodmc-backend.exe`) and in `target/`/`target/release/`. Source checkouts fall back to `blood run` in the backend package directory. Set `BLOODMC_BACKEND` to override the executable path. The release executable does not bundle the backend yet, so provide it or point `BLOODMC_BACKEND` at a build.
 
 ### Blood backend
 
@@ -76,7 +79,7 @@ Blood's Windows target is still experimental. The CI currently checks the Blood 
 - Destructive operations require explicit confirmation.
 - Plugin updates must verify project/version compatibility and create a backup before replacing files.
 - HTTP MCP defaults to `127.0.0.1`; remote exposure requires deliberate authentication and security configuration.
-- BMC-001 does not modify real Minecraft servers.
+- Creating a Paper server, importing metadata, updating Paper, and installing content only touch the server directory the user selected and confirmed as stopped. Console/process control and backups are not implemented yet.
 
 ## Roadmap
 

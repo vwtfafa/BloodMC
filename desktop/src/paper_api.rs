@@ -8,7 +8,7 @@ use std::{
     cmp::Ordering,
     collections::HashMap,
     sync::Mutex,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const API_BASE: &str = "https://fill.papermc.io/v3";
@@ -60,37 +60,32 @@ impl PaperApi {
     }
 
     pub fn builds(&self, version: &str) -> Result<Vec<PaperBuild>, String> {
-        if version.is_empty()
-            || !version
-                .chars()
-                .all(|character| character.is_ascii_digit() || character == '.')
-        {
-            return Err("Invalid Minecraft version.".to_string());
-        }
+        self.builds_with_cache(version, true)
+    }
+
+    /// Fetches the build list without consulting the browsing cache. Update
+    /// actions use this so a freshly published build is never hidden by a
+    /// stale cached list.
+    fn builds_fresh(&self, version: &str) -> Result<Vec<PaperBuild>, String> {
+        self.builds_with_cache(version, false)
+    }
+
+    fn builds_with_cache(&self, version: &str, use_cache: bool) -> Result<Vec<PaperBuild>, String> {
+        validate_version(version)?;
         let path = format!("projects/paper/versions/{version}/builds");
-        let value = self.get_json(&path, Duration::from_secs(120))?;
+        let value = if use_cache {
+            self.get_json(&path, Duration::from_secs(120))?
+        } else {
+            self.fetch_json(&path)?
+        };
         parse_builds(&value)
     }
 
     /// Re-fetches a selected build without using the browsing cache.
     pub fn resolve_build(&self, version: &str, build: u64) -> Result<PaperBuild, String> {
-        if version.is_empty()
-            || !version
-                .chars()
-                .all(|character| character.is_ascii_digit() || character == '.')
-        {
-            return Err("Invalid Minecraft version.".to_string());
-        }
+        validate_version(version)?;
         let path = format!("projects/paper/versions/{version}/builds/{build}");
-        let url = format!("{API_BASE}/{path}");
-        let value = self
-            .client
-            .get(url)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .and_then(reqwest::blocking::Response::json::<Value>)
-            .map_err(|error| format!("Paper API request failed: {error}"))?;
+        let value = self.fetch_json(&path)?;
         parse_build(&value)
     }
 
@@ -139,64 +134,26 @@ impl PaperApi {
         }
 
         let jar_path = directory.join(file_name);
-        let temp_path = directory.join(format!(".{file_name}.bloodmc-download"));
-        let mut response = self
-            .client
-            .get(download_url)
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .map_err(|error| format!("Paper download failed: {error}"))?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-            .map_err(|error| format!("Could not create temporary JAR: {error}"))?;
-        if let Err(error) = std::io::copy(&mut response, &mut output) {
+        let suffix = unique_suffix();
+        let temp_path = directory.join(format!(".{file_name}.{suffix}.bloodmc-download"));
+        download_verified(
+            &self.client,
+            download_url,
+            &build.download.sha256,
+            build.download.size,
+            &temp_path,
+        )
+        .map_err(|error| format!("Paper download failed: {error}"))?;
+
+        if let Err(error) = fs::rename(&temp_path, &jar_path) {
             let _ = fs::remove_file(&temp_path);
-            return Err(format!("Could not write Paper download: {error}"));
+            return Err(format!("Could not install verified Paper JAR: {error}"));
         }
-        output
-            .flush()
-            .map_err(|error| format!("Could not flush Paper download: {error}"))?;
-        drop(output);
-
-        let metadata = fs::metadata(&temp_path)
-            .map_err(|error| format!("Could not inspect downloaded JAR: {error}"))?;
-        if let Some(expected_size) = build.download.size {
-            if metadata.len() != expected_size {
-                let _ = fs::remove_file(&temp_path);
-                return Err(format!(
-                    "Paper download size mismatch: expected {expected_size} bytes, got {}.",
-                    metadata.len()
-                ));
-            }
-        }
-
-        let mut file = File::open(&temp_path)
-            .map_err(|error| format!("Could not verify downloaded JAR: {error}"))?;
-        let mut hasher = Sha256::new();
-        let mut buffer = [0_u8; 64 * 1024];
-        loop {
-            let read = file
-                .read(&mut buffer)
-                .map_err(|error| format!("Could not read downloaded JAR: {error}"))?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buffer[..read]);
-        }
-        let actual_hash = sha256_hex(&hasher.finalize());
-        if !actual_hash.eq_ignore_ascii_case(&build.download.sha256) {
-            let _ = fs::remove_file(&temp_path);
-            return Err("Paper download failed SHA-256 verification; the server JAR was not installed.".to_string());
-        }
-
-        fs::rename(&temp_path, &jar_path)
-            .map_err(|error| format!("Could not install verified Paper JAR: {error}"))?;
 
         let eula_path = directory.join("eula.txt");
-        let eula_temp = directory.join(".eula.txt.bloodmc-tmp");
+        let eula_temp = directory.join(format!(".eula.txt.{suffix}.bloodmc-tmp"));
         if let Err(error) = fs::write(&eula_temp, "# By changing the setting below to TRUE you are indicating your agreement to the EULA (https://aka.ms/MinecraftEULA).\neula=false\n") {
+            let _ = fs::remove_file(&eula_temp);
             let _ = fs::remove_file(&jar_path);
             return Err(format!("Could not create EULA file: {error}"));
         }
@@ -223,7 +180,7 @@ impl PaperApi {
         {
             return Err("The installed server JAR name is invalid.".to_string());
         }
-        let latest = self.builds(version)?
+        let latest = self.builds_fresh(version)?
             .into_iter()
             .find(|build| build.channel.eq_ignore_ascii_case("STABLE"))
             .ok_or_else(|| "No stable Paper build is currently available.".to_string())?;
@@ -246,43 +203,21 @@ impl PaperApi {
         if !target.is_file() {
             return Err("The installed Paper JAR could not be found; scan the server again.".to_string());
         }
-        let temp = directory.join(format!(".{jar_name}.bloodmc-update"));
-        let backup = directory.join(format!("{jar_name}.bloodmc-backup"));
-        if backup.exists() {
-            return Err(format!("A backup already exists at {}. Move it before updating again.", backup.display()));
-        }
-        let mut response = self.client.get(url).send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .map_err(|error| format!("Paper update download failed: {error}"))?;
-        let mut output = OpenOptions::new().write(true).create_new(true).open(&temp)
-            .map_err(|error| format!("Could not create update file: {error}"))?;
-        if let Err(error) = std::io::copy(&mut response, &mut output) {
-            let _ = fs::remove_file(&temp);
-            return Err(format!("Could not write Paper update: {error}"));
-        }
-        output.flush().map_err(|error| format!("Could not flush Paper update: {error}"))?;
-        drop(output);
-
-        let metadata = fs::metadata(&temp).map_err(|error| format!("Could not inspect update file: {error}"))?;
-        if let Some(expected) = fresh.download.size {
-            if metadata.len() != expected {
-                let _ = fs::remove_file(&temp);
-                return Err(format!("Paper update size mismatch: expected {expected}, got {}.", metadata.len()));
-            }
-        }
-        let mut file = File::open(&temp).map_err(|error| format!("Could not verify update file: {error}"))?;
-        let mut hasher = Sha256::new();
-        let mut buffer = [0_u8; 64 * 1024];
-        loop {
-            let read = file.read(&mut buffer).map_err(|error| format!("Could not read update file: {error}"))?;
-            if read == 0 { break; }
-            hasher.update(&buffer[..read]);
-        }
-        let actual = sha256_hex(&hasher.finalize());
-        if !actual.eq_ignore_ascii_case(&fresh.download.sha256) {
-            let _ = fs::remove_file(&temp);
-            return Err("Paper update failed SHA-256 verification; installed JAR was not changed.".to_string());
-        }
+        let suffix = unique_suffix();
+        let temp = directory.join(format!(".{jar_name}.{suffix}.bloodmc-update"));
+        // Keep every update rollback file: include the previous build and a
+        // timestamp so consecutive updates never block on an existing backup.
+        let backup = directory.join(format!(
+            "{jar_name}.build-{installed_build}.bloodmc-backup-{suffix}"
+        ));
+        download_verified(
+            &self.client,
+            url,
+            &fresh.download.sha256,
+            fresh.download.size,
+            &temp,
+        )
+        .map_err(|error| format!("Paper update download failed: {error}"))?;
 
         fs::rename(&target, &backup)
             .map_err(|error| { let _ = fs::remove_file(&temp); format!("Could not back up current JAR: {error}") })?;
@@ -300,6 +235,17 @@ impl PaperApi {
         Ok(fresh)
     }
 
+    fn fetch_json(&self, path: &str) -> Result<Value, String> {
+        let url = format!("{API_BASE}/{path}");
+        self.client
+            .get(url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::json::<Value>)
+            .map_err(|error| format!("Paper API request failed: {error}"))
+    }
+
     fn get_json(&self, path: &str, ttl: Duration) -> Result<Value, String> {
         {
             let cache = self
@@ -313,15 +259,7 @@ impl PaperApi {
             }
         }
 
-        let url = format!("{API_BASE}/{path}");
-        let value = self
-            .client
-            .get(url)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .and_then(reqwest::blocking::Response::json::<Value>)
-            .map_err(|error| format!("Paper API request failed: {error}"))?;
+        let value = self.fetch_json(path)?;
 
         let mut cache = self
             .cache
@@ -336,6 +274,104 @@ impl PaperApi {
         );
         Ok(value)
     }
+}
+
+fn validate_version(version: &str) -> Result<(), String> {
+    if version.is_empty()
+        || !version
+            .chars()
+            .all(|character| character.is_ascii_digit() || character == '.')
+    {
+        return Err("Invalid Minecraft version.".to_string());
+    }
+    Ok(())
+}
+
+fn unique_suffix() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+/// Streams a download into a uniquely named temporary file, enforces the
+/// published size when available, and verifies the SHA-256 checksum. Any
+/// failure removes the temporary file so a later retry can start cleanly.
+fn download_verified(
+    client: &reqwest::blocking::Client,
+    url: reqwest::Url,
+    expected_sha256: &str,
+    expected_size: Option<u64>,
+    temp_path: &Path,
+) -> Result<(), String> {
+    let mut response = client
+        .get(url)
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|error| format!("request failed: {error}"))?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp_path)
+        .map_err(|error| format!("could not create temporary file: {error}"))?;
+    if let Err(error) = std::io::copy(&mut response, &mut output) {
+        drop(output);
+        let _ = fs::remove_file(temp_path);
+        return Err(format!("could not write download: {error}"));
+    }
+    if let Err(error) = output.flush() {
+        drop(output);
+        let _ = fs::remove_file(temp_path);
+        return Err(format!("could not flush download: {error}"));
+    }
+    drop(output);
+
+    let metadata = match fs::metadata(temp_path) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            let _ = fs::remove_file(temp_path);
+            return Err(format!("could not inspect downloaded file: {error}"));
+        }
+    };
+    if let Some(expected) = expected_size {
+        if metadata.len() != expected {
+            let _ = fs::remove_file(temp_path);
+            return Err(format!(
+                "size mismatch: expected {expected} bytes, got {}",
+                metadata.len()
+            ));
+        }
+    }
+
+    let actual = match sha256_file(temp_path) {
+        Ok(hash) => hash,
+        Err(error) => {
+            let _ = fs::remove_file(temp_path);
+            return Err(error);
+        }
+    };
+    if !actual.eq_ignore_ascii_case(expected_sha256) {
+        let _ = fs::remove_file(temp_path);
+        return Err("SHA-256 verification failed; nothing was changed".to_string());
+    }
+    Ok(())
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path)
+        .map_err(|error| format!("could not open downloaded file for verification: {error}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| format!("could not read downloaded file: {error}"))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(sha256_hex(&hasher.finalize()))
 }
 
 fn parse_versions(value: &Value) -> Result<Vec<String>, String> {
