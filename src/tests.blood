@@ -92,6 +92,32 @@ test "jar names identify the server" {
     assert (history.build ?? 0) == 232
 }
 
+test "version marker and log banner identify a generic server.jar" {
+    let .Some(marker) = parse_version_marker("26.4.1:93\n") else { assert false
+        return }
+    assert (marker.version ?? "") == "26.4.1"
+    assert (marker.build ?? 0) == 93
+    let banner_line = "[17:21:17] [Server thread/INFO]: This server is running Paper version 26.4.1-93-main@287332f (2026-12-27T15:04:23Z) (Implementing API version 26.4.1.build.93-beta)"
+    let .Some(banner) = detect_log_banner(banner_line) else { assert false
+        return }
+    assert banner.server_type == "Paper"
+    assert (banner.version ?? "") == "26.4.1"
+    assert (banner.build ?? 0) == 93
+    assert detect_log_banner("nothing here").is_none()
+    assert parse_version_marker("   ").is_none()
+}
+
+test "scan reads the setup version marker for a generic server.jar" {
+    provide { std.sys.MemFs } {
+        put("srv-marker/server.properties", "level-name=world\n")?
+        put("srv-marker/server.jar", "not a zip")?
+        put("srv-marker/server.jar.version", "26.4.1:93\n")?
+        let found = scan_server("srv-marker")?
+        assert (found.minecraft_version ?? "") == "26.4.1"
+        assert (found.paper_build ?? 0) == 93
+    }
+}
+
 test "server scan reads the configured world, the eula and the history" {
     provide { std.sys.MemFs } {
         put("srv/server.properties", "level-name=survival\n")?
