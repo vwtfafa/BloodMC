@@ -216,6 +216,15 @@ pub fn parse_record(value: std.json.Value) -> ContentRecord fails { Fail } {
     }
 }
 
+/// A single malformed/old record is skipped instead of aborting the whole inventory.
+priv fn parse_record_lenient(value: std.json.Value) -> Option<ContentRecord> {
+    try {
+        Option<ContentRecord>.Some(parse_record(value)?)
+    } catch { Fail { .. } =>
+        Option<ContentRecord>.None
+    }
+}
+
 pub fn load_content_registry(root: str) -> Vec<ContentRecord> needs { std.sys.Fs } fails { Fail } {
     let path = registry_path(root)
     let records: Vec<ContentRecord> = []
@@ -226,7 +235,7 @@ pub fn load_content_registry(root: str) -> Vec<ContentRecord> needs { std.sys.Fs
     if !items.is_array() { fail failure("Managed-content registry has no items array.") }
     for i in 0..items.len() {
         let .Some(item) = items.at_view(i) else { continue }
-        records.push(parse_record(item)?)
+        if parse_record_lenient(item) is .Some(record) { records.push(record) }
     }
     records
 }

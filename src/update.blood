@@ -116,9 +116,11 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             let name: str = s.import_name.trim().clone()
             let directory: str = s.import_directory.trim().clone()
             if name.is_empty() || directory.is_empty() {
-                s.detail = "Enter both a server name and a directory."
+                s.paper_message = "Enter both a server name and a directory."
+                s.detail = s.paper_message.clone()
                 return .None
             }
+            s.paper_message = "Registering profile..."
             return .Some(.Register { name, directory })
         }
         .ConfirmUpdateStop => s.update_confirmed_stopped = !s.update_confirmed_stopped
@@ -368,8 +370,10 @@ pub fn apply(mut s: State, move done: Done) {
                 set_servers(mut s, servers.view_of())
                 s.import_name = ""
                 s.import_directory = ""
-                s.detail = "Server profile registered. No server files were changed."
+                s.paper_message = "Server profile registered. No server files were changed."
+                s.detail = s.paper_message.clone()
             } else {
+                s.paper_message = "Registration failed: $error"
                 s.detail = error
             }
         }

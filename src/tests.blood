@@ -147,6 +147,16 @@ test "content registry round trips managed records" {
     }
 }
 
+test "content registry skips malformed records instead of failing" {
+    provide { std.sys.MemFs } {
+        let json = "{\"schema_version\":1,\"items\":[{\"id\":\"modrinth:ok\",\"filename\":\"ok.jar\",\"install_path\":\"plugins/ok.jar\",\"kind\":\"plugin\"},{}]}"
+        put("reg/.bloodmc/managed-content.json", json)?
+        let loaded = load_content_registry("reg")?
+        assert loaded.len() == 1
+        assert loaded[0].id == "modrinth:ok"
+    }
+}
+
 test "inventory lists unmanaged content and drops stale records" {
     provide { std.sys.MemFs } {
         put("srv/plugins/Other.jar", "x")?
