@@ -42,6 +42,10 @@ pub enum Job {
     Import { name: str, directory: str },
     Register { name: str, directory: str },
     ScanServer { directory: str },
+    StartServer { directory: str },
+    StopServer { directory: str, force: bool },
+    ConsoleCommand { directory: str, command: str },
+    ConsolePoll { directory: str },
     UpdatePaper { directory: str, version: str, build: u64, jar: str },
     AcceptEula { directory: str },
     Scan { directory: str },
@@ -63,6 +67,10 @@ pub enum Done {
     Imported { directory: str, metadata: Option<ServerMetadata>, servers: Vec<ServerProfile>, error: str },
     Registered { servers: Vec<ServerProfile>, error: str },
     ServerScanned { directory: str, metadata: Option<ServerMetadata>, error: str },
+    ServerStarted { directory: str, pid: u32, error: str },
+    ServerStopped { directory: str, error: str },
+    ConsoleCommandSent { directory: str, error: str },
+    ConsoleLines { directory: str, lines: Vec<str>, running: bool, exit_code: u64, error: str },
     PaperUpdated { build: u64, metadata: Option<ServerMetadata>, error: str },
     Eula { error: str },
     Scanned { directory: str, items: Vec<InstalledContent>, error: str },
@@ -97,6 +105,11 @@ pub enum Msg {
     AcceptEula,
     SelectServer { directory: str },
     ScanServer { directory: str },
+    ConsoleSelect { directory: str },
+    ConsoleInput { value: str },
+    ConsoleStart,
+    ConsoleStop { force: bool },
+    ConsoleSend,
     ConfirmContentStop,
     Scan,
     Kind { kind: ContentKind },
@@ -144,6 +157,15 @@ pub struct State {
     pub app_loading: bool = false
     pub app_message: str = "Check GitHub for the newest BloodMC build."
     pub update: Option<UpdateInfo> = .None
+    /// Live console (BMC-004).
+    pub console_directory: str = ""
+    pub console_lines: Vec<str> = []
+    pub console_input: str = ""
+    pub console_running: bool = false
+    pub console_exit_code: u64 = 0
+    pub console_busy: bool = false
+    pub console_poll_inflight: bool = false
+    pub console_message: str = "Start a server to see its live console."
     /// Jobs sent to the worker that have not answered yet.
     pub pending: u64 = 0
     pub polling: bool = false

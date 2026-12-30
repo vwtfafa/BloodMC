@@ -466,6 +466,71 @@ priv fn settings_page(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn console_page(s: State, mut v: ui.View<Msg>) {
+    let panel = surface(mut v, 0x1d171b, 0x453039)
+    v.col("console", card(panel, 16.0, 12.0)) { mut v =>
+        label(mut v, "title", "Server console", 0xffffff, 18.0)
+        para(mut v, "intro", "Start a server launched by BloodMC, watch its live log and send commands. Only processes started here can be stopped here.", 0x9296a8, 13.0, 100)
+
+        if s.servers.is_empty() {
+            label(mut v, "none", "No server registered yet. Add or import one on the Servers page.", 0xffc0ca, 14.0)
+            let primary = accent(mut v)
+            v.button_styled("go-servers", "Open Servers", primary, Msg.Nav { page: Page.Servers })
+        } else {
+            label(mut v, "pick-label", "SERVER", 0xa6a9ba, 12.0)
+            v.row("selector", ui.Box { gap: 8.0 }) { mut v =>
+                for i in 0..s.servers.len() {
+                    let selected = s.console_directory == s.servers[i].directory
+                    let style = button_style(mut v, if selected { 0xa8213a } else { 0x292b38 }, 0x49303a, 0xffffff)
+                    v.row_ix(i, ui.Box {}) { mut v =>
+                        v.button_styled("b", s.servers[i].name, style, Msg.ConsoleSelect { directory: s.servers[i].directory.clone() })
+                    }
+                }
+            }
+
+            v.row("status-row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                let status_text: str = if s.console_busy { "● Working…" }
+                    else if s.console_running { "● Running" }
+                    else { "● Stopped" }
+                let status_color: u32 = if s.console_busy { 0xe4c17a }
+                    else if s.console_running { 0x9be0ad }
+                    else { 0xffb4c0 }
+                label(mut v, "status", status_text, status_color, 14.0)
+                let go = green(mut v)
+                v.button_styled("start", if s.console_busy { "Please wait…" } else { "Start" }, go, Msg.ConsoleStart)
+                let stop = quiet(mut v)
+                v.button_styled("stop", "Stop (graceful)", stop, Msg.ConsoleStop { force: false })
+                let kill = accent(mut v)
+                v.button_styled("kill", "Force stop", kill, Msg.ConsoleStop { force: true })
+            }
+
+            if !s.console_message.is_empty() {
+                para(mut v, "message", s.console_message, 0xe3a9b5, 13.0, 100)
+            }
+
+            let out_bg = fill(mut v, 0x120f13)
+            let line_style = ink(mut v, 0xc9d1d9, 12.0)
+            v.scroll("console-out", ui.Box { style: out_bg, h: .Fixed { pt: 380.0 }, gap: 1.0, pad: ui.Insets.all(10.0) }) { mut v =>
+                if s.console_lines.is_empty() {
+                    label(mut v, "empty", "No log lines yet. Start the server, or select it to load the tail of .bloodmc/console.log.", 0x6f7282, 12.0)
+                } else {
+                    v.col("lines", ui.Box { gap: 1.0 }) { mut v =>
+                        for i in 0..s.console_lines.len() {
+                            v.row_ix(i, ui.Box {}) { mut v =>
+                                v.text("l", s.console_lines[i], line_style)
+                            }
+                        }
+                    }
+                }
+            }
+
+            input(mut v, "console-command", "Command, e.g. list · say Hello · stop", s.console_input, { move value => Msg.ConsoleInput { value } })
+            let send = accent(mut v)
+            v.button_styled("send", "Send command", send, Msg.ConsoleSend)
+        }
+    }
+}
+
 priv fn placeholder_page(s: State, mut v: ui.View<Msg>) {
     let panel = surface(mut v, 0x1d171b, 0x453039)
     let console = s.page == .Console
@@ -500,7 +565,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     .Home => home_page(s, mut v)
                     .Servers => servers_page(s, mut v)
                     .Content => content_page(s, mut v)
-                    .Console => placeholder_page(s, mut v)
+                    .Console => console_page(s, mut v)
                     .Backups => placeholder_page(s, mut v)
                     .Settings => settings_page(s, mut v)
                 }

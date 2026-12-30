@@ -61,8 +61,35 @@ priv fn pick_folder() -> str needs { std.sys.Process } fails { Fail } {
 }
 
 /// Runs one job to completion. Failures travel back inside the answer.
-pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn run_job(
+    dir: str,
+    temp: str,
+    java_exe: str,
+    mut manager: ServerManager,
+    move job: Job,
+) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     match move job {
+        .StartServer { directory } => try {
+            let metadata = scan_server(directory)?
+            let .Some(jar) = metadata.jar_name else {
+                fail failure("Could not detect the server JAR (version/JAR name). Scan/import it first.")
+            }
+            let pid = start_server(mut manager, directory, jar, java_exe, 2048)?
+            .ServerStarted { directory, pid, error: "" }
+        } catch { Fail { msg } => .ServerStarted { directory, pid: 0, error: msg } }
+        .StopServer { directory, force } => try {
+            stop_server(mut manager, directory, force)?
+            .ServerStopped { directory, error: "" }
+        } catch { Fail { msg } => .ServerStopped { directory, error: msg } }
+        .ConsoleCommand { directory, command } => try {
+            send_command(mut manager, directory, command)?
+            .ConsoleCommandSent { directory, error: "" }
+        } catch { Fail { msg } => .ConsoleCommandSent { directory, error: msg } }
+        .ConsolePoll { directory } => {
+            let (running, code) = refresh_server(mut manager, directory)
+            let lines = console_log_tail(console_log_path(directory))
+            .ConsoleLines { directory, lines, running, exit_code: code, error: "" }
+        }
         .ChooseFolder { create } => try {
             .Folder { create, path: pick_folder()?, error: "" }
         } catch { Fail { msg } => .Folder { create, path: "", error: msg } }
@@ -142,10 +169,19 @@ pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, s
 }
 
 /// The background thread: runs jobs one after another until the window closes.
-/// `std.sys.Env` cannot be used on this thread, so `temp` is read by the caller.
-pub fn work(dir: str, temp: str, jobs: std.sync.Channel<Job>, results: std.sync.Channel<Done>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+/// `std.sys.Env` cannot be used on this thread, so `temp`/`java_exe` are read by the caller.
+pub fn work(
+    dir: str,
+    temp: str,
+    java_exe: str,
+    jobs: std.sync.Channel<Job>,
+    results: std.sync.Channel<Done>,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let manager = manager_new()
     while true {
-        let job = try { jobs.recv()? } catch { _e => return }
-        let _ = results.try_send(run_job(dir, temp, move job))
+        let job = try { jobs.recv()? } catch { _e => break }
+        let done = run_job(dir, temp, java_exe.clone(), mut manager, move job)
+        let _ = results.try_send(done)
     }
+    shutdown_all(move manager)
 }

@@ -40,6 +40,15 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
         .Nav { page } => {
             s.page = page
             s.version_menu_open = false
+            if page == Page.Console {
+                if s.console_directory.is_empty() && s.servers.len() > 0 {
+                    s.console_directory = s.servers[0].directory.clone()
+                }
+                if !s.console_directory.is_empty() {
+                    s.console_poll_inflight = false
+                    return .Some(.ConsolePoll { directory: s.console_directory.clone() })
+                }
+            }
         }
         .CreateName { value } => s.create_name = value
         .CreateDirectory { value } => s.create_directory = value
@@ -176,6 +185,38 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             s.installed = []
             s.selected_ids = []
             s.content_message = "Server selected. Scan its content to refresh the inventory."
+        }
+        .ConsoleSelect { directory } => {
+            s.console_directory = directory.clone()
+            s.console_lines = []
+            s.console_running = false
+            s.console_exit_code = 0
+            s.console_poll_inflight = false
+            s.console_message = "Loading console..."
+            return .Some(.ConsolePoll { directory })
+        }
+        .ConsoleInput { value } => s.console_input = value
+        .ConsoleStart => {
+            if s.console_busy { return .None }
+            if s.console_directory.is_empty() {
+                s.console_message = "Select a server first."
+                return .None
+            }
+            s.console_busy = true
+            s.console_message = "Starting server..."
+            return .Some(.StartServer { directory: s.console_directory.clone() })
+        }
+        .ConsoleStop { force } => {
+            if s.console_busy || s.console_directory.is_empty() { return .None }
+            s.console_busy = true
+            s.console_message = if force { "Force-stopping server..." } else { "Sending graceful stop..." }
+            return .Some(.StopServer { directory: s.console_directory.clone(), force })
+        }
+        .ConsoleSend => {
+            let command = s.console_input.trim().clone()
+            if command.is_empty() || s.console_directory.is_empty() { return .None }
+            s.console_input = ""
+            return .Some(.ConsoleCommand { directory: s.console_directory.clone(), command })
         }
         .ScanServer { directory } => {
             if s.paper_loading { return .None }
@@ -395,6 +436,45 @@ pub fn apply(mut s: State, move done: Done) {
             s.metadata = .Some(found)
             s.metadata_directory = .Some(directory)
             s.paper_message = "Scan complete. $summary"
+        }
+        .ServerStarted { directory, pid, error } => {
+            s.console_busy = false
+            if error.is_empty() {
+                s.console_directory = directory
+                s.console_running = true
+                s.console_exit_code = 0
+                s.console_poll_inflight = false
+                s.console_message = if pid > 0 { "Server running (PID $pid)." } else { "Server running." }
+            } else {
+                s.console_message = "Start failed: $error"
+            }
+        }
+        .ServerStopped { directory: _, error } => {
+            s.console_busy = false
+            s.console_running = false
+            s.console_poll_inflight = false
+            if error.is_empty() { s.console_message = "Server stopped." }
+            else { s.console_message = "Stop failed: $error" }
+        }
+        .ConsoleCommandSent { directory: _, error } => {
+            if !error.is_empty() { s.console_message = "Command failed: $error" }
+        }
+        .ConsoleLines { directory, lines, running, exit_code, error } => {
+            s.console_poll_inflight = false
+            if directory == s.console_directory {
+                s.console_lines = lines
+                s.console_running = running
+                s.console_exit_code = exit_code
+                if !error.is_empty() {
+                    s.console_message = error
+                } else if !running && exit_code != 0 {
+                    s.console_message = "Server exited with code $exit_code."
+                } else if !running {
+                    s.console_message = "Server is stopped. Start it with the button above."
+                } else {
+                    s.console_message = ""
+                }
+            }
         }
         .PaperUpdated { build, metadata, error } => {
             s.paper_loading = false
