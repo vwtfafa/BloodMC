@@ -315,6 +315,86 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             s.app_message = "Downloading and verifying BloodMC.exe..."
             return .Some(.InstallApp { update })
         }
+        .SelectBackupServer { server_id, name, directory } => {
+            if s.backups_loading {
+                s.backups_message = "Wait for the running backup operation to finish before switching servers."
+                return .None
+            }
+            s.backups_server_id = .Some(server_id)
+            s.backups_server_name = name.clone()
+            s.backups_directory = directory.clone()
+            s.backups = []
+            s.restore_path = ""
+            s.restore_name = ""
+            s.backups_loading = true
+            s.backups_message = "Loading backups for ${name}..."
+            return .Some(.ListBackups { server_id, server_name: name })
+        }
+        .RefreshBackups => {
+            if s.backups_loading { return .None }
+            let .Some(server_id) = s.backups_server_id else {
+                s.backups_message = "Select a server first."
+                return .None
+            }
+            s.backups_loading = true
+            s.backups_message = "Refreshing the backup list..."
+            return .Some(.ListBackups { server_id, server_name: s.backups_server_name.clone() })
+        }
+        .BackupLabel { value } => s.backup_label = value
+        .CreateBackup => {
+            if s.backups_loading { return .None }
+            let .Some(server_id) = s.backups_server_id else {
+                s.backups_message = "Select a server before creating a backup."
+                return .None
+            }
+            if s.backups_directory.trim().is_empty() {
+                s.backups_message = "The selected server profile has no directory set."
+                return .None
+            }
+            s.backups_loading = true
+            s.backups_message = "Creating the ZIP backup; large worlds can take a while..."
+            return .Some(.CreateBackup {
+                server_id,
+                server_name: s.backups_server_name.clone(),
+                directory: s.backups_directory.clone(),
+                label: s.backup_label.clone(),
+            })
+        }
+        .AskRestore { path, file_name } => {
+            if s.backups_loading { return .None }
+            s.restore_path = path
+            s.restore_name = file_name
+        }
+        .CancelRestore => {
+            s.restore_path = ""
+            s.restore_name = ""
+        }
+        .ConfirmRestore => {
+            if s.backups_loading { return .None }
+            if s.restore_path.is_empty() {
+                s.backups_message = "Choose a backup archive to restore first."
+                return .None
+            }
+            let .Some(server_id) = s.backups_server_id else {
+                s.backups_message = "Select a server before restoring a backup."
+                return .None
+            }
+            if s.backups_directory.trim().is_empty() {
+                s.backups_message = "The selected server profile has no directory set."
+                return .None
+            }
+            let backup_path = s.restore_path.clone()
+            s.restore_path = ""
+            s.restore_name = ""
+            s.backups_loading = true
+            s.backups_message = "Restoring files; an automatic pre-restore backup is created first..."
+            return .Some(.RestoreBackup {
+                server_id,
+                server_name: s.backups_server_name.clone(),
+                directory: s.backups_directory.clone(),
+                backup_path,
+            })
+        }
     }
     .None
 }
@@ -584,6 +664,47 @@ pub fn apply(mut s: State, move done: Done) {
                 s.quit = true
             } else {
                 s.app_message = "Update failed safely: $error"
+            }
+        }
+        .BackupsListed { server_id, folder, backups, error } => {
+            s.backups_loading = false
+            let current_id = s.backups_server_id ?? 0
+            if server_id != current_id {
+                s.backups_message = "A backup list for another server arrived; select this server again."
+                return
+            }
+            if error.is_empty() {
+                let count = backups.len()
+                s.backups = backups
+                s.backups_message = if count == 0 {
+                    "No ZIP backups in this server's backup folder yet."
+                } else {
+                    "Found $count backup(s) in $folder. Newest first."
+                }
+            } else {
+                s.backups_message = "Could not list backups: $error"
+            }
+        }
+        .BackupCreated { server_id, backups, backup_path, error } => {
+            s.backups_loading = false
+            let current_id = s.backups_server_id ?? 0
+            if server_id != current_id { return }
+            s.backups = backups
+            if error.is_empty() {
+                s.backups_message = "Backup created at $backup_path. Every restore keeps an automatic pre-restore copy."
+            } else {
+                s.backups_message = "Backup failed: $error"
+            }
+        }
+        .BackupRestored { server_id, backups, error } => {
+            s.backups_loading = false
+            let current_id = s.backups_server_id ?? 0
+            if server_id != current_id { return }
+            s.backups = backups
+            if error.is_empty() {
+                s.backups_message = "Restore completed. The automatic pre-restore safety backup stays in the backup folder."
+            } else {
+                s.backups_message = "Restore failed: $error The pre-restore safety backup was kept and can be restored to undo."
             }
         }
     }

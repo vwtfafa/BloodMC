@@ -531,15 +531,111 @@ priv fn console_page(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn placeholder_page(s: State, mut v: ui.View<Msg>) {
+priv fn backup_size_text(size: u64) -> str {
+    if size >= 1_073_741_824 {
+        "${size / 1_073_741_824} GB"
+    } else if size >= 1_048_576 {
+        "${size / 1_048_576} MB"
+    } else if size >= 1024 {
+        "${size / 1024} KB"
+    } else {
+        "$size B"
+    }
+}
+
+priv fn backup_time_text(seconds: i64) -> str {
+    if seconds <= 0 {
+        "time unknown"
+    } else {
+        let stamp = std.time.Timestamp { ns: seconds * 1_000_000_000 }
+        std.time.format_rfc3339(stamp)
+    }
+}
+
+/// BMC-007: per-server ZIP backups, listing and confirmed restore.
+priv fn backups_page(s: State, mut v: ui.View<Msg>) {
     let panel = surface(mut v, 0x1d171b, 0x453039)
-    let console = s.page == .Console
-    v.col("placeholder", card(panel, 20.0, 12.0)) { mut v =>
-        label(mut v, "title", if console { "Live console is coming with Minecraft Core" } else { "Backups are not available yet" }, 0xffffff, 18.0)
-        label(mut v, "description", page_description(s.page), 0xa6a9ba, 14.0)
-        para(mut v, "text", if console { "BloodMC will show real server output and lifecycle controls here once the process manager (BMC-004) is implemented. No simulated console is shown." } else { "Backup creation and restore workflows are planned for BMC-007. Your server files are not changed from this page." }, 0x9296a8, 14.0, 95)
-        let primary = accent(mut v)
-        v.button_styled("open-servers", "Open servers", primary, Msg.Nav { page: .Servers })
+
+    v.col("intro", card(panel, 16.0, 12.0)) { mut v =>
+        label(mut v, "title", "Server backups", 0xffffff, 18.0)
+        para(mut v, "intro", "Create ZIP snapshots of a registered server and restore them. Every restore first writes an automatic pre-restore safety backup. Stop the Minecraft server before restoring so no world file is locked or half-written.", 0x9296a8, 13.0, 100)
+        if s.servers.is_empty() {
+            label(mut v, "none", "No server registered yet. Add or import one on the Servers page.", 0xffc0ca, 14.0)
+            let primary = accent(mut v)
+            v.button_styled("go-servers", "Open Servers", primary, Msg.Nav { page: Page.Servers })
+        } else {
+            label(mut v, "pick-label", "SERVER", 0xa6a9ba, 12.0)
+            v.row("selector", ui.Box { gap: 8.0 }) { mut v =>
+                for i in 0..s.servers.len() {
+                    let selected = s.backups_directory == s.servers[i].directory
+                    let style = button_style(mut v, if selected { 0xa8213a } else { 0x292b38 }, 0x49303a, 0xffffff)
+                    v.row_ix(i, ui.Box {}) { mut v =>
+                        v.button_styled("b", s.servers[i].name, style, Msg.SelectBackupServer {
+                            server_id: s.servers[i].id,
+                            name: s.servers[i].name.clone(),
+                            directory: s.servers[i].directory.clone(),
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    if !s.servers.is_empty() {
+        v.col("actions-card", card(panel, 16.0, 12.0)) { mut v =>
+            label(mut v, "actions-title", "Create a backup", 0xffffff, 16.0)
+            v.col("label-field", ui.Box { gap: 4.0, w: .Fixed { pt: 280.0 } }) { mut v =>
+                input(mut v, "label-input", "LABEL, E.G. manual OR pre-restore", s.backup_label, { move value => Msg.BackupLabel { value } })
+            }
+            v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                let primary = accent(mut v)
+                v.button_styled("create", if s.backups_loading { "Working..." } else { "Create backup" }, primary, Msg.CreateBackup)
+                let secondary = quiet(mut v)
+                v.button_styled("refresh", "Refresh list", secondary, Msg.RefreshBackups)
+            }
+            if !s.backups_message.is_empty() {
+                para(mut v, "message", s.backups_message, 0xe3a9b5, 13.0, 100)
+            }
+        }
+
+        if !s.restore_path.is_empty() {
+            let warn = surface(mut v, 0x2a1720, 0x7a2738)
+            v.col("restore-confirm", card(warn, 16.0, 12.0)) { mut v =>
+                label(mut v, "title", "Confirm restore", 0xffd5dc, 16.0)
+                para(mut v, "text", "Restore \"${s.restore_name}\" into the selected server folder? Current files are overwritten. BloodMC data in .bloodmc stays untouched, and a pre-restore ZIP is created first.", 0xe7c3cb, 13.0, 100)
+                v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                    let danger = accent(mut v)
+                    v.button_styled("confirm", if s.backups_loading { "Restoring..." } else { "Restore now" }, danger, Msg.ConfirmRestore)
+                    let secondary = quiet(mut v)
+                    v.button_styled("cancel", "Cancel", secondary, Msg.CancelRestore)
+                }
+            }
+        }
+
+        v.col("list-card", card(panel, 16.0, 12.0)) { mut v =>
+            label(mut v, "list-title", "Backup archives", 0xffffff, 16.0)
+            if s.backups.is_empty() {
+                para(mut v, "empty", "No ZIP archives listed for the selected server yet. Choose the server above and create the first backup.", 0x8f93a3, 13.0, 100)
+            } else {
+                for i in 0..s.backups.len() {
+                    v.col_ix(i, card(panel, 12.0, 6.0)) { mut v =>
+                        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                            label(mut v, "name", s.backups[i].file_name.clone(), 0xe8e8ee, 13.0)
+                            label(mut v, "size", backup_size_text(s.backups[i].size), 0x9be0ad, 12.0)
+                        }
+                        label(mut v, "time", backup_time_text(s.backups[i].created_unix), 0xc7c8d2, 12.0)
+                        para(mut v, "path", s.backups[i].path.clone(), 0x777b8e, 11.0, 110)
+                        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+                            let danger = accent(mut v)
+                            v.button_styled("restore", "Restore this backup", danger, Msg.AskRestore {
+                                path: s.backups[i].path.clone(),
+                                file_name: s.backups[i].file_name.clone(),
+                            })
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -566,7 +662,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     .Servers => servers_page(s, mut v)
                     .Content => content_page(s, mut v)
                     .Console => console_page(s, mut v)
-                    .Backups => placeholder_page(s, mut v)
+                    .Backups => backups_page(s, mut v)
                     .Settings => settings_page(s, mut v)
                 }
             }

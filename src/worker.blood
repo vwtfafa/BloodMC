@@ -165,6 +165,27 @@ pub fn run_job(
             download_and_launch(update, temp)?
             .AppLaunched { error: "" }
         } catch { Fail { msg } => .AppLaunched { error: msg } }
+        .ListBackups { server_id, server_name } => {
+            let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
+            .BackupsListed { server_id, folder: folder.clone(), backups: list_backups(folder), error: "" }
+        }
+        .CreateBackup { server_id, server_name, directory, label } => {
+            let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
+            try {
+                let info = create_backup(directory, folder, label)?
+                .BackupCreated { server_id, backups: list_backups(folder), backup_path: info.path, error: "" }
+            } catch { Fail { msg } =>
+                .BackupCreated { server_id, backups: list_backups(folder), backup_path: "", error: msg }
+            }
+        }
+        .RestoreBackup { server_id, server_name, directory, backup_path } => {
+            let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
+            let error = try {
+                restore_backup(directory, backup_path)?
+                ""
+            } catch { Fail { msg } => msg }
+            .BackupRestored { server_id, backups: list_backups(folder), error }
+        }
     }
 }
 
