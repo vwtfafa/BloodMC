@@ -167,6 +167,10 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             return .Some(.AcceptEula { directory })
         }
         .SelectServer { directory } => {
+            if s.content_loading {
+                s.content_message = "Wait for the running content operation to finish before switching servers."
+                return .None
+            }
             s.content_directory = directory
             s.content_confirmed_stopped = false
             s.installed = []
@@ -414,8 +418,12 @@ pub fn apply(mut s: State, move done: Done) {
                 s.paper_message = "Could not update eula.txt: $error"
             }
         }
-        .Scanned { items, error } => {
+        .Scanned { directory, items, error } => {
             s.content_loading = false
+            if directory != s.content_directory {
+                s.content_message = "The scan finished for another server; select that server to view its inventory."
+                return
+            }
             if error.is_empty() {
                 s.content_message = "Found ${items.len()} installed plugin(s) and datapack(s)."
                 set_installed(mut s, move items)
@@ -432,8 +440,12 @@ pub fn apply(mut s: State, move done: Done) {
                 s.content_message = "Modrinth search failed: $error"
             }
         }
-        .Installed { items, error } => {
+        .Installed { directory, items, error } => {
             s.content_loading = false
+            if directory != s.content_directory {
+                s.content_message = "The install finished for another server."
+                return
+            }
             if error.is_empty() {
                 set_installed(mut s, move items)
                 s.content_message = "Content installed and verified successfully."
@@ -441,8 +453,12 @@ pub fn apply(mut s: State, move done: Done) {
                 s.content_message = "Installation failed: $error"
             }
         }
-        .Checked { items, error } => {
+        .Checked { directory, items, error } => {
             s.content_loading = false
+            if directory != s.content_directory {
+                s.content_message = "The update check finished for another server."
+                return
+            }
             if error.is_empty() {
                 let count: u64 = 0
                 for item in items {
@@ -454,8 +470,12 @@ pub fn apply(mut s: State, move done: Done) {
                 s.content_message = "Update check failed: $error"
             }
         }
-        .ContentUpdated { count, items, error } => {
+        .ContentUpdated { directory, count, items, error } => {
             s.content_loading = false
+            if directory != s.content_directory {
+                s.content_message = "The update finished for another server."
+                return
+            }
             if error.is_empty() {
                 set_installed(mut s, move items)
                 s.content_message = "$count update(s) installed successfully; previous files are backed up."

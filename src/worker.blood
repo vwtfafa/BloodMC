@@ -111,8 +111,8 @@ pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, s
             .Eula { error: "" }
         } catch { Fail { msg } => .Eula { error: msg } }
         .Scan { directory } => try {
-            .Scanned { items: inventory(directory)?, error: "" }
-        } catch { Fail { msg } => .Scanned { items: [], error: msg } }
+            .Scanned { directory: directory.clone(), items: inventory(directory)?, error: "" }
+        } catch { Fail { msg } => .Scanned { directory: directory.clone(), items: [], error: msg } }
         .Search { query, kind } => try {
             .Searched { projects: search_modrinth(query, kind)?, error: "" }
         } catch { Fail { msg } => .Searched { projects: [], error: msg } }
@@ -120,17 +120,17 @@ pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, s
             let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.")?
             let target: Option<str> = if kind == .Datapack { .Some(world.clone()) } else { .None }
             install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target)?
-            .Installed { items: inventory(directory)?, error: "" }
-        } catch { Fail { msg } => .Installed { items: [], error: msg } }
+            .Installed { directory: directory.clone(), items: inventory(directory)?, error: "" }
+        } catch { Fail { msg } => .Installed { directory: directory.clone(), items: [], error: msg } }
         .CheckUpdates { directory } => try {
             let metadata = server_target(directory, "Identify it before checking updates.")?
-            .Checked { items: check_updates(directory, metadata.minecraft_version.clone(), loader_for(metadata.server_type))?, error: "" }
-        } catch { Fail { msg } => .Checked { items: [], error: msg } }
+            .Checked { directory: directory.clone(), items: check_updates(directory, metadata.minecraft_version.clone(), loader_for(metadata.server_type))?, error: "" }
+        } catch { Fail { msg } => .Checked { directory: directory.clone(), items: [], error: msg } }
         .UpdateContent { directory, ids } => try {
             let metadata = server_target(directory, "Identify it before updating.")?
             let count = update_many(directory, ids.view_of(), metadata.minecraft_version.clone(), loader_for(metadata.server_type))?
-            .ContentUpdated { count, items: inventory(directory)?, error: "" }
-        } catch { Fail { msg } => .ContentUpdated { count: 0, items: [], error: msg } }
+            .ContentUpdated { directory: directory.clone(), count, items: inventory(directory)?, error: "" }
+        } catch { Fail { msg } => .ContentUpdated { directory: directory.clone(), count: 0, items: [], error: msg } }
         .CheckApp => try {
             .AppChecked { update: check_latest()?, error: "" }
         } catch { Fail { msg } => .AppChecked { update: .None, error: msg } }
