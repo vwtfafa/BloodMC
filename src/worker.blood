@@ -66,10 +66,6 @@ pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, s
         .ChooseFolder { create } => try {
             .Folder { create, path: pick_folder()?, error: "" }
         } catch { Fail { msg } => .Folder { create, path: "", error: msg } }
-        .LoadState => {
-            let (servers, error) = load_servers(dir)
-            .Loaded { servers, error }
-        }
         .Refresh => {
             let (servers, error) = load_servers(dir)
             .Refreshed { servers, error }
@@ -101,6 +97,10 @@ pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, s
             let (servers, error) = register_in(dir, name, directory)
             .Registered { servers, error }
         }
+        .ScanServer { directory } => try {
+            let metadata = scan_server(directory)?
+            .ServerScanned { directory: directory.clone(), metadata: .Some(metadata), error: "" }
+        } catch { Fail { msg } => .ServerScanned { directory: directory.clone(), metadata: .None, error: msg } }
         .UpdatePaper { directory, version, build, jar } => try {
             let updated = update_server_jar(version, build, jar, directory)?
             let metadata = try { Option<ServerMetadata>.Some(scan_server(directory)?) } catch { Fail { .. } => Option<ServerMetadata>.None }

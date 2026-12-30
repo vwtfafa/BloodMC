@@ -171,6 +171,16 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             s.selected_ids = []
             s.content_message = "Server selected. Scan its content to refresh the inventory."
         }
+        .ScanServer { directory } => {
+            if s.paper_loading { return .None }
+            if directory.trim().is_empty() {
+                s.paper_message = "This server profile has no directory set."
+                return .None
+            }
+            s.paper_loading = true
+            s.paper_message = "Scanning server directory..."
+            return .Some(.ScanServer { directory })
+        }
         .ConfirmContentStop => s.content_confirmed_stopped = !s.content_confirmed_stopped
         .Scan => {
             if s.content_loading { return .None }
@@ -287,18 +297,6 @@ pub fn apply(mut s: State, move done: Done) {
                 apply_folder(mut s, create, path)
             }
         }
-        .Loaded { servers, error } => {
-            if error.is_empty() {
-                s.online = true
-                s.connection = "Connected · ready"
-                s.detail = "Server registry loaded."
-                set_servers(mut s, servers.view_of())
-            } else {
-                s.online = false
-                s.connection = "Registry unavailable"
-                s.detail = error
-            }
-        }
         .Refreshed { servers, error } => {
             if error.is_empty() {
                 s.online = true
@@ -346,6 +344,8 @@ pub fn apply(mut s: State, move done: Done) {
         }
         .Imported { directory, metadata, servers, error } => {
             s.paper_loading = false
+            // A freshly scanned server invalidates any earlier "server stopped" confirmation.
+            s.update_confirmed_stopped = false
             let .Some(found) = move metadata else {
                 s.metadata = .None
                 s.metadata_directory = .None
@@ -372,6 +372,21 @@ pub fn apply(mut s: State, move done: Done) {
             } else {
                 s.detail = error
             }
+        }
+        .ServerScanned { directory, metadata, error } => {
+            s.paper_loading = false
+            s.update_confirmed_stopped = false
+            let .Some(found) = move metadata else {
+                s.metadata = .None
+                s.metadata_directory = .None
+                s.paper_message = "Could not scan server: $error"
+                return
+            }
+            let summary = metadata_summary(found)
+            s.created_directory = .None
+            s.metadata = .Some(found)
+            s.metadata_directory = .Some(directory)
+            s.paper_message = "Scan complete. $summary"
         }
         .PaperUpdated { build, metadata, error } => {
             s.paper_loading = false

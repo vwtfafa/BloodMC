@@ -225,6 +225,17 @@ test "content changes need the stopped confirmation" {
     assert s.paper_message == "Select a Minecraft version first."
 }
 
+test "scan server message starts a metadata scan job" {
+    let s = State {}
+    let job = handle(mut s, Msg.ScanServer { directory: "G:/srv" })
+    assert job.is_some()
+    assert s.paper_loading
+    let blocked = handle(mut s, Msg.ScanServer { directory: "G:/other" })
+    assert blocked.is_none()
+    let empty = State {}
+    assert handle(mut empty, Msg.ScanServer { directory: "   " }).is_none()
+}
+
 test "a picked folder names the server" {
     let s = State {}
     apply_folder(mut s, false, "C:\\Minecraft\\Survival")

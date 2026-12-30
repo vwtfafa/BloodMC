@@ -102,7 +102,10 @@ pub fn parse_search(text: str, kind: ContentKind) -> Vec<ModrinthProject> fails 
 }
 
 pub fn search_modrinth(query: str, kind: ContentKind) -> Vec<ModrinthProject> needs { std.sys.Process } fails { Fail } {
-    let params = ["query=$query", "limit=40"]
+    // Facets keep an empty/broad query on the right project type; without them the
+    // first 40 hits are mostly unrelated mods that the client-side type filter drops.
+    let facet = if kind == .Plugin { "[[\"project_type:plugin\"]]" } else { "[[\"project_type:datapack\"]]" }
+    let params = ["query=$query", "limit=40", "facets=$facet"]
     let text = try { http_get("$MODRINTH_API/search", params)? } catch { Fail { msg } => fail failure("Modrinth search failed: $msg") }
     parse_search(text, kind)?
 }

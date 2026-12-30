@@ -285,23 +285,25 @@ priv fn import_form(s: State, mut v: ui.View<Msg>) {
             let secondary = quiet(mut v)
             v.button_styled("register", "Register profile only", secondary, Msg.Register)
         }
-        if s.metadata is .Some(found) {
-            let version: str = found.minecraft_version.clone() ?? "unknown"
-            let eula = if found.eula_accepted { "EULA accepted" } else { "EULA not accepted" }
-            let notice = surface(mut v, 0x29191c, 0x77303a)
-            v.col("detected", card(notice, 12.0, 4.0)) { mut v =>
-                para(mut v, "summary", "Detected: ${found.server_type} · MC $version · ${found.plugin_count} plugin(s) · $eula", 0xf0c4c8, 14.0, 95)
-            }
-            if found.server_type == "Paper" && found.minecraft_version.is_some() {
-                if found.paper_build is .Some(installed) {
-                    v.col("update", card(notice, 12.0, 8.0)) { mut v =>
-                        label(mut v, "installed", "Installed Paper: $version · build $installed", 0xffd5dc, 14.0)
-                        let confirm = button_style(mut v, if s.update_confirmed_stopped { 0x6f202e } else { 0x451b27 }, 0x5a2430, 0xffffff)
-                        v.button_styled("confirm", if s.update_confirmed_stopped { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" }, confirm, Msg.ConfirmUpdateStop)
-                        let primary = accent(mut v)
-                        v.button_styled("update-build", if s.paper_loading { "Updating Paper..." } else { "Update to latest stable build" }, primary, Msg.UpdatePaper)
-                    }
-                }
+    }
+}
+
+/// Detected metadata plus Paper update actions for the currently inspected server.
+priv fn metadata_panel(mut v: ui.View<Msg>, found: ServerMetadata, loading: bool, confirmed: bool) {
+    let version: str = found.minecraft_version.clone() ?? "unknown"
+    let eula = if found.eula_accepted { "EULA accepted" } else { "EULA not accepted" }
+    let notice = surface(mut v, 0x29191c, 0x77303a)
+    v.col("detected", card(notice, 12.0, 4.0)) { mut v =>
+        para(mut v, "summary", "Detected: ${found.server_type} · MC $version · ${found.plugin_count} plugin(s) · $eula", 0xf0c4c8, 14.0, 95)
+    }
+    if found.server_type == "Paper" && found.minecraft_version.is_some() {
+        if found.paper_build is .Some(installed) {
+            v.col("update", card(notice, 12.0, 8.0)) { mut v =>
+                label(mut v, "installed", "Installed Paper: $version · build $installed", 0xffd5dc, 14.0)
+                let confirm = button_style(mut v, if confirmed { 0x6f202e } else { 0x451b27 }, 0x5a2430, 0xffffff)
+                v.button_styled("confirm", if confirmed { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" }, confirm, Msg.ConfirmUpdateStop)
+                let primary = accent(mut v)
+                v.button_styled("update-build", if loading { "Updating Paper..." } else { "Update to latest stable build" }, primary, Msg.UpdatePaper)
             }
         }
     }
@@ -327,9 +329,23 @@ priv fn servers_page(s: State, mut v: ui.View<Msg>) {
         label(mut v, "count", "Registered profiles (${s.servers.len()})", 0xa6a9ba, 14.0)
         let row = fill(mut v, 0x292026)
         for i in 0..s.servers.len() {
-            v.col_ix(i, card(row, 12.0, 4.0)) { mut v =>
-                label(mut v, "name", s.servers[i].name, 0xffffff, 14.0)
+            v.col_ix(i, card(row, 12.0, 6.0)) { mut v =>
+                v.row("head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                    label(mut v, "name", s.servers[i].name, 0xffffff, 14.0)
+                    label(mut v, "badge", "Registered", 0xc7c8d2, 12.0)
+                }
                 label(mut v, "dir", s.servers[i].directory, 0x9296a8, 12.0)
+                let scan_style = quiet(mut v)
+                v.button_styled("scan-server", if s.paper_loading { "Scanning..." } else { "Scan & detect metadata" }, scan_style, Msg.ScanServer { directory: s.servers[i].directory.clone() })
+                let details_for_this: bool = match s.metadata_directory {
+                    .Some(directory) => directory == s.servers[i].directory,
+                    .None => false
+                }
+                if details_for_this {
+                    if s.metadata is .Some(found) {
+                        metadata_panel(mut v, found.clone(), s.paper_loading, s.update_confirmed_stopped)
+                    }
+                }
             }
         }
         para(mut v, "detail", s.detail, 0x85899b, 12.0, 105)
@@ -371,9 +387,11 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
             label(mut v, "label", "MODRINTH SEARCH", 0xa6a9ba, 12.0)
             input(mut v, "input", "Search Modrinth...", s.query, { move value => Msg.Query { value } })
         }
-        v.col("world", ui.Box { gap: 4.0, w: .Fixed { pt: 320.0 } }) { mut v =>
-            label(mut v, "label", "DATAPACK WORLD FOLDER", 0xa6a9ba, 12.0)
-            input(mut v, "input", "World folder", s.world, { move value => Msg.World { value } })
+        if s.kind == .Datapack {
+            v.col("world", ui.Box { gap: 4.0, w: .Fixed { pt: 320.0 } }) { mut v =>
+                label(mut v, "label", "DATAPACK WORLD FOLDER", 0xa6a9ba, 12.0)
+                input(mut v, "input", "World folder", s.world, { move value => Msg.World { value } })
+            }
         }
         let search = accent(mut v)
         v.button_styled("search", if s.content_loading { "Searching..." } else { "Search Modrinth" }, search, Msg.Search)
