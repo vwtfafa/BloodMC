@@ -148,6 +148,51 @@ pub fn detect_history(text: str) -> Option<JarInfo> {
     .Some(JarInfo { server_type, version, build })
 }
 
+/// Parses the `"<minecraft-version>:<paper-build>"` marker written by setup/update scripts.
+pub fn parse_version_marker(text: str) -> Option<JarInfo> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return .None }
+    let version: Option<str> = .None
+    let build: Option<u64> = .None
+    if trimmed.contains(":") {
+        let parts = trimmed.split(":")
+        if parts.len() > 0 { version = extract_version(parts[0]) }
+        if parts.len() > 1 { build = parse_number(parts[1].trim()) }
+    } else {
+        version = extract_version(trimmed)
+    }
+    if version.is_none() && build.is_none() { return .None }
+    .Some(JarInfo { server_type: "Unknown", version, build })
+}
+
+/// Reads the exact server banner Paper/Spigot print to `logs/latest.log`, e.g.
+/// `This server is running Paper version 26.4.1-93-main@... (Implementing API version ...)`.
+pub fn detect_log_banner(text: str) -> Option<JarInfo> {
+    for line in text.lines() {
+        if !line.contains("This server is running") { continue }
+        let folded = lower(line)
+        let server_type: str = if folded.contains("purpur") { "Purpur" }
+            else if folded.contains("paper") { "Paper" }
+            else if folded.contains("spigot") { "Spigot" }
+            else if folded.contains("craftbukkit") || folded.contains("bukkit") { "CraftBukkit" }
+            else { "Unknown" }
+        let version = extract_version(line)
+        let build: Option<u64> = .None
+        if version is .Some(found) {
+            let marker = "$found-"
+            let at = line.find(marker) ?? line.len()
+            if at < line.len() {
+                let start = at + marker.len()
+                let end = start
+                while end < line.len() && is_digit(line.byte(end)) { end += 1 }
+                if end > start { build = parse_number("${line[start..end]}") }
+            }
+        }
+        return .Some(JarInfo { server_type, version, build })
+    }
+    .None
+}
+
 /// Identifies a generically named JAR from its manifest and classes.
 priv fn detect_jar_contents(path: str, name: str) -> JarInfo needs { std.sys.Fs } {
     let named = detect_jar(name)
@@ -227,6 +272,22 @@ pub fn scan_server(directory: str) -> ServerMetadata needs { std.sys.Fs } fails 
             if server_type == "Unknown" { server_type = history.server_type.clone() }
             if version.is_none() { version = history.version.clone() }
             if build.is_none() { build = history.build }
+        }
+    }
+    // A server that has been started once prints the exact product/version/build banner.
+    let latest_log = std.path.join(std.path.join(root, "logs"), "latest.log")
+    if read_optional(latest_log) is .Some(log_text) {
+        if detect_log_banner(log_text) is .Some(banner) {
+            if server_type == "Unknown" { server_type = banner.server_type.clone() }
+            if version.is_none() { version = banner.version.clone() }
+            if build.is_none() { build = banner.build }
+        }
+    }
+    // Setup/update scripts (e.g. update.py) persist "<minecraft-version>:<paper-build>".
+    if read_optional(std.path.join(root, "server.jar.version")) is .Some(marker_text) {
+        if parse_version_marker(marker_text) is .Some(marker) {
+            if version.is_none() { version = marker.version.clone() }
+            if build.is_none() { build = marker.build }
         }
     }
     // The marker BloodMC writes after an update wins over what the file name says.

@@ -27,7 +27,7 @@ pub fn page_description(page: Page) -> str {
         .Servers => "Register and manage local Paper server profiles."
         .Content => "Discover plugins and datapacks, and manage what is installed on your servers."
         .Console => "Live process output will arrive with Minecraft Core."
-        .Backups => "Backup management is planned for BMC-006."
+        .Backups => "Backup management is planned for BMC-007."
         .Settings => "Application and backend configuration."
     }
 }
@@ -35,13 +35,13 @@ pub fn page_description(page: Page) -> str {
 /// Everything that runs off the UI thread.
 pub enum Job {
     ChooseFolder { create: bool },
-    LoadState,
     Refresh,
     Versions,
     Builds { version: str },
     Create { name: str, directory: str, version: str, build: u64 },
     Import { name: str, directory: str },
     Register { name: str, directory: str },
+    ScanServer { directory: str },
     UpdatePaper { directory: str, version: str, build: u64, jar: str },
     AcceptEula { directory: str },
     Scan { directory: str },
@@ -56,20 +56,20 @@ pub enum Job {
 /// The answer to one [[Job]].
 pub enum Done {
     Folder { create: bool, path: str, error: str },
-    Loaded { servers: Vec<ServerProfile>, error: str },
     Refreshed { servers: Vec<ServerProfile>, error: str },
     Versions { versions: Vec<str>, error: str },
     Builds { builds: Vec<PaperBuild>, error: str },
     Created { directory: str, version: str, build: u64, servers: Vec<ServerProfile>, installed: bool, error: str },
     Imported { directory: str, metadata: Option<ServerMetadata>, servers: Vec<ServerProfile>, error: str },
     Registered { servers: Vec<ServerProfile>, error: str },
+    ServerScanned { directory: str, metadata: Option<ServerMetadata>, error: str },
     PaperUpdated { build: u64, metadata: Option<ServerMetadata>, error: str },
     Eula { error: str },
-    Scanned { items: Vec<InstalledContent>, error: str },
+    Scanned { directory: str, items: Vec<InstalledContent>, error: str },
     Searched { projects: Vec<ModrinthProject>, error: str },
-    Installed { items: Vec<InstalledContent>, error: str },
-    Checked { items: Vec<InstalledContent>, error: str },
-    ContentUpdated { count: u64, items: Vec<InstalledContent>, error: str },
+    Installed { directory: str, items: Vec<InstalledContent>, error: str },
+    Checked { directory: str, items: Vec<InstalledContent>, error: str },
+    ContentUpdated { directory: str, count: u64, items: Vec<InstalledContent>, error: str },
     AppChecked { update: Option<UpdateInfo>, error: str },
     AppLaunched { error: str },
 }
@@ -96,6 +96,7 @@ pub enum Msg {
     UpdatePaper,
     AcceptEula,
     SelectServer { directory: str },
+    ScanServer { directory: str },
     ConfirmContentStop,
     Scan,
     Kind { kind: ContentKind },

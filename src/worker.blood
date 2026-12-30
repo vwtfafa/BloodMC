@@ -14,7 +14,7 @@ pub fn data_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
 
 priv fn registry_file(dir: str) -> str { std.path.join(dir, "servers.json") }
 
-priv fn load_servers(dir: str) -> (Vec<ServerProfile>, str) needs { std.sys.Fs } {
+pub fn load_servers(dir: str) -> (Vec<ServerProfile>, str) needs { std.sys.Fs } {
     try {
         let registry = load_registry_file(registry_file(dir))?
         (registry.servers.clone(), "")
@@ -66,10 +66,6 @@ pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, s
         .ChooseFolder { create } => try {
             .Folder { create, path: pick_folder()?, error: "" }
         } catch { Fail { msg } => .Folder { create, path: "", error: msg } }
-        .LoadState => {
-            let (servers, error) = load_servers(dir)
-            .Loaded { servers, error }
-        }
         .Refresh => {
             let (servers, error) = load_servers(dir)
             .Refreshed { servers, error }
@@ -101,6 +97,10 @@ pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, s
             let (servers, error) = register_in(dir, name, directory)
             .Registered { servers, error }
         }
+        .ScanServer { directory } => try {
+            let metadata = scan_server(directory)?
+            .ServerScanned { directory: directory.clone(), metadata: .Some(metadata), error: "" }
+        } catch { Fail { msg } => .ServerScanned { directory: directory.clone(), metadata: .None, error: msg } }
         .UpdatePaper { directory, version, build, jar } => try {
             let updated = update_server_jar(version, build, jar, directory)?
             let metadata = try { Option<ServerMetadata>.Some(scan_server(directory)?) } catch { Fail { .. } => Option<ServerMetadata>.None }
@@ -111,8 +111,8 @@ pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, s
             .Eula { error: "" }
         } catch { Fail { msg } => .Eula { error: msg } }
         .Scan { directory } => try {
-            .Scanned { items: inventory(directory)?, error: "" }
-        } catch { Fail { msg } => .Scanned { items: [], error: msg } }
+            .Scanned { directory: directory.clone(), items: inventory(directory)?, error: "" }
+        } catch { Fail { msg } => .Scanned { directory: directory.clone(), items: [], error: msg } }
         .Search { query, kind } => try {
             .Searched { projects: search_modrinth(query, kind)?, error: "" }
         } catch { Fail { msg } => .Searched { projects: [], error: msg } }
@@ -120,17 +120,17 @@ pub fn run_job(dir: str, temp: str, move job: Job) -> Done needs { std.sys.Fs, s
             let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.")?
             let target: Option<str> = if kind == .Datapack { .Some(world.clone()) } else { .None }
             install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target)?
-            .Installed { items: inventory(directory)?, error: "" }
-        } catch { Fail { msg } => .Installed { items: [], error: msg } }
+            .Installed { directory: directory.clone(), items: inventory(directory)?, error: "" }
+        } catch { Fail { msg } => .Installed { directory: directory.clone(), items: [], error: msg } }
         .CheckUpdates { directory } => try {
             let metadata = server_target(directory, "Identify it before checking updates.")?
-            .Checked { items: check_updates(directory, metadata.minecraft_version.clone(), loader_for(metadata.server_type))?, error: "" }
-        } catch { Fail { msg } => .Checked { items: [], error: msg } }
+            .Checked { directory: directory.clone(), items: check_updates(directory, metadata.minecraft_version.clone(), loader_for(metadata.server_type))?, error: "" }
+        } catch { Fail { msg } => .Checked { directory: directory.clone(), items: [], error: msg } }
         .UpdateContent { directory, ids } => try {
             let metadata = server_target(directory, "Identify it before updating.")?
             let count = update_many(directory, ids.view_of(), metadata.minecraft_version.clone(), loader_for(metadata.server_type))?
-            .ContentUpdated { count, items: inventory(directory)?, error: "" }
-        } catch { Fail { msg } => .ContentUpdated { count: 0, items: [], error: msg } }
+            .ContentUpdated { directory: directory.clone(), count, items: inventory(directory)?, error: "" }
+        } catch { Fail { msg } => .ContentUpdated { directory: directory.clone(), count: 0, items: [], error: msg } }
         .CheckApp => try {
             .AppChecked { update: check_latest()?, error: "" }
         } catch { Fail { msg } => .AppChecked { update: .None, error: msg } }

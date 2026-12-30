@@ -92,6 +92,32 @@ test "jar names identify the server" {
     assert (history.build ?? 0) == 232
 }
 
+test "version marker and log banner identify a generic server.jar" {
+    let .Some(marker) = parse_version_marker("26.4.1:93\n") else { assert false
+        return }
+    assert (marker.version ?? "") == "26.4.1"
+    assert (marker.build ?? 0) == 93
+    let banner_line = "[17:21:17] [Server thread/INFO]: This server is running Paper version 26.4.1-93-main@287332f (2026-12-27T15:04:23Z) (Implementing API version 26.4.1.build.93-beta)"
+    let .Some(banner) = detect_log_banner(banner_line) else { assert false
+        return }
+    assert banner.server_type == "Paper"
+    assert (banner.version ?? "") == "26.4.1"
+    assert (banner.build ?? 0) == 93
+    assert detect_log_banner("nothing here").is_none()
+    assert parse_version_marker("   ").is_none()
+}
+
+test "scan reads the setup version marker for a generic server.jar" {
+    provide { std.sys.MemFs } {
+        put("srv-marker/server.properties", "level-name=world\n")?
+        put("srv-marker/server.jar", "not a zip")?
+        put("srv-marker/server.jar.version", "26.4.1:93\n")?
+        let found = scan_server("srv-marker")?
+        assert (found.minecraft_version ?? "") == "26.4.1"
+        assert (found.paper_build ?? 0) == 93
+    }
+}
+
 test "server scan reads the configured world, the eula and the history" {
     provide { std.sys.MemFs } {
         put("srv/server.properties", "level-name=survival\n")?
@@ -118,6 +144,16 @@ test "content registry round trips managed records" {
         assert loaded.len() == 1
         assert loaded[0].project_title == "Demo"
         assert loaded[0].managed
+    }
+}
+
+test "content registry skips malformed records instead of failing" {
+    provide { std.sys.MemFs } {
+        let json = "{\"schema_version\":1,\"items\":[{\"id\":\"modrinth:ok\",\"filename\":\"ok.jar\",\"install_path\":\"plugins/ok.jar\",\"kind\":\"plugin\"},{}]}"
+        put("reg/.bloodmc/managed-content.json", json)?
+        let loaded = load_content_registry("reg")?
+        assert loaded.len() == 1
+        assert loaded[0].id == "modrinth:ok"
     }
 }
 
@@ -199,6 +235,17 @@ test "content changes need the stopped confirmation" {
     assert s.paper_message == "Select a Minecraft version first."
 }
 
+test "scan server message starts a metadata scan job" {
+    let s = State {}
+    let job = handle(mut s, Msg.ScanServer { directory: "G:/srv" })
+    assert job.is_some()
+    assert s.paper_loading
+    let blocked = handle(mut s, Msg.ScanServer { directory: "G:/other" })
+    assert blocked.is_none()
+    let empty = State {}
+    assert handle(mut empty, Msg.ScanServer { directory: "   " }).is_none()
+}
+
 test "a picked folder names the server" {
     let s = State {}
     apply_folder(mut s, false, "C:\\Minecraft\\Survival")
@@ -211,6 +258,18 @@ test "navigation through the window reaches every page" {
     defer w.close()
     let sh = ui.FakeShell {}
     let s = State { online: true, connection: "Connected · ready" }
+    s.servers.push(ServerProfile { id: 1, name: "Paper", directory: "G:/mc" })
+    s.metadata_directory = .Some("G:/mc")
+    s.metadata = .Some(ServerMetadata {
+        server_type: "Paper",
+        minecraft_version: .Some("26.4.1"),
+        jar_name: .Some("server.jar"),
+        paper_build: .Some(93),
+        plugin_count: 35,
+        has_server_properties: true,
+        eula_accepted: true,
+        worlds: [],
+    })
     w.step_with(s, mut sh, ui.OutlineText {}, draw)
     for name in ["servers", "content", "console", "backups", "settings", "home"] {
         let id = ui.key("window").child("sidebar").child("nav").child("$name")
