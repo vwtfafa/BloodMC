@@ -454,7 +454,7 @@ priv fn placeholder_page(s: State, mut v: ui.View<Msg>) {
     v.col("placeholder", card(panel, 20.0, 12.0)) { mut v =>
         label(mut v, "title", if console { "Live console is coming with Minecraft Core" } else { "Backups are not available yet" }, 0xffffff, 18.0)
         label(mut v, "description", page_description(s.page), 0xa6a9ba, 14.0)
-        para(mut v, "text", if console { "BloodMC will show real server output and lifecycle controls here once the backend supports them. No simulated console is shown." } else { "Backup creation and restore workflows are planned for BMC-006. Your server files are not changed from this page." }, 0x9296a8, 14.0, 95)
+        para(mut v, "text", if console { "BloodMC will show real server output and lifecycle controls here once the process manager (BMC-004) is implemented. No simulated console is shown." } else { "Backup creation and restore workflows are planned for BMC-007. Your server files are not changed from this page." }, 0x9296a8, 14.0, 95)
         let primary = accent(mut v)
         v.button_styled("open-servers", "Open servers", primary, Msg.Nav { page: .Servers })
     }
@@ -473,7 +473,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 }
                 let badge = fill(mut v, 0x292026)
                 v.col("connection", ui.Box { style: badge, w: .Hug, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
-                    label(mut v, "text", s.connection, 0xffa8b5, 14.0)
+                    let connection_color = if s.online { 0x9be0ad } else { 0xffa8b5 }
+                    label(mut v, "text", s.connection, connection_color, 14.0)
                 }
             }
             v.scroll("page", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>

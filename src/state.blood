@@ -27,7 +27,7 @@ pub fn page_description(page: Page) -> str {
         .Servers => "Register and manage local Paper server profiles."
         .Content => "Discover plugins and datapacks, and manage what is installed on your servers."
         .Console => "Live process output will arrive with Minecraft Core."
-        .Backups => "Backup management is planned for BMC-006."
+        .Backups => "Backup management is planned for BMC-007."
         .Settings => "Application and backend configuration."
     }
 }
