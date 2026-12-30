@@ -248,6 +248,18 @@ test "navigation through the window reaches every page" {
     defer w.close()
     let sh = ui.FakeShell {}
     let s = State { online: true, connection: "Connected · ready" }
+    s.servers.push(ServerProfile { id: 1, name: "Paper", directory: "G:/mc" })
+    s.metadata_directory = .Some("G:/mc")
+    s.metadata = .Some(ServerMetadata {
+        server_type: "Paper",
+        minecraft_version: .Some("26.4.1"),
+        jar_name: .Some("server.jar"),
+        paper_build: .Some(93),
+        plugin_count: 35,
+        has_server_properties: true,
+        eula_accepted: true,
+        worlds: [],
+    })
     w.step_with(s, mut sh, ui.OutlineText {}, draw)
     for name in ["servers", "content", "console", "backups", "settings", "home"] {
         let id = ui.key("window").child("sidebar").child("nav").child("$name")
