@@ -33,12 +33,21 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
         let temp: str = std.sys.Env.var("TEMP") ?? "."
         let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
         let results: std.sync.Channel<Done> = std.sync.Channel.new(0)
+        // The registry is one tiny local JSON file: load it before the window opens so the
+        // first frame already shows the real connection/registry state. The background
+        // worker and its poll loop only start for actual jobs; an initial `polling: true`
+        // without a scheduled `Msg.Poll` would leave every result stuck in the channel.
+        let (servers, load_error) = load_servers(dir)
+        let load_ok = load_error.is_empty()
+        let state = State {
+            online: load_ok,
+            connection: if load_ok { "Connected · ready" } else { "Registry unavailable" },
+            detail: if load_ok { "Server registry loaded." } else { load_error.clone() },
+            servers: servers,
+        }
         let code: u8 = 0
         scope {
             let worker = fork { work(dir, temp, jobs, results) }
-            // The first job is queued before the window opens; the first frames collect it.
-            let state = State { pending: 1, polling: true }
-            let _ = jobs.try_send(Job.LoadState)
             code = ui.app.run(
                 "BloodMC",
                 1120.0,

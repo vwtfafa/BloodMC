@@ -14,7 +14,7 @@ pub fn data_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
 
 priv fn registry_file(dir: str) -> str { std.path.join(dir, "servers.json") }
 
-priv fn load_servers(dir: str) -> (Vec<ServerProfile>, str) needs { std.sys.Fs } {
+pub fn load_servers(dir: str) -> (Vec<ServerProfile>, str) needs { std.sys.Fs } {
     try {
         let registry = load_registry_file(registry_file(dir))?
         (registry.servers.clone(), "")
