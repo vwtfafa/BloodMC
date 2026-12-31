@@ -449,9 +449,41 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
             input(mut v, "input", "Search Modrinth...", s.query, { move value => Msg.Query { value } })
         }
         if s.kind == .Datapack {
-            v.col("world", ui.Box { gap: 4.0, w: .Fixed { pt: 320.0 } }) { mut v =>
+            v.col("world", ui.Box { gap: 4.0, w: .Fixed { pt: 360.0 } }) { mut v =>
                 label(mut v, "label", "DATAPACK WORLD FOLDER", 0xa6a9ba, 12.0)
-                input(mut v, "input", "World folder", s.world, { move value => Msg.World { value } })
+                let current = if s.world_custom {
+                    "Custom: ${s.world}"
+                } else if !s.content_level_name.is_empty() && s.world == s.content_level_name {
+                    "${s.world} (primary)"
+                } else {
+                    "${s.world}"
+                }
+                let closed = button_style(mut v, 0x292026, 0x30252b, 0xffffff)
+                v.button_box("world-dropdown", "$current  ${if s.world_menu_open { "^" } else { "v" }}", .Fill, .Hug, closed, Msg.ToggleWorldMenu)
+                if s.world_menu_open {
+                    let menu = surface(mut v, 0x1d171b, 0x453039)
+                    v.scroll("world-menu", ui.Box { style: menu, h: .Fixed { pt: 190.0 }, gap: 4.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                        if !s.content_level_name.is_empty() {
+                            let chosen = s.world == s.content_level_name && !s.world_custom
+                            let style = button_style(mut v, if chosen { 0x451b27 } else { 0x1d171b }, 0x30252b, 0xd8d9e2)
+                            v.button_box("primary", "Primary world (level-name): ${s.content_level_name}", .Fill, .Hug, style, Msg.PickWorld { world: s.content_level_name.clone() })
+                        }
+                        for i in 0..s.content_worlds.len() {
+                            if s.content_worlds[i] == s.content_level_name { continue }
+                            let chosen = s.world == s.content_worlds[i] && !s.world_custom
+                            let style = button_style(mut v, if chosen { 0x451b27 } else { 0x1d171b }, 0x30252b, 0xd8d9e2)
+                            v.row_ix(i, ui.Box {}) { mut v =>
+                                v.button_box("pick", s.content_worlds[i].clone(), .Fill, .Hug, style, Msg.PickWorld { world: s.content_worlds[i].clone() })
+                            }
+                        }
+                        let custom_style = button_style(mut v, if s.world_custom { 0x451b27 } else { 0x1d171b }, 0x30252b, 0xd8d9e2)
+                        v.button_box("custom", "Custom folder...", .Fill, .Hug, custom_style, Msg.UseCustomWorld)
+                    }
+                }
+                if s.world_custom {
+                    input(mut v, "input", "World folder", s.world, { move value => Msg.World { value } })
+                }
+                para(mut v, "hint", "Datapacks always install into <selected world>/datapacks. The nether and end dimensions do not need a separate selection.", 0x9296a8, 12.0, 80)
             }
         }
         let search = accent(mut v)

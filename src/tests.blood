@@ -362,3 +362,34 @@ test "navigation through the window reaches every page" {
     }
     assert s.page == .Home
 }
+
+test "IMP-16 world picker defaults to level-name and SelectServer requests worlds" {
+    assert default_world("survival", ["alpha", "survival"]) == "survival"
+    assert default_world("", ["alpha", "beta"]) == "alpha"
+    assert default_world("   ", []) == "world"
+
+    let s = State {}
+    let job = handle(mut s, Msg.SelectServer { directory: "G:/srv" })
+    let requested = match job {
+        .Some(.ListWorlds { directory }) => directory == "G:/srv",
+        _ => false,
+    }
+    assert requested
+
+    let names: Vec<str> = []
+    names.push("alpha")
+    names.push("survival")
+    apply(mut s, .Worlds { directory: "G:/srv", level_name: "survival", worlds: names, error: "" })
+    assert s.world == "survival"
+    assert s.content_worlds.len() == 2
+    assert s.content_level_name == "survival"
+
+    assert handle(mut s, Msg.UseCustomWorld).is_none()
+    assert s.world_custom
+    assert handle(mut s, Msg.World { value: "custom_dim" }).is_none()
+    assert s.world == "custom_dim"
+    let picked = handle(mut s, Msg.PickWorld { world: "alpha" })
+    assert picked.is_none()
+    assert s.world == "alpha"
+    assert !s.world_custom
+}
