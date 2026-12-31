@@ -1,28 +1,43 @@
 # Contributing to BloodMC
 
-Thanks for your interest in improving BloodMC! This guide covers everything you need to get a change merged.
+BloodMC is a local-first Minecraft Paper server manager written 100% in **Blood** (toolchain **0.0.28**). It is a single program with a background worker — no separate backend process, database, or cloud service.
 
-BloodMC is a local-first Minecraft Paper server manager written 100% in **Blood** (toolchain **0.0.28**). There is no separate backend process, database, or cloud service — the whole app is one program with a background worker.
+Bug reports, fixes, documentation improvements, and website changes are all welcome. For larger features or UI changes, please open an issue first so the design can be agreed on before you spend time on a PR.
 
-## Good first contributions
+## Reporting bugs
 
-- Bug fixes and small UI/UX improvements in the six pages (Home, Servers, Content, Console, Backups, Settings).
-- Tests for existing behavior (see `src/tests.blood`, `src/backups_tests.blood`).
-- Documentation updates in `docs/` and `README.md`.
-- Website improvements under `site/`.
+- Search the [open and closed issues](https://github.com/vwtfafa/BloodMC/issues) first. If one already covers the problem, add your details there instead of opening a duplicate.
+- Open one issue per problem and include:
+  - your BloodMC version or commit,
+  - your OS and `blood --version`,
+  - steps to reproduce, expected behavior, and what actually happened,
+  - relevant logs, error messages, or screenshots.
+- Feature ideas are best raised as an issue describing the user-visible problem and the behavior you would like to see.
 
-For larger features, please open an issue first so we can agree on the design before you write a lot of code.
+## Pull requests
 
-## Prerequisites
+These rules keep review manageable:
 
-- **Blood 0.0.28** — see the [Blood repository](https://github.com/anomalyco/blood) for installation instructions.
-- **Windows** (primary target): the Blood Windows archive; no extra toolchain beyond what Blood ships.
-- **Linux**: clang 19+, `lld`, wgpu-native v29, and the Wayland/XCB, FreeType, HarfBuzz, and Fontconfig development packages (needed for the `ui` package).
-- `curl` at runtime (already included in Windows 10 and later).
+- **One problem per PR.** Fix one bug or add one focused change. Refactors, cleanup, and unrelated fixes belong in separate PRs.
+- **Link the issue.** For a small, obvious fix, explain why no issue was needed. For anything larger, link the issue that shows the problem or the maintainer request that asked for it.
+- **Use conventional commit titles** in plain language, for example:
+  - `fix(console): keep log tail running after restart`
+  - `feat(content): add datapack update check`
+  - `docs: document BLOODMC_DATA_DIR`
+- **Show how you verified it.** Say what you changed, what you ran (`blood check`, `blood test`, manual steps), and what you observed. "Tests pass" alone is not enough for a behavior change. Include before/after screenshots for UI changes.
+- **Keep it mergeable.** Rebase on `main` if your PR conflicts.
+- **Don't commit build output or local data** such as `BloodMC.exe`, `dist/`, or `.bloodmc/`.
 
-## Getting started
+## Development setup
 
-```sh
+Prerequisites:
+
+- **Blood 0.0.28** — see the [Blood repository](https://github.com/anomalyco/blood).
+- **Windows** (primary target): the Blood Windows archive. No additional toolchain is needed beyond what Blood ships.
+- **Linux**: clang 19+, `lld`, wgpu-native v29, and the Wayland/XCB, FreeType, HarfBuzz, and Fontconfig development packages (for the `ui` package).
+- `curl` at runtime (included in Windows 10 and later).
+
+```console
 git clone https://github.com/vwtfafa/BloodMC.git
 cd BloodMC
 blood pkg fetch
@@ -32,15 +47,11 @@ blood test
 
 Build the Windows executable:
 
-```sh
+```console
 blood build bloodmc.main -o BloodMC.exe
 ```
 
-You can also check the current state of the project with:
-
-```sh
-blood --version
-```
+CI runs `blood check` and `blood test` on Linux and builds `BloodMC.exe` on Windows for every PR.
 
 ## Project layout
 
@@ -62,29 +73,20 @@ blood --version
 | `site/` | Static landing page, deployed to GitHub Pages by Actions |
 | `docs/` | Architecture, roadmap, MCP policy, UX notes |
 
-## Guidelines
+## Code guidelines
 
-- **Keep it local-first and single-process.** Do not introduce a separate backend service, database, or cloud dependency.
+- **Stay local-first and single-process.** Do not introduce a separate backend service, database, or cloud dependency.
 - **Safety first.**
   - Verify downloads (SHA-256 for Paper, SHA-512 for Modrinth content) before installing.
   - Install via temporary files/staging and atomic moves; never silently overwrite an existing JAR or config.
-  - Create backups and keep a rollback path for destructive changes.
-  - Never enable the EULA, start/stop a process, or update a JAR without explicit user action/confirmation.
-- **MCP policy.** Follow [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md): fixed tools only, no generic shell/process execution, stdout reserved for JSON-RPC (diagnostics go to stderr).
-- **UI/UX.** Follow the principles in [docs/UX_REDESIGN.md](docs/UX_REDESIGN.md): show the next useful action, use plain labels, state confirmed status only, and provide clear empty states instead of fake controls.
-- **Keep changes focused.** Match the existing style and structure of the surrounding code. Don't reformat unrelated files.
-- **Add tests** for behavior changes where practical, and make sure `blood check` and `blood test` pass.
-- **Site changes** live in `site/index.html`. Once merged to `main`, the `Deploy website` workflow publishes them to GitHub Pages automatically.
+  - Create a backup and keep a rollback path for destructive changes.
+  - Never enable the EULA, start/stop a process, or replace a JAR without explicit user action.
+- **Follow the MCP policy** in [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md): fixed tools only, no generic shell or process execution, and stdout reserved for JSON-RPC (diagnostics go to stderr).
+- **Follow the UX principles** in [docs/UX_REDESIGN.md](docs/UX_REDESIGN.md): show the next useful action, use plain labels, only claim confirmed status, and show honest empty states instead of fake controls.
+- **Match the surrounding code.** Keep changes focused and avoid reformatting unrelated files.
+- **Add tests** for behavior changes where practical (see `src/tests.blood` and `src/backups_tests.blood`).
+- **Website changes** go in `site/index.html`. Once merged to `main`, the `Deploy website` workflow publishes them to https://vwtfafa.github.io/BloodMC/ automatically.
 
-## Submitting a pull request
+## Review
 
-1. Fork the repository and create a branch from `main` (for example `feat/console-history` or `fix/registry-atomic-write`).
-2. Make your change, including tests and docs where relevant.
-3. Run `blood check` and `blood test` — CI runs the same checks on Linux and builds the Windows executable.
-4. Commit with a clear message (for example `feat(console): add command history`).
-5. Open a pull request and describe:
-   - what problem it solves,
-   - how you tested it,
-   - any user-visible or safety implications.
-
-By contributing, you agree that your contributions may be distributed as part of BloodMC.
+Maintainers may push small fixups directly to your PR branch or ask for changes. A PR that stays inactive or conflicts for an extended period may be closed — feel free to reopen or submit a focused replacement when you are ready.
