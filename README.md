@@ -34,3 +34,8 @@ HTTP transport and the full tool set in [MCP_TOOLS.md](docs/MCP_TOOLS.md) remain
 
 See [Architecture](docs/ARCHITECTURE.md), [MCP tool policy](docs/MCP_TOOLS.md),
 [the improvement plan](docs/IMPROVEMENT_PLAN.md) and [Roadmap](docs/ROADMAP.md).
+
+## License
+
+BloodMC is available under the [MIT License](LICENSE). Blood itself and its
+bundled packages are distributed under their own licenses.
