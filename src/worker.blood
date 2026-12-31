@@ -109,7 +109,7 @@ pub fn run_job(
     mut manager: ServerManager,
     move job: Job,
     cancel: std.sync.Atomic<bool>,
-) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
     match move job {
         .StartServer { directory } => try {
             let metadata = scan_server(directory)?
@@ -131,9 +131,15 @@ pub fn run_job(
                 fail failure("Java ${runtime.major} (${runtime.path}) is too old for Minecraft $mc; Java $needed or newer is required. Choose a newer runtime under Settings.")
             }
             let args = build_java_args(settings.memory_mb, settings.extra_jvm_args.clone(), jar.clone(), settings.aikar_flags)?
+            // IMP-11 preflight: warn (never block) when the configured port already answers.
+            let port = match read_optional(std.path.join(directory, "server.properties")) {
+                .Some(text) => Option<u64>.Some(server_port(text) ?? DEFAULT_SERVER_PORT),
+                .None => Option<u64>.None,
+            }
+            let warning = port_preflight_warning(port)
             let pid = start_server(mut manager, directory, jar, runtime.path.clone(), args.view_of())?
-            .ServerStarted { directory, pid, error: "" }
-        } catch { Fail { msg } => .ServerStarted { directory, pid: 0, error: msg } }
+            .ServerStarted { directory, pid, started_ns: unix_nanos().to_u64(), warning, error: "" }
+        } catch { Fail { msg } => .ServerStarted { directory, pid: 0, started_ns: 0, warning: "", error: msg } }
         .StopServer { directory, force } => try {
             let settings = load_settings(dir)
             stop_server(mut manager, directory, force, settings.stop_timeout_s)?
@@ -145,7 +151,7 @@ pub fn run_job(
         } catch { Fail { msg } => .ConsoleCommandSent { directory, error: msg } }
         .ConsolePoll { directory } => {
             let (lines, running, code) = poll_console(mut manager, directory)
-            .ConsoleLines { directory, lines, running, exit_code: code, error: "" }
+            .ConsoleLines { directory, lines, running, exit_code: code, now_ns: unix_nanos().to_u64(), error: "" }
         }
         .ChooseFolder { create } => try {
             .Folder { create, path: pick_folder()?, error: "" }
@@ -276,7 +282,7 @@ pub fn work(
     jobs: std.sync.Channel<Job>,
     results: std.sync.Channel<Done>,
     cancel: std.sync.Atomic<bool>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
     let manager = manager_new()
     while !cancelled(cancel) {
         let job = try { jobs.recv()? } catch { _e => break }

@@ -192,6 +192,7 @@ test "IMP-02 console done and job classification plus line change detection" {
         lines,
         running: false,
         exit_code: 0,
+        now_ns: 0,
         error: "",
     }
     assert done_is_console_lines(console_done)

@@ -55,6 +55,171 @@ pub fn java_executable(java_home: str) -> str {
     std.path.join(std.path.join(java_home, "bin"), exe)
 }
 
+// ---------------------------------------------------------------------------
+// IMP-11: startup diagnosis and port preflight
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum StartupKind {
+    JavaTooOld
+    PortInUse
+    AlreadyRunning
+    EulaNotAccepted
+    JarMissing
+    OutOfMemory
+}
+
+pub struct StartupProblem {
+    pub kind: StartupKind
+    pub message: str
+    pub hint: str
+}
+
+pub const STARTUP_DIAGNOSIS_WINDOW_NS: u64 = 20_000_000_000
+
+/// True when `now_ns` falls inside the ~20 s right after a server start.
+pub fn within_startup_window(started_ns: u64, now_ns: u64) -> bool {
+    if started_ns == 0 || now_ns == 0 || now_ns < started_ns { return false }
+    now_ns - started_ns <= STARTUP_DIAGNOSIS_WINDOW_NS
+}
+
+/// Case-insensitive match of one startup failure pattern set over the whole log
+/// text. Returns the first problem in priority order (Java first, memory last).
+pub fn diagnose_console(text: str) -> Option<StartupProblem> {
+    let lower_text = lower(text)
+    let java_too_old = lower_text.contains("unsupportedclassversionerror")
+    if java_too_old {
+        return Option<StartupProblem>.Some(StartupProblem {
+            kind: StartupKind.JavaTooOld,
+            message: "Java is too old for this Minecraft version.".clone(),
+            hint: "Select a newer Java runtime under Settings > Java runtime and start again.".clone(),
+        })
+    }
+    let already_running = lower_text.contains("perhaps a server is already running")
+    if already_running {
+        return Option<StartupProblem>.Some(StartupProblem {
+            kind: StartupKind.AlreadyRunning,
+            message: "Another server instance is already running in this folder (Paper session lock).".clone(),
+            hint: "Stop the other instance before starting this server.".clone(),
+        })
+    }
+    let port_in_use = lower_text.contains("address already in use")
+        || lower_text.contains("failed to bind to port")
+        || (lower_text.contains("port") && lower_text.contains("already in use"))
+    if port_in_use {
+        return Option<StartupProblem>.Some(StartupProblem {
+            kind: StartupKind.PortInUse,
+            message: "The server port is already in use (another server instance?).".clone(),
+            hint: "Stop the other process or change server-port in server.properties.".clone(),
+        })
+    }
+    let eula = lower_text.contains("eula.txt")
+        || lower_text.contains("agree to the eula")
+        || lower_text.contains("eula=false")
+    if eula {
+        return Option<StartupProblem>.Some(StartupProblem {
+            kind: StartupKind.EulaNotAccepted,
+            message: "EULA not accepted.".clone(),
+            hint: "Accept the Minecraft EULA on the Servers page or in eula.txt.".clone(),
+        })
+    }
+    let jar_missing = lower_text.contains("unable to access jarfile")
+        || lower_text.contains("invalid or corrupt jarfile")
+        || lower_text.contains("cannot access jarfile")
+    if jar_missing {
+        return Option<StartupProblem>.Some(StartupProblem {
+            kind: StartupKind.JarMissing,
+            message: "The server JAR is missing or corrupt.".clone(),
+            hint: "Rescan the server or update the Paper JAR from the Servers page.".clone(),
+        })
+    }
+    let out_of_memory = lower_text.contains("outofmemoryerror")
+        || lower_text.contains("could not reserve enough space")
+    if out_of_memory {
+        return Option<StartupProblem>.Some(StartupProblem {
+            kind: StartupKind.OutOfMemory,
+            message: "Not enough memory; lower -Xmx or free RAM.".clone(),
+            hint: "Lower the memory setting under Settings > Memory & JVM arguments and start again.".clone(),
+        })
+    }
+    Option<StartupProblem>.None
+}
+
+/// Diagnoses the tail of the console log (same rules as [[diagnose_console]]).
+pub fn diagnose_lines(lines: [str]) -> Option<StartupProblem> {
+    let joined = ""
+    for i in 0..lines.len() {
+        if i > 0 { joined = "$joined\n" }
+        joined = "$joined${lines[i]}"
+    }
+    diagnose_console(joined)
+}
+
+/// Value of one `key=value` / `key: value` entry in Java `.properties` text.
+/// Comments (`#`, `!`) and blank lines are skipped; the first entry wins.
+pub fn properties_value(text: str, key: str) -> Option<str> {
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with("!") { continue }
+        let eq: Option<u64> = try { Option<u64>.Some(line.find("=")?) } catch { _e => Option<u64>.None }
+        let colon: Option<u64> = try { Option<u64>.Some(line.find(":")?) } catch { _e => Option<u64>.None }
+        let split_at: Option<u64> = match eq {
+            .Some(a) => match colon {
+                .Some(b) => if a < b { Option<u64>.Some(a) } else { Option<u64>.Some(b) },
+                .None => Option<u64>.Some(a),
+            },
+            .None => colon,
+        }
+        let .Some(index) = split_at else { continue }
+        let name = "${line[0..index]}".trim()
+        if name == key {
+            let value = "${line[(index + 1)..line.len()]}".trim()
+            return Option<str>.Some(value.clone())
+        }
+    }
+    Option<str>.None
+}
+
+pub const DEFAULT_SERVER_PORT: u64 = 25565
+
+/// `server-port` from `server.properties` text, bounded to 1..=65535.
+pub fn server_port(text: str) -> Option<u64> {
+    let raw = properties_value(text, "server-port")
+    let .Some(value) = raw else { return Option<u64>.None }
+    let parsed = try { Option<u64>.Some(std.num.parse_u64(value.trim())?) } catch { _e => Option<u64>.None }
+    match parsed {
+        .Some(port) => if port >= 1 && port <= 65535 { Option<u64>.Some(port) } else { Option<u64>.None },
+        .None => Option<u64>.None,
+    }
+}
+
+/// Best-effort preflight: true when something accepts a TCP connection on
+/// `127.0.0.1:port`. Any dial error (refused, timeout not used on loopback,
+/// unsupported layer) is treated as "free" so the start is never blocked.
+pub fn port_in_use(port: u64) -> bool needs { std.sys.Net } {
+    if port == 0 || port > 65535 { return false }
+    let addr = std.sys.SocketAddr.localhost(port.to_u16())
+    let fd: Option<std.os.Fd> = try {
+        Option<std.os.Fd>.Some(std.sys.Net.connect(addr, .None)?)
+    } catch {
+        _e => Option<std.os.Fd>.None
+    }
+    match fd {
+        .Some(sock) => {
+            std.sys.Net.close_quiet(move sock)
+            true
+        }
+        .None => false,
+    }
+}
+
+/// One-line warning when the configured server port is already occupied.
+pub fn port_preflight_warning(port: Option<u64>) -> str needs { std.sys.Net } {
+    let .Some(value) = port else { return "" }
+    if !port_in_use(value) { return "" }
+    "Warning: port $value on 127.0.0.1 is already in use (another server instance or process); the server may fail to bind.".clone()
+}
+
 fn manager_index(m: ServerManager, directory: str) -> Option<u64> needs { std.sys.Fs } {
     for i in 0..m.running.len() {
         if same_directory(m.running[i].directory, directory) { return .Some(i) }

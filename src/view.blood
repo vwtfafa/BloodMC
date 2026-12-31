@@ -509,6 +509,14 @@ priv fn settings_page(s: State, mut v: ui.View<Msg>) {
             let primary = accent(mut v)
             v.button_styled("apply-extra", "Apply extra arguments", primary, Msg.ApplyExtraArgs)
         }
+        v.row("stop-timeout", ui.Box { gap: 8.0 }) { mut v =>
+            v.col("stop-field", ui.Box { gap: 4.0, w: .Fixed { pt: 240.0 } }) { mut v =>
+                label(mut v, "label", "GRACEFUL STOP TIMEOUT (SECONDS)", 0xa6a9ba, 12.0)
+                input(mut v, "input", "5 to 3600", s.stop_timeout_input, { move value => Msg.StopTimeoutInput { value } })
+            }
+            let primary = accent(mut v)
+            v.button_styled("apply-stop-timeout", "Apply timeout", primary, Msg.ApplyStopTimeout)
+        }
         para(mut v, "message", s.settings_message, 0xa6a9ba, 13.0, 95)
     }
     v.col("updater", card(panel, 20.0, 8.0)) { mut v =>
@@ -575,10 +583,29 @@ priv fn console_page(s: State, mut v: ui.View<Msg>) {
                 v.button_styled("stop", "Stop (graceful)", stop, Msg.ConsoleStop { force: false })
                 let kill = accent(mut v)
                 v.button_styled("kill", "Force stop", kill, Msg.ConsoleStop { force: true })
+                if s.console_running && !s.console_busy {
+                    let restart = quiet(mut v)
+                    v.button_styled("restart", "Restart", restart, Msg.ConsoleRestart)
+                }
+            }
+
+            if s.console_restart_ready && !s.console_running && !s.console_busy {
+                let again = green(mut v)
+                v.button_styled("start-again", "Start again (restart)", again, Msg.ConsoleStart)
             }
 
             if !s.console_message.is_empty() {
                 para(mut v, "message", s.console_message, 0xe3a9b5, 13.0, 100)
+            }
+            if !s.console_warning.is_empty() {
+                para(mut v, "warning", s.console_warning, 0xe4c17a, 13.0, 100)
+            }
+            if !s.console_diagnosis.is_empty() {
+                let diag_bg = fill(mut v, 0x3a2028)
+                v.col("diagnosis", ui.Box { style: diag_bg, gap: 4.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                    label(mut v, "title", "Startup diagnosis", 0xffa8b5, 13.0)
+                    para(mut v, "text", s.console_diagnosis, 0xffd5dc, 13.0, 100)
+                }
             }
 
             let out_bg = fill(mut v, 0x120f13)
