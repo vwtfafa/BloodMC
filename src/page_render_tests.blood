@@ -1,0 +1,195 @@
+namespace bloodmc
+
+priv fn populated_test_state() -> State {
+    let worlds: Vec<str> = []
+    worlds.push("survival")
+    worlds.push("creative")
+
+    let plugins_world_versions: Vec<str> = []
+    plugins_world_versions.push("1.21.4")
+    let plugins_loaders: Vec<str> = []
+    plugins_loaders.push("paper")
+
+    let datapack_world_versions: Vec<str> = []
+    datapack_world_versions.push("1.21.4")
+    let datapack_loaders: Vec<str> = []
+    datapack_loaders.push("datapack")
+
+    let content_worlds: Vec<str> = []
+    content_worlds.push("survival")
+    content_worlds.push("creative")
+
+    let s = State {
+        online: true,
+        connection: "Connected · ready",
+        detail: "Two Paper servers are registered and ready to manage.",
+        metadata_directory: .Some("G:\\Minecraft\\Survival"),
+        metadata: .Some(ServerMetadata {
+            server_type: "Paper",
+            minecraft_version: .Some("1.21.4"),
+            jar_name: .Some("paper-1.21.4-232.jar"),
+            paper_build: .Some(232),
+            plugin_count: 4,
+            has_server_properties: true,
+            eula_accepted: true,
+            worlds,
+        }),
+        content_directory: "G:\\Minecraft\\Survival",
+        content_worlds,
+        content_level_name: "survival",
+        world: "survival",
+        query: "performance",
+        content_message: "Showing managed plugins and datapacks.",
+        settings: AppSettings {
+            java_exe_override: .Some("C:\\Program Files\\Eclipse Adoptium\\jdk-21\\bin\\java.exe"),
+            memory_mb: 4096,
+            aikar_flags: true,
+            stop_timeout_s: 90,
+            backup_keep: 12,
+            extra_jvm_args: "-Dfile.encoding=UTF-8",
+        },
+        memory_input: "4096",
+        stop_timeout_input: "90",
+        java_override_input: "C:\\Program Files\\Eclipse Adoptium\\jdk-21\\bin\\java.exe",
+        java_checked: true,
+        java_path: "C:\\Program Files\\Eclipse Adoptium\\jdk-21\\bin\\java.exe",
+        java_major: 21,
+        java_source: "JAVA_HOME",
+        settings_message: "Java 21 detected; settings are up to date.",
+        console_directory: "G:\\Minecraft\\Survival",
+        console_source: .BloodMc,
+        console_lines: ["[Server thread/INFO]: Done (2.341s)! For help, type \"help\""],
+        console_running: true,
+        console_message: "Server is running.",
+        console_stats_managed: true,
+        console_stats_pid: 24680,
+        console_stats_ram_kb: .Some(786432),
+        console_stats_started_ns: 1_735_689_600_000_000_000,
+        console_stats_now_ns: 1_735_689_900_000_000_000,
+        console_slp: .Some(SlpStatus {
+            online: true,
+            version_name: "Paper 1.21.4",
+            players_online: 3,
+            players_max: 20,
+            description: "A friendly survival server",
+            error: "",
+        }),
+        console_shown_lines: ["[Server thread/INFO]: Done (2.341s)! For help, type \"help\""],
+        backups_server_id: .Some(1),
+        backups_server_name: "Survival",
+        backups_directory: "G:\\Minecraft\\Survival",
+        backups_message: "2 backups available.",
+        backup_label: "before-update",
+        backup_estimate_bytes: 1_572_864_000,
+        backup_estimate_files: 1842,
+    }
+
+    s.servers.push(ServerProfile { id: 1, name: "Survival", directory: "G:\\Minecraft\\Survival" })
+    s.servers.push(ServerProfile { id: 2, name: "Creative", directory: "G:\\Minecraft\\Creative" })
+    s.installed.push(InstalledContent {
+        record: ContentRecord {
+            id: "modrinth:fabrication",
+            project_id: .Some("fabrication"),
+            project_slug: .Some("fabrication"),
+            project_title: "Fabrication",
+            kind: "plugin",
+            version_id: .Some("fabrication-3.4.9"),
+            version_number: .Some("3.4.9"),
+            filename: "fabrication-3.4.9.jar",
+            install_path: "plugins/fabrication-3.4.9.jar",
+            sha512: .None,
+            game_versions: plugins_world_versions,
+            loaders: plugins_loaders,
+            dependencies: [],
+            installed_at: 1_735_689_600,
+            managed: true,
+            published_at: .Some("2024-12-01T12:00:00Z"),
+        },
+        update_available: true,
+    })
+    s.installed.push(InstalledContent {
+        record: ContentRecord {
+            id: "datapack:more-mob-heads",
+            project_id: .Some("more-mob-heads"),
+            project_slug: .Some("more-mob-heads"),
+            project_title: "More Mob Heads",
+            kind: "datapack",
+            version_id: .Some("more-mob-heads-2.1.0"),
+            version_number: .Some("2.1.0"),
+            filename: "more-mob-heads-2.1.0.zip",
+            install_path: "world/datapacks/more-mob-heads-2.1.0.zip",
+            sha512: .None,
+            game_versions: datapack_world_versions,
+            loaders: datapack_loaders,
+            dependencies: [],
+            installed_at: 1_735_689_700,
+            managed: true,
+            published_at: .Some("2024-11-15T09:30:00Z"),
+        },
+        update_available: false,
+    })
+    s.results.push(ModrinthProject {
+        id: "spark",
+        slug: "spark",
+        title: "spark",
+        description: "Performance profiler for Minecraft servers.",
+        downloads: 18_500_000,
+        kind: .Plugin,
+    })
+    s.results.push(ModrinthProject {
+        id: "bluemap",
+        slug: "bluemap",
+        title: "BlueMap",
+        description: "A 3D map of your Minecraft world.",
+        downloads: 4_200_000,
+        kind: .Plugin,
+    })
+    s.backups.push(BackupInfo {
+        file_name: "survival-before-update.zip",
+        path: "G:\\BloodMC\\backups\\survival-before-update.zip",
+        size: 786_432_000,
+        created_unix: 1_735_689_600,
+    })
+    s.backups.push(BackupInfo {
+        file_name: "survival-manual.zip",
+        path: "G:\\BloodMC\\backups\\survival-manual.zip",
+        size: 812_646_400,
+        created_unix: 1_735_600_000,
+    })
+    s
+}
+
+test "populated state renders each page" {
+    let window = ui.Scene.open<Msg>(64, 1120.0, 720.0)
+    defer window.close()
+    let shell = ui.FakeShell {}
+    let s = populated_test_state()
+    let pages = [Page.Home, Page.Servers, Page.Content, Page.Console, Page.Backups, Page.Settings]
+    let titles = ["Home", "Servers", "Content", "Console", "Backups", "Settings"]
+    for i in 0..pages.len() {
+        s.page = pages[i]
+        window.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert s.page == pages[i]
+        assert page_title(s.page) == titles[i]
+        assert s.servers.len() == 2
+    }
+    assert s.metadata is .Some(metadata) && metadata.eula_accepted
+    assert s.installed.len() == 2
+    assert s.backups.len() == 2
+    assert s.java_major == 21
+}
+
+test "wrap text preserves words across lines" {
+    let lines = wrap_text("Paper server ready for players", 12)
+    assert lines.len() == 3
+    assert lines[0] == "Paper server"
+    assert lines[1] == "ready for"
+    assert lines[2] == "players"
+}
+
+test "truncate utf8 never splits a multibyte character" {
+    assert truncate_utf8("AéB", 1) == "A"
+    assert truncate_utf8("AéB", 2) == "A"
+    assert truncate_utf8("AéB", 3) == "Aé"
+    assert truncate_utf8("Paper", 4) == "Pape"
+}
