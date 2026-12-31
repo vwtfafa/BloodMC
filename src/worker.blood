@@ -187,6 +187,39 @@ pub fn run_job(
             let (servers, error) = register_in(dir, name, directory)
             .Registered { servers, error }
         }
+        .RenameServer { id, name } => try {
+            let updated = rename_server_at(registry_file(dir), id, name)?
+            .ServerRenamed { servers: updated.servers.clone(), error: "" }
+        } catch { Fail { msg } => .ServerRenamed { servers: [], error: msg } }
+        .DuplicateServer { id } => try {
+            let updated = duplicate_server_at(registry_file(dir), id)?
+            .ServerDuplicated { servers: updated.servers.clone(), error: "" }
+        } catch { Fail { msg } => .ServerDuplicated { servers: [], error: msg } }
+        .DeleteServer { id, delete_files, confirm_name } => try {
+            let registry = load_registry_file(registry_file(dir))?
+            let found = find_profile(registry.clone(), id)
+            let .Some(profile) = found else { fail failure("server profile not found") }
+            let removed_directory = profile.directory.clone()
+            if delete_files {
+                // Gate 1: never delete files underneath a live BloodMC process.
+                ensure_server_not_live(mut manager, profile.directory.clone())?
+                // Gate 2/3: typed confirmation + never a drive/system root.
+                validate_delete_request(profile.name.clone(), profile.directory.clone(), confirm_name.clone())?
+                if path_exists(profile.directory.clone()) {
+                    try {
+                        std.sys.Fs.remove_tree(profile.directory.clone())?
+                    } catch { e => fail failure("Could not delete the server files: $e") }
+                }
+            }
+            let updated = remove_server_at(registry_file(dir), id)?
+            .ServerRemoved {
+                id,
+                directory: removed_directory,
+                delete_files,
+                servers: updated.servers.clone(),
+                error: "",
+            }
+        } catch { Fail { msg } => .ServerRemoved { id, directory: "", delete_files, servers: [], error: msg } }
         .ScanServer { directory } => try {
             let metadata = scan_server(directory)?
             .ServerScanned { directory: directory.clone(), metadata: .Some(metadata), error: "" }

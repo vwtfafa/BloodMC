@@ -1,0 +1,431 @@
+namespace bloodmc
+
+// IMP-13 tests: server profile rename / duplicate / remove, including the
+// typed confirmation and folder-root guards before any file deletion.
+
+priv fn profile_put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = try { std.path.parent(path)? } catch { _e => "" }
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.write_text(path, text)?
+}
+
+priv fn profile_registry() -> Registry {
+    let servers: Vec<ServerProfile> = []
+    servers.push(ServerProfile { id: 1, name: "Survival", directory: "G:/mc/survival" })
+    servers.push(ServerProfile { id: 2, name: "Creative", directory: "G:/mc/creative" })
+    Registry { servers, next_id: 3 }
+}
+
+test "IMP-13 registry rename trims, rejects empty names and unknown IDs" {
+    let registry = profile_registry()
+    rename_profile(mut registry, 1, "  Survival 2026  ")?
+    assert registry.servers[0].name == "Survival 2026"
+    assert registry.servers[0].directory == "G:/mc/survival"
+    assert registry.servers[1].name == "Creative"
+    assert registry.next_id == 3
+
+    let empty = try { rename_profile(mut registry, 2, "   ")?
+        "" } catch { Fail { msg } => "$msg" }
+    assert empty == "name must not be empty"
+    assert registry.servers[1].name == "Creative"
+
+    let missing = try { rename_profile(mut registry, 99, "Nope")?
+        "" } catch { Fail { msg } => "$msg" }
+    assert missing == "server profile not found"
+
+    match find_profile(registry.clone(), 2) {
+        .Some(found) => assert found.name == "Creative"
+        .None => assert false,
+    }
+    assert find_profile(registry, 99).is_none()
+}
+
+test "IMP-13 registry remove drops only the entry and duplicate clones the folder" {
+    let registry = profile_registry()
+    remove_profile(mut registry, 1)?
+    assert registry.servers.len() == 1
+    assert registry.servers[0].id == 2
+    assert registry.next_id == 3
+    let missing = try { remove_profile(mut registry, 99)?
+        "" } catch { Fail { msg } => "$msg" }
+    assert missing == "server profile not found"
+
+    duplicate_profile(mut registry, 2, "  Creative Clone ")?
+    assert registry.servers.len() == 2
+    assert registry.servers[1].id == 3
+    assert registry.servers[1].name == "Creative Clone"
+    assert registry.servers[1].directory == "G:/mc/creative"
+    assert registry.next_id == 4
+
+    let unknown = try { duplicate_profile(mut registry, 77, "X")?
+        "" } catch { Fail { msg } => "$msg" }
+    assert unknown == "server profile not found"
+    let empty = try { duplicate_profile(mut registry, 2, " ") ?
+        "" } catch { Fail { msg } => "$msg" }
+    assert empty == "name must not be empty"
+}
+
+test "IMP-13 copy names stay unique" {
+    let registry = profile_registry()
+    assert suggest_copy_name(registry.clone(), "Survival") == "Survival copy"
+    assert suggest_copy_name(registry.clone(), "  Survival  ") == "Survival copy"
+    duplicate_profile(mut registry, 1, "Survival copy")?
+    assert suggest_copy_name(registry.clone(), "Survival") == "Survival copy 2"
+    duplicate_profile(mut registry, 1, "Survival copy 2")?
+    assert suggest_copy_name(registry.clone(), "Survival") == "Survival copy 3"
+    assert suggest_copy_name(registry, "Fresh") == "Fresh copy"
+}
+
+test "IMP-13 delete confirmation requires the exact profile or folder name" {
+    assert delete_confirms("Survival", "Survival")
+    assert delete_confirms("Survival", "  Survival  ")
+    assert !delete_confirms("Survival", "survival")
+    assert !delete_confirms("Survival", "Surviva")
+    assert !delete_confirms("Survival", "Survival 2")
+    assert !delete_confirms("Survival", "")
+    assert !delete_confirms("", "")
+    assert !delete_confirms("   ", "   ")
+
+    assert delete_files_allowed("Survival", "G:/mc/survival", "Survival")
+    assert delete_files_allowed("Survival", "G:\\mc\\survival", "survival")
+    assert delete_files_allowed("Survival", "G:/mc/survival", "  survival ")
+    assert !delete_files_allowed("Survival", "G:/mc/survival", "mc")
+    assert !delete_files_allowed("Survival", "G:/mc/survival", "creative")
+    assert !delete_files_allowed("Survival", "G:/mc/survival", "")
+}
+
+test "IMP-13 dangerous delete targets are refused" {
+    assert safe_to_delete_files("G:/mc/survival")
+    assert safe_to_delete_files("G:\\mc\\survival")
+    assert safe_to_delete_files("/home/user/server")
+    assert !safe_to_delete_files("")
+    assert !safe_to_delete_files("   ")
+    assert !safe_to_delete_files("/")
+    assert !safe_to_delete_files("\\")
+    assert !safe_to_delete_files("C:")
+    assert !safe_to_delete_files("C:/")
+    assert !safe_to_delete_files("C:\\")
+    assert !safe_to_delete_files("G:/")
+    assert !safe_to_delete_files("//?/C:/")
+
+    let wrong = try { validate_delete_request("Survival", "G:/mc/survival", "Creative")?
+        "" } catch { Fail { msg } => "$msg" }
+    assert wrong.contains("Type the exact profile name")
+    let root = try { validate_delete_request("C:", "C:", "C:")?
+        "" } catch { Fail { msg } => "$msg" }
+    assert root.contains("Refusing to delete")
+    // Correct confirmation on a normal folder passes without failing.
+    validate_delete_request("Survival", "G:/mc/survival", "survival")?
+}
+
+test "IMP-13 remove flow keeps files by default and needs typing for deletion" {
+    let s = State {}
+    s.servers = profile_registry().servers
+    s.console_directory = "G:/mc/survival"
+    s.console_running = true
+    s.content_directory = "G:/mc/survival"
+    s.backups_server_id = .Some(1)
+    s.backups_server_name = "Survival"
+    s.backups_directory = "G:/mc/survival"
+    s.metadata_directory = .Some("G:/mc/survival")
+    s.created_directory = .Some("G:/mc/survival")
+
+    // Ask opens the panel in keep-files mode and leaves files alone.
+    assert handle(mut s, Msg.AskRemoveServer { id: 1 }).is_none()
+    assert !s.remove_delete_files
+    match s.remove_confirm_id {
+        .Some(id) => assert id == 1,
+        .None => assert false,
+    }
+    assert s.remove_confirm_name == "Survival"
+    assert s.remove_confirm_directory == "G:/mc/survival"
+    assert s.paper_message.contains("files are kept by default")
+
+    let kept = handle(mut s, Msg.RemoveKeepFiles)
+    match kept {
+        .Some(job) => match job {
+            .DeleteServer { id, delete_files, confirm_name } => {
+                assert id == 1
+                assert !delete_files
+                assert confirm_name.is_empty()
+            }
+            _ => assert false,
+        }
+        .None => assert false,
+    }
+    assert s.profile_busy
+
+    // Answer removes the profile and clears every selection that pointed at it.
+    let remaining: Vec<ServerProfile> = []
+    remaining.push(ServerProfile { id: 2, name: "Creative", directory: "G:/mc/creative" })
+    apply(mut s, Done.ServerRemoved {
+        id: 1,
+        directory: "G:/mc/survival",
+        delete_files: false,
+        servers: remaining.clone(),
+        error: "",
+    })
+    assert !s.profile_busy
+    assert s.servers.len() == 1
+    assert s.servers[0].name == "Creative"
+    assert s.remove_confirm_id.is_none()
+    assert s.console_directory.is_empty()
+    assert !s.console_running
+    assert s.backups_server_id.is_none()
+    assert s.backups_directory.is_empty()
+    assert s.backups_server_name.is_empty()
+    assert s.metadata_directory.is_none()
+    assert s.created_directory.is_none()
+    // Content falls back to the remaining profile instead of staying orphaned.
+    assert s.content_directory == "G:/mc/creative"
+    assert s.paper_message.contains("files were kept")
+}
+
+test "IMP-13 delete-with-files needs the typed name and a successful answer" {
+    let s = State {}
+    s.servers = profile_registry().servers
+    assert handle(mut s, Msg.AskRemoveServer { id: 2 }).is_none()
+    assert handle(mut s, Msg.RemoveToggleFiles).is_none()
+    assert s.remove_delete_files
+
+    assert handle(mut s, Msg.RemoveInput { value: "Creative 2" }).is_none()
+    // Wrong text: no job, no busy flag, clear message.
+    assert handle(mut s, Msg.RemoveWithFiles).is_none()
+    assert !s.profile_busy
+    assert s.paper_message.contains("Type the exact profile name or folder name")
+
+    // Folder leaf also confirms.
+    assert handle(mut s, Msg.RemoveInput { value: " creative " }).is_none()
+    let job = handle(mut s, Msg.RemoveWithFiles)
+    match job {
+        .Some(j) => match j {
+            .DeleteServer { id, delete_files, confirm_name } => {
+                assert id == 2
+                assert delete_files
+                assert confirm_name == "creative"
+            }
+            _ => assert false,
+        }
+        .None => assert false,
+    }
+    assert s.profile_busy
+
+    // A failed deletion keeps the confirmation panel for a retry.
+    apply(mut s, Done.ServerRemoved {
+        id: 2,
+        directory: "G:/mc/creative",
+        delete_files: true,
+        servers: [],
+        error: "Stop the server first: it is still running under BloodMC.",
+    })
+    assert !s.profile_busy
+    match s.remove_confirm_id {
+        .Some(id) => assert id == 2,
+        .None => assert false,
+    }
+    assert s.paper_message.contains("Removal failed")
+    assert s.paper_message.contains("Stop the server first")
+
+    apply(mut s, Done.ServerRemoved {
+        id: 2,
+        directory: "G:/mc/creative",
+        delete_files: true,
+        servers: [],
+        error: "",
+    })
+    assert s.remove_confirm_id.is_none()
+    assert s.remove_confirm_name.is_empty()
+    assert s.remove_delete_files == false
+    assert s.remove_confirm_input.is_empty()
+    assert s.servers.is_empty()
+    assert s.paper_message.contains("files were deleted")
+}
+
+test "IMP-13 removing a duplicated profile keeps shared-folder selections" {
+    let s = State {}
+    s.servers = profile_registry().servers
+    s.servers.push(ServerProfile { id: 3, name: "Survival copy", directory: "G:/mc/survival" })
+    s.console_directory = "G:/mc/survival"
+    s.content_directory = "G:/mc/survival"
+    s.metadata_directory = .Some("G:/mc/survival")
+    // Backups explicitly selected the cloned profile (id 3), not the removed one.
+    s.backups_server_id = .Some(3)
+    s.backups_server_name = "Survival copy"
+    s.backups_directory = "G:/mc/survival"
+
+    let remaining: Vec<ServerProfile> = []
+    remaining.push(ServerProfile { id: 2, name: "Creative", directory: "G:/mc/creative" })
+    remaining.push(ServerProfile { id: 3, name: "Survival copy", directory: "G:/mc/survival" })
+    apply(mut s, Done.ServerRemoved {
+        id: 1,
+        directory: "G:/mc/survival",
+        delete_files: false,
+        servers: remaining,
+        error: "",
+    })
+    assert s.console_directory == "G:/mc/survival"
+    assert s.content_directory == "G:/mc/survival"
+    assert s.metadata_directory.is_some()
+    match s.backups_server_id {
+        .Some(id) => assert id == 3,
+        .None => assert false,
+    }
+    assert s.backups_server_name == "Survival copy"
+
+    // Removing the last profile of that folder finally clears the selections.
+    let only_creative: Vec<ServerProfile> = []
+    only_creative.push(ServerProfile { id: 2, name: "Creative", directory: "G:/mc/creative" })
+    apply(mut s, Done.ServerRemoved {
+        id: 3,
+        directory: "G:/mc/survival",
+        delete_files: false,
+        servers: only_creative,
+        error: "",
+    })
+    assert s.console_directory.is_empty()
+    assert s.metadata_directory.is_none()
+    assert s.backups_server_id.is_none()
+    assert s.content_directory == "G:/mc/creative"
+}
+
+test "IMP-13 rename and duplicate messages drive the worker and apply results" {
+    let s = State {}
+    s.servers = profile_registry().servers
+
+    assert handle(mut s, Msg.BeginRenameServer { id: 1 }).is_none()
+    match s.rename_server_id {
+        .Some(id) => assert id == 1,
+        .None => assert false,
+    }
+    assert s.rename_server_name == "Survival"
+    assert handle(mut s, Msg.RenameInput { value: "  " }).is_none()
+    assert handle(mut s, Msg.ConfirmRenameServer).is_none()
+    assert s.paper_message.contains("non-empty")
+    assert !s.profile_busy
+
+    assert handle(mut s, Msg.RenameInput { value: "  Hardcore  " }).is_none()
+    let rename = handle(mut s, Msg.ConfirmRenameServer)
+    match rename {
+        .Some(job) => match job {
+            .RenameServer { id, name } => {
+                assert id == 1
+                assert name == "Hardcore"
+            }
+            _ => assert false,
+        }
+        .None => assert false,
+    }
+    assert s.profile_busy
+    // While busy, other profile actions are ignored.
+    assert handle(mut s, Msg.BeginRenameServer { id: 2 }).is_none()
+    assert handle(mut s, Msg.DuplicateServer { id: 1 }).is_none()
+    assert handle(mut s, Msg.AskRemoveServer { id: 2 }).is_none()
+
+    let renamed: Vec<ServerProfile> = []
+    renamed.push(ServerProfile { id: 1, name: "Hardcore", directory: "G:/mc/survival" })
+    renamed.push(ServerProfile { id: 2, name: "Creative", directory: "G:/mc/creative" })
+    apply(mut s, Done.ServerRenamed { servers: renamed.clone(), error: "" })
+    assert !s.profile_busy
+    assert s.servers[0].name == "Hardcore"
+    assert s.rename_server_id.is_none()
+    assert s.rename_server_name.is_empty()
+    assert s.paper_message.contains("renamed")
+
+    let dup = handle(mut s, Msg.DuplicateServer { id: 1 })
+    match dup {
+        .Some(job) => match job {
+            .DuplicateServer { id } => assert id == 1,
+            _ => assert false,
+        }
+        .None => assert false,
+    }
+    let with_copy: Vec<ServerProfile> = []
+    with_copy.push(ServerProfile { id: 1, name: "Hardcore", directory: "G:/mc/survival" })
+    with_copy.push(ServerProfile { id: 2, name: "Creative", directory: "G:/mc/creative" })
+    with_copy.push(ServerProfile { id: 3, name: "Hardcore copy", directory: "G:/mc/survival" })
+    apply(mut s, Done.ServerDuplicated { servers: with_copy, error: "" })
+    assert !s.profile_busy
+    assert s.servers.len() == 3
+    assert s.paper_message.contains("shares the same server folder")
+
+    // Cancel paths reset the panel state.
+    assert handle(mut s, Msg.BeginRenameServer { id: 2 }).is_none()
+    assert handle(mut s, Msg.CancelRenameServer).is_none()
+    assert s.rename_server_id.is_none()
+    assert s.rename_server_name.is_empty()
+    assert handle(mut s, Msg.AskRemoveServer { id: 2 }).is_none()
+    assert handle(mut s, Msg.RemoveToggleFiles).is_none()
+    assert handle(mut s, Msg.RemoveInput { value: "Creative" }).is_none()
+    assert handle(mut s, Msg.CancelRemoveServer).is_none()
+    assert s.remove_confirm_id.is_none()
+    assert s.remove_confirm_name.is_empty()
+    assert s.remove_confirm_directory.is_empty()
+    assert !s.remove_delete_files
+    assert s.remove_confirm_input.is_empty()
+    assert s.paper_message.contains("cancelled")
+
+    // Unknown IDs never produce a job.
+    assert handle(mut s, Msg.BeginRenameServer { id: 99 }).is_none()
+    assert handle(mut s, Msg.DuplicateServer { id: 99 }).is_none()
+    assert handle(mut s, Msg.AskRemoveServer { id: 99 }).is_none()
+    assert s.paper_message.contains("no longer exists")
+
+    // Error answers surface the backend message.
+    apply(mut s, Done.ServerRenamed { servers: [], error: "boom" })
+    assert s.paper_message == "Rename failed: boom"
+    apply(mut s, Done.ServerDuplicated { servers: [], error: "bad" })
+    assert s.paper_message == "Duplicate failed: bad"
+}
+
+test "IMP-13 rename, duplicate and remove persist on disk without touching files" {
+    provide { std.sys.MemFs } {
+        let path = "data/servers.json"
+        std.sys.Fs.make_dir_all("data")?
+        profile_put("servers/survival/world/level.dat", "world")?
+        profile_put("servers/creative/paper.jar", "jar")?
+        let _ = register_server_at(path, "Survival", "servers/survival")?
+        let _ = register_server_at(path, "Creative", "servers/creative")?
+
+        let renamed = rename_server_at(path, 1, "  Hardcore  ")?
+        assert renamed.servers[0].name == "Hardcore"
+        let reloaded = load_registry_file(path)?
+        assert reloaded.servers[0].name == "Hardcore"
+        assert reloaded.servers[0].directory == "servers/survival"
+        assert path_exists("servers/survival/world/level.dat")
+
+        let duplicated = duplicate_server_at(path, 1)?
+        assert duplicated.servers.len() == 3
+        assert duplicated.next_id == 4
+        let copy = duplicated.servers[2]
+        assert copy.id == 3
+        assert copy.name == "Hardcore copy"
+        assert copy.directory == "servers/survival"
+        let duplicated_again = duplicate_server_at(path, 1)?
+        assert duplicated_again.servers[3].name == "Hardcore copy 2"
+        assert duplicated_again.next_id == 5
+
+        let failed = try { let _ = rename_server_at(path, 99, "X")?
+            "" } catch { Fail { msg } => "$msg" }
+        assert failed == "server profile not found"
+        let empty = try { let _ = rename_server_at(path, 1, " ") ?
+            "" } catch { Fail { msg } => "$msg" }
+        assert empty == "name must not be empty"
+
+        // Removing a profile leaves its files on disk.
+        let after_remove = remove_server_at(path, 2)?
+        assert after_remove.servers.len() == 3
+        let kept = false
+        for profile in load_registry_file(path)?.servers {
+            if profile.id == 2 { kept = true }
+        }
+        assert !kept
+        assert path_exists("servers/creative/paper.jar")
+
+        // Deletion is gated: wrong confirmation asks before removing anything.
+        let wrong = try { validate_delete_request("Hardcore", "servers/survival", "nope")?
+            "" } catch { Fail { msg } => "$msg" }
+        assert wrong.contains("Type the exact profile name")
+        assert path_exists("servers/survival/world/level.dat")
+        validate_delete_request("Hardcore", "servers/survival", "survival")?
+    }
+}

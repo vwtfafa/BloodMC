@@ -335,8 +335,69 @@ priv fn servers_page(s: State, mut v: ui.View<Msg>) {
                     label(mut v, "badge", "Registered", 0xc7c8d2, 12.0)
                 }
                 label(mut v, "dir", s.servers[i].directory, 0x9296a8, 12.0)
-                let scan_style = quiet(mut v)
-                v.button_styled("scan-server", if s.paper_loading { "Scanning..." } else { "Scan & detect metadata" }, scan_style, Msg.ScanServer { directory: s.servers[i].directory.clone() })
+                v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+                    let scan_style = quiet(mut v)
+                    v.button_styled("scan-server", if s.paper_loading { "Scanning..." } else { "Scan & detect metadata" }, scan_style, Msg.ScanServer { directory: s.servers[i].directory.clone() })
+                    let rename_style = quiet(mut v)
+                    v.button_styled("rename", "Rename", rename_style, Msg.BeginRenameServer { id: s.servers[i].id })
+                    let dup_style = quiet(mut v)
+                    v.button_styled("duplicate", "Duplicate", dup_style, Msg.DuplicateServer { id: s.servers[i].id })
+                    let remove_style = quiet(mut v)
+                    v.button_styled("remove", "Remove...", remove_style, Msg.AskRemoveServer { id: s.servers[i].id })
+                }
+                let renaming_for_this: bool = match s.rename_server_id {
+                    .Some(renaming) => renaming == s.servers[i].id,
+                    .None => false,
+                }
+                if renaming_for_this {
+                    let rename_bg = fill(mut v, 0x241a20)
+                    v.col("rename-panel", card(rename_bg, 10.0, 6.0)) { mut v =>
+                        v.col("rename-field", ui.Box { gap: 4.0, w: .Fixed { pt: 320.0 } }) { mut v =>
+                            label(mut v, "label", "NEW PROFILE NAME (FILES ARE NOT TOUCHED)", 0xa6a9ba, 12.0)
+                            input(mut v, "input", "Profile name", s.rename_server_name, { move value => Msg.RenameInput { value } })
+                        }
+                        v.row("rename-buttons", ui.Box { gap: 8.0 }) { mut v =>
+                            let primary = accent(mut v)
+                            v.button_styled("save-rename", if s.profile_busy { "Working..." } else { "Save name" }, primary, Msg.ConfirmRenameServer)
+                            let secondary = quiet(mut v)
+                            v.button_styled("cancel-rename", "Cancel", secondary, Msg.CancelRenameServer)
+                        }
+                    }
+                }
+                let remove_for_this: bool = match s.remove_confirm_id {
+                    .Some(removing) => removing == s.servers[i].id,
+                    .None => false,
+                }
+                if remove_for_this {
+                    let warn = surface(mut v, 0x2a1720, 0x7a2738)
+                    v.col("remove-confirm", card(warn, 12.0, 8.0)) { mut v =>
+                        label(mut v, "title", "Remove profile", 0xffd5dc, 14.0)
+                        if s.remove_delete_files {
+                            para(mut v, "text", "This deletes the profile '${s.remove_confirm_name}' AND all files in ${s.remove_confirm_directory}. This cannot be undone. Type the exact profile name or folder name to confirm.", 0xe7c3cb, 13.0, 100)
+                        } else {
+                            para(mut v, "text", "Remove the profile '${s.remove_confirm_name}'? Server files in ${s.remove_confirm_directory} stay untouched.", 0xe7c3cb, 13.0, 100)
+                        }
+                        let toggle_style = if s.remove_delete_files { accent(mut v) } else { quiet(mut v) }
+                        v.button_styled("toggle-files", if s.remove_delete_files { "✓ Also delete server files" } else { "Also delete server files (off)" }, toggle_style, Msg.RemoveToggleFiles)
+                        if s.remove_delete_files {
+                            v.col("confirm-field", ui.Box { gap: 4.0, w: .Fixed { pt: 320.0 } }) { mut v =>
+                                label(mut v, "label", "TYPE '${s.remove_confirm_name}' OR THE FOLDER NAME TO CONFIRM", 0xa6a9ba, 12.0)
+                                input(mut v, "input", "Profile or folder name", s.remove_confirm_input, { move value => Msg.RemoveInput { value } })
+                            }
+                        }
+                        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                            if s.remove_delete_files {
+                                let danger = accent(mut v)
+                                v.button_styled("confirm-delete", if s.profile_busy { "Working..." } else { "Delete profile and files" }, danger, Msg.RemoveWithFiles)
+                            } else {
+                                let primary = accent(mut v)
+                                v.button_styled("confirm-remove", if s.profile_busy { "Working..." } else { "Remove profile (keep files)" }, primary, Msg.RemoveKeepFiles)
+                            }
+                            let secondary = quiet(mut v)
+                            v.button_styled("cancel", "Cancel", secondary, Msg.CancelRemoveServer)
+                        }
+                    }
+                }
                 let details_for_this: bool = match s.metadata_directory {
                     .Some(directory) => directory == s.servers[i].directory,
                     .None => false
