@@ -1,0 +1,37 @@
+namespace bloodmc
+
+test "locale codes and display names are stable" {
+    assert locale_code(.En) == "en"
+    assert locale_code(.De) == "de"
+    assert locale_display_name(.En) == "English"
+    assert locale_display_name(.De) == "Deutsch"
+}
+
+test "locale parsing accepts supported language tags case insensitively" {
+    assert parse_locale("en") == .En
+    assert parse_locale("EN") == .En
+    assert parse_locale("en-US") == .En
+    assert parse_locale("EN-us") == .En
+    assert parse_locale("de") == .De
+    assert parse_locale("DE") == .De
+    assert parse_locale("de-DE") == .De
+    assert parse_locale("DE-de") == .De
+    assert parse_locale("Deutsch") == .De
+    assert parse_locale("  deutsch  ") == .De
+}
+
+test "locale parsing falls back to English for unknown values" {
+    assert parse_locale("") == .En
+    assert parse_locale("fr") == .En
+    assert parse_locale("english") == .En
+    assert parse_locale("de_AT") == .En
+}
+
+test "every text key has non-empty English and German translations" {
+    let keys = all_text_keys()
+    assert !keys.is_empty()
+    for key in keys {
+        assert !tr(.En, key).is_empty()
+        assert !tr(.De, key).is_empty()
+    }
+}

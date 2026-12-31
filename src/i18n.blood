@@ -1,0 +1,209 @@
+namespace bloodmc
+
+@derive(Copy, Eq)
+pub enum Locale {
+    En
+    De
+}
+
+@derive(Copy, Eq)
+pub enum TextKey {
+    NavHome
+    NavServers
+    NavContent
+    NavConsole
+    NavBackups
+    NavSettings
+    ActionStart
+    ActionStop
+    ActionRestart
+    ActionRefresh
+    ActionSave
+    ActionCancel
+    ActionDelete
+    ActionCreateBackup
+    ActionRestoreBackup
+    ActionCreate
+    ActionImport
+    ActionSearch
+    ActionInstall
+    ActionRemove
+    ActionClose
+    ActionBack
+    StatusRunning
+    StatusStopped
+    StatusOnline
+    StatusOffline
+    StatusLoading
+    StatusError
+    StatusSuccess
+    HomeTitle
+    HomeWelcome
+    HomeServers
+    HomeQuickActions
+    ServersTitle
+    ServersEmpty
+    ServersCreate
+    ServersImport
+    ServersName
+    ServersDirectory
+    ServersVersion
+    ServersPlayers
+    ServersUptime
+    ContentTitle
+    ContentPlugins
+    ContentDatapacks
+    ContentMods
+    ContentSearch
+    ContentNoResults
+    ContentUpdatesAvailable
+    ConsoleTitle
+    ConsoleEmpty
+    ConsoleCommand
+    ConsoleSend
+    ConsoleClear
+    ConsoleFilter
+    BackupsTitle
+    BackupsEmpty
+    BackupsSize
+    BackupsCreated
+    BackupsRestoring
+    BackupsCreating
+    BackupsSlimProfile
+    BackupsFullProfile
+    SettingsTitle
+    SettingsLanguage
+    SettingsAppearance
+    SettingsTheme
+    SettingsDataDirectory
+    SettingsJavaPath
+    SettingsMemory
+    SettingsCheckUpdates
+    CommonYes
+    CommonNo
+}
+
+pub fn locale_code(locale: Locale) -> str {
+    match locale {
+        .En => "en"
+        .De => "de"
+    }
+}
+
+pub fn locale_display_name(locale: Locale) -> str {
+    match locale {
+        .En => "English"
+        .De => "Deutsch"
+    }
+}
+
+pub fn parse_locale(raw: str) -> Locale {
+    match lower(raw.trim()) {
+        "de" | "de-de" | "deutsch" => .De
+        "en" | "en-us" => .En
+        _ => .En
+    }
+}
+
+pub fn tr(locale: Locale, key: TextKey) -> str {
+    match key {
+        .NavHome => match locale { .En => "Home", .De => "Startseite" }
+        .NavServers => match locale { .En => "Servers", .De => "Server" }
+        .NavContent => match locale { .En => "Content", .De => "Inhalte" }
+        .NavConsole => match locale { .En => "Console", .De => "Konsole" }
+        .NavBackups => match locale { .En => "Backups", .De => "Sicherungen" }
+        .NavSettings => match locale { .En => "Settings", .De => "Einstellungen" }
+        .ActionStart => match locale { .En => "Start", .De => "Starten" }
+        .ActionStop => match locale { .En => "Stop", .De => "Anhalten" }
+        .ActionRestart => match locale { .En => "Restart", .De => "Neu starten" }
+        .ActionRefresh => match locale { .En => "Refresh", .De => "Aktualisieren" }
+        .ActionSave => match locale { .En => "Save", .De => "Speichern" }
+        .ActionCancel => match locale { .En => "Cancel", .De => "Abbrechen" }
+        .ActionDelete => match locale { .En => "Delete", .De => "Löschen" }
+        .ActionCreateBackup => match locale { .En => "Create backup", .De => "Sicherung erstellen" }
+        .ActionRestoreBackup => match locale { .En => "Restore backup", .De => "Sicherung wiederherstellen" }
+        .ActionCreate => match locale { .En => "Create", .De => "Erstellen" }
+        .ActionImport => match locale { .En => "Import", .De => "Importieren" }
+        .ActionSearch => match locale { .En => "Search", .De => "Suchen" }
+        .ActionInstall => match locale { .En => "Install", .De => "Installieren" }
+        .ActionRemove => match locale { .En => "Remove", .De => "Entfernen" }
+        .ActionClose => match locale { .En => "Close", .De => "Schließen" }
+        .ActionBack => match locale { .En => "Back", .De => "Zurück" }
+        .StatusRunning => match locale { .En => "Running", .De => "Läuft" }
+        .StatusStopped => match locale { .En => "Stopped", .De => "Gestoppt" }
+        .StatusOnline => match locale { .En => "Online", .De => "Online" }
+        .StatusOffline => match locale { .En => "Offline", .De => "Offline" }
+        .StatusLoading => match locale { .En => "Loading…", .De => "Wird geladen …" }
+        .StatusError => match locale { .En => "Error", .De => "Fehler" }
+        .StatusSuccess => match locale { .En => "Success", .De => "Erfolgreich" }
+        .HomeTitle => match locale { .En => "Overview", .De => "Übersicht" }
+        .HomeWelcome => match locale { .En => "Welcome to BloodMC", .De => "Willkommen bei BloodMC" }
+        .HomeServers => match locale { .En => "Your servers", .De => "Deine Server" }
+        .HomeQuickActions => match locale { .En => "Quick actions", .De => "Schnellaktionen" }
+        .ServersTitle => match locale { .En => "Manage servers", .De => "Server verwalten" }
+        .ServersEmpty => match locale { .En => "No servers yet. Create or import a server to get started.", .De => "Noch keine Server. Erstelle oder importiere einen Server, um loszulegen." }
+        .ServersCreate => match locale { .En => "Create a server", .De => "Server erstellen" }
+        .ServersImport => match locale { .En => "Import a server", .De => "Server importieren" }
+        .ServersName => match locale { .En => "Server name", .De => "Servername" }
+        .ServersDirectory => match locale { .En => "Server directory", .De => "Serververzeichnis" }
+        .ServersVersion => match locale { .En => "Minecraft version", .De => "Minecraft-Version" }
+        .ServersPlayers => match locale { .En => "Players", .De => "Spieler" }
+        .ServersUptime => match locale { .En => "Uptime", .De => "Laufzeit" }
+        .ContentTitle => match locale { .En => "Manage content", .De => "Inhalte verwalten" }
+        .ContentPlugins => match locale { .En => "Plugins", .De => "Plugins" }
+        .ContentDatapacks => match locale { .En => "Datapacks", .De => "Datenpakete" }
+        .ContentMods => match locale { .En => "Mods", .De => "Mods" }
+        .ContentSearch => match locale { .En => "Search content", .De => "Inhalte suchen" }
+        .ContentNoResults => match locale { .En => "No content found.", .De => "Keine Inhalte gefunden." }
+        .ContentUpdatesAvailable => match locale { .En => "Updates available", .De => "Aktualisierungen verfügbar" }
+        .ConsoleTitle => match locale { .En => "Server console", .De => "Serverkonsole" }
+        .ConsoleEmpty => match locale { .En => "The console is waiting for server output.", .De => "Die Konsole wartet auf Serverausgaben." }
+        .ConsoleCommand => match locale { .En => "Enter a command", .De => "Befehl eingeben" }
+        .ConsoleSend => match locale { .En => "Send command", .De => "Befehl senden" }
+        .ConsoleClear => match locale { .En => "Clear console", .De => "Konsole leeren" }
+        .ConsoleFilter => match locale { .En => "Filter console output", .De => "Konsolenausgabe filtern" }
+        .BackupsTitle => match locale { .En => "Server backups", .De => "Serversicherungen" }
+        .BackupsEmpty => match locale { .En => "No backups found for this server.", .De => "Für diesen Server wurden keine Sicherungen gefunden." }
+        .BackupsSize => match locale { .En => "Size", .De => "Größe" }
+        .BackupsCreated => match locale { .En => "Created", .De => "Erstellt" }
+        .BackupsRestoring => match locale { .En => "Restoring backup…", .De => "Sicherung wird wiederhergestellt …" }
+        .BackupsCreating => match locale { .En => "Creating backup…", .De => "Sicherung wird erstellt …" }
+        .BackupsSlimProfile => match locale { .En => "Slim backup", .De => "Kompakte Sicherung" }
+        .BackupsFullProfile => match locale { .En => "Full backup", .De => "Vollständige Sicherung" }
+        .SettingsTitle => match locale { .En => "Application settings", .De => "App-Einstellungen" }
+        .SettingsLanguage => match locale { .En => "Language", .De => "Sprache" }
+        .SettingsAppearance => match locale { .En => "Appearance", .De => "Darstellung" }
+        .SettingsTheme => match locale { .En => "Theme", .De => "Design" }
+        .SettingsDataDirectory => match locale { .En => "Data directory", .De => "Datenverzeichnis" }
+        .SettingsJavaPath => match locale { .En => "Java path", .De => "Java-Pfad" }
+        .SettingsMemory => match locale { .En => "Memory", .De => "Arbeitsspeicher" }
+        .SettingsCheckUpdates => match locale { .En => "Check for updates", .De => "Nach Updates suchen" }
+        .CommonYes => match locale { .En => "Yes", .De => "Ja" }
+        .CommonNo => match locale { .En => "No", .De => "Nein" }
+    }
+}
+
+pub fn all_text_keys() -> Vec<TextKey> {
+    [
+        TextKey.NavHome, TextKey.NavServers, TextKey.NavContent, TextKey.NavConsole,
+        TextKey.NavBackups, TextKey.NavSettings, TextKey.ActionStart, TextKey.ActionStop,
+        TextKey.ActionRestart, TextKey.ActionRefresh, TextKey.ActionSave, TextKey.ActionCancel,
+        TextKey.ActionDelete, TextKey.ActionCreateBackup, TextKey.ActionRestoreBackup,
+        TextKey.ActionCreate, TextKey.ActionImport, TextKey.ActionSearch, TextKey.ActionInstall,
+        TextKey.ActionRemove, TextKey.ActionClose, TextKey.ActionBack, TextKey.StatusRunning,
+        TextKey.StatusStopped, TextKey.StatusOnline, TextKey.StatusOffline, TextKey.StatusLoading,
+        TextKey.StatusError, TextKey.StatusSuccess, TextKey.HomeTitle, TextKey.HomeWelcome,
+        TextKey.HomeServers, TextKey.HomeQuickActions, TextKey.ServersTitle, TextKey.ServersEmpty,
+        TextKey.ServersCreate, TextKey.ServersImport, TextKey.ServersName, TextKey.ServersDirectory,
+        TextKey.ServersVersion, TextKey.ServersPlayers, TextKey.ServersUptime, TextKey.ContentTitle,
+        TextKey.ContentPlugins, TextKey.ContentDatapacks, TextKey.ContentMods, TextKey.ContentSearch,
+        TextKey.ContentNoResults, TextKey.ContentUpdatesAvailable, TextKey.ConsoleTitle,
+        TextKey.ConsoleEmpty, TextKey.ConsoleCommand, TextKey.ConsoleSend, TextKey.ConsoleClear,
+        TextKey.ConsoleFilter, TextKey.BackupsTitle, TextKey.BackupsEmpty, TextKey.BackupsSize,
+        TextKey.BackupsCreated, TextKey.BackupsRestoring, TextKey.BackupsCreating,
+        TextKey.BackupsSlimProfile, TextKey.BackupsFullProfile, TextKey.SettingsTitle,
+        TextKey.SettingsLanguage, TextKey.SettingsAppearance, TextKey.SettingsTheme,
+        TextKey.SettingsDataDirectory, TextKey.SettingsJavaPath, TextKey.SettingsMemory,
+        TextKey.SettingsCheckUpdates, TextKey.CommonYes, TextKey.CommonNo,
+    ].to_vec()
+}
