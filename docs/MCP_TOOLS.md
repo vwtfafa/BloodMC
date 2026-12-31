@@ -2,23 +2,34 @@
 
 MCP is planned in two transports: stdio first, then Streamable HTTP bound to loopback by default.
 
-## Read-only tools
+## Implemented (stdio: `BloodMC.exe mcp`)
 
-- `server_list`
-- `server_status`
-- `server_logs`
-- `plugin_list`
-- `plugin_search`
-- `plugin_check_updates`
-- `backup_list`
+The stdio transport implements JSON-RPC `initialize`, `ping`, `tools/list`, and `tools/call` with a
+fixed, safe tool set:
 
-## Tools requiring confirmation
+- `server.list` - registered server profiles
+- `server.register` - register/update a server directory
+- `server.scan` - scan a registered server directory (read-only; alias `server_status`)
+- `paper.versions`, `paper.builds` - Paper API lookups
+- `content.search` - Modrinth search (alias `plugin_search`)
+- `content.inventory` - installed content of a server (alias `plugin_list`)
 
-- `server_start`
-- `server_stop`
-- `server_restart`
-- `plugin_update`
-- `backup_create`
+stdout is reserved for JSON-RPC messages; diagnostics go to stderr. There is no generic shell,
+terminal, or arbitrary process-execution tool.
+
+## Planned
+
+### Read-only tools
+
+- `server_status`, `server_logs`, `plugin_check_updates`, `backup_list`
+
+### Tools requiring confirmation
+
+- `server_start`, `server_stop`, `server_restart`, `plugin_update`, `backup_create`
+
+### Streamable HTTP (loopback)
+
+- Bind to 127.0.0.1 only, Bearer token, Origin validation; never expose publicly by default.
 
 ## Security requirements
 
