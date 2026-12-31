@@ -1,0 +1,1004 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BloodMC – Der lokale Paper-Server-Manager</title>
+<meta name="description" content="BloodMC ist ein lokaler Desktop-Manager für Minecraft-Paper-Server: Server erstellen und importieren, Paper aktualisieren, Plugins & Datapacks über Modrinth verwalten, Konsole, Backups und MCP – komplett in Blood geschrieben.">
+<meta name="theme-color" content="#0b0c10">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2312141b'/%3E%3Cpath d='M16 5c4 4.5 7 7.6 7 11.5A7 7 0 0 1 9 16.5C9 12.6 12 9.5 16 5z' fill='%23ff3b5c'/%3E%3Cpath d='M12 17.5h2.4l1.2-2.6 1.9 4.4 1.1-1.8H21' stroke='%23fff' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #090a0e;
+    --bg-elev: #11131a;
+    --bg-card: #131620;
+    --bg-card-hover: #181c28;
+    --border: #232838;
+    --border-strong: #30374d;
+    --text: #eef0f6;
+    --text-muted: #9aa3b8;
+    --text-faint: #6b748c;
+    --accent: #ff3b5c;
+    --accent-2: #ff7a59;
+    --accent-soft: rgba(255, 59, 92, .14);
+    --green: #38d996;
+    --amber: #ffb547;
+    --radius: 16px;
+    --radius-sm: 10px;
+    --maxw: 1120px;
+    --font: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  html { scroll-behavior: smooth; }
+
+  body {
+    margin: 0;
+    font-family: var(--font);
+    color: var(--text);
+    background: var(--bg);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  a { color: inherit; text-decoration: none; }
+
+  ::selection { background: var(--accent); color: #fff; }
+
+  .bg-glow {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(700px 420px at 78% -8%, rgba(255, 59, 92, .20), transparent 65%),
+      radial-gradient(560px 380px at 8% 12%, rgba(255, 122, 89, .08), transparent 65%),
+      radial-gradient(800px 500px at 50% 110%, rgba(90, 110, 255, .08), transparent 65%);
+  }
+
+  .bg-grid {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image:
+      linear-gradient(rgba(255, 255, 255, .028) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, .028) 1px, transparent 1px);
+    background-size: 56px 56px;
+    mask-image: radial-gradient(ellipse 85% 55% at 50% 0%, #000 25%, transparent 80%);
+    -webkit-mask-image: radial-gradient(ellipse 85% 55% at 50% 0%, #000 25%, transparent 80%);
+  }
+
+  .wrap {
+    width: 100%;
+    max-width: var(--maxw);
+    margin: 0 auto;
+    padding: 0 24px;
+  }
+
+  /* ---------- Header ---------- */
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: rgba(9, 10, 14, .72);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid transparent;
+    transition: border-color .25s ease, background .25s ease;
+  }
+  header.scrolled {
+    border-bottom-color: var(--border);
+    background: rgba(9, 10, 14, .88);
+  }
+  .nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 68px;
+    gap: 16px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 1.08rem;
+    letter-spacing: -.01em;
+  }
+  .brand svg { width: 30px; height: 30px; flex: none; }
+  .brand span em { color: var(--accent); font-style: normal; }
+
+  .nav-links {
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    font-size: .93rem;
+    color: var(--text-muted);
+  }
+  .nav-links a { transition: color .2s ease; }
+  .nav-links a:hover { color: var(--text); }
+
+  .nav-actions { display: flex; align-items: center; gap: 10px; }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 11px 20px;
+    border-radius: 12px;
+    font-weight: 600;
+    font-size: .93rem;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: transform .15s ease, background .2s ease, border-color .2s ease, box-shadow .2s ease;
+    white-space: nowrap;
+  }
+  .btn:active { transform: translateY(1px); }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--accent), #e02a4c);
+    color: #fff;
+    box-shadow: 0 8px 28px -10px rgba(255, 59, 92, .65);
+  }
+  .btn-primary:hover { box-shadow: 0 10px 34px -8px rgba(255, 59, 92, .8); transform: translateY(-1px); }
+  .btn-ghost {
+    background: rgba(255, 255, 255, .04);
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+  .btn-ghost:hover { background: rgba(255, 255, 255, .08); border-color: #414a66; }
+  .btn svg { width: 17px; height: 17px; flex: none; }
+
+  .nav-toggle {
+    display: none;
+    background: rgba(255, 255, 255, .04);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+    border-radius: 10px;
+    width: 40px;
+    height: 40px;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .nav-toggle svg { width: 20px; height: 20px; }
+
+  /* ---------- Hero ---------- */
+  .hero {
+    padding: 84px 0 64px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr);
+    gap: 56px;
+    align-items: center;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    border: 1px solid rgba(255, 59, 92, .3);
+    color: #ff8ea1;
+    font-size: .8rem;
+    font-weight: 600;
+    letter-spacing: .02em;
+  }
+  .badge .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 4px rgba(255, 59, 92, .18);
+  }
+  .hero h1 {
+    font-size: clamp(2.3rem, 4.6vw, 3.7rem);
+    line-height: 1.08;
+    letter-spacing: -.035em;
+    margin: 22px 0 20px;
+    font-weight: 800;
+  }
+  .hero h1 .grad {
+    background: linear-gradient(100deg, var(--accent) 10%, var(--accent-2) 90%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .hero p.lead {
+    color: var(--text-muted);
+    font-size: 1.1rem;
+    max-width: 540px;
+    margin: 0 0 32px;
+  }
+  .hero-cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .hero-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 22px;
+    margin-top: 36px;
+    color: var(--text-faint);
+    font-size: .85rem;
+  }
+  .hero-meta span { display: inline-flex; align-items: center; gap: 7px; }
+  .hero-meta svg { width: 15px; height: 15px; color: var(--green); }
+
+  /* App preview mock */
+  .preview {
+    position: relative;
+    border-radius: 18px;
+    background: linear-gradient(180deg, #141824, #0f121b);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 40px 90px -30px rgba(0, 0, 0, .8), 0 0 0 1px rgba(255, 255, 255, .02) inset, 0 0 90px -40px rgba(255, 59, 92, .5);
+    overflow: hidden;
+    font-size: .8rem;
+  }
+  .preview::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(140deg, rgba(255, 255, 255, .05), transparent 35%);
+    pointer-events: none;
+  }
+  .pv-titlebar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(255, 255, 255, .02);
+  }
+  .pv-titlebar i { width: 10px; height: 10px; border-radius: 50%; background: #2c3245; display: block; }
+  .pv-titlebar i:first-child { background: #ff5f57; }
+  .pv-titlebar i:nth-child(2) { background: #febc2e; }
+  .pv-titlebar i:nth-child(3) { background: #28c840; }
+  .pv-titlebar strong {
+    margin-left: 8px;
+    font-weight: 600;
+    color: var(--text-muted);
+    font-size: .78rem;
+    letter-spacing: .01em;
+  }
+  .pv-body { display: grid; grid-template-columns: 150px 1fr; min-height: 318px; }
+  .pv-side {
+    border-right: 1px solid var(--border);
+    padding: 14px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    background: rgba(0, 0, 0, .18);
+  }
+  .pv-side a {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    color: var(--text-faint);
+    font-weight: 500;
+    font-size: .78rem;
+  }
+  .pv-side a svg { width: 14px; height: 14px; opacity: .8; }
+  .pv-side a.active {
+    background: var(--accent-soft);
+    color: #ff9aac;
+  }
+  .pv-main { padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+  .pv-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: 9px;
+    background: rgba(56, 217, 150, .08);
+    border: 1px solid rgba(56, 217, 150, .22);
+    color: #7ce8bd;
+    font-weight: 600;
+    font-size: .77rem;
+  }
+  .pv-status .pulse {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--green);
+    box-shadow: 0 0 0 0 rgba(56, 217, 150, .5);
+    animation: pulse 2s infinite;
+  }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(56, 217, 150, .45); }
+    70% { box-shadow: 0 0 0 7px rgba(56, 217, 150, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(56, 217, 150, 0); }
+  }
+  .pv-card {
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, .025);
+    border-radius: 11px;
+    padding: 13px 14px;
+  }
+  .pv-card h4 {
+    margin: 0 0 4px;
+    font-size: .88rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pv-card h4 small {
+    font-weight: 600;
+    font-size: .65rem;
+    color: var(--green);
+    background: rgba(56, 217, 150, .12);
+    border: 1px solid rgba(56, 217, 150, .25);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .pv-card p { margin: 0; color: var(--text-faint); font-size: .73rem; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pv-card .bar {
+    margin-top: 10px;
+    height: 5px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, .06);
+    overflow: hidden;
+  }
+  .pv-card .bar span {
+    display: block;
+    height: 100%;
+    width: 72%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  }
+  .pv-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .pv-stat { padding: 11px 13px; border-radius: 11px; border: 1px solid var(--border); background: rgba(255, 255, 255, .025); }
+  .pv-stat b { display: block; font-size: 1rem; letter-spacing: -.02em; }
+  .pv-stat span { color: var(--text-faint); font-size: .68rem; }
+
+  /* ---------- Sections ---------- */
+  section { padding: 72px 0; }
+  .section-head { max-width: 640px; margin-bottom: 42px; }
+  .eyebrow {
+    display: inline-block;
+    color: var(--accent);
+    font-weight: 700;
+    font-size: .78rem;
+    text-transform: uppercase;
+    letter-spacing: .14em;
+    margin-bottom: 12px;
+  }
+  .section-head h2 {
+    font-size: clamp(1.7rem, 3vw, 2.35rem);
+    letter-spacing: -.03em;
+    line-height: 1.15;
+    margin: 0 0 12px;
+    font-weight: 800;
+  }
+  .section-head p { color: var(--text-muted); margin: 0; font-size: 1.02rem; }
+
+  /* Features */
+  .features {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .feature {
+    position: relative;
+    border: 1px solid var(--border);
+    background: linear-gradient(180deg, rgba(255, 255, 255, .028), rgba(255, 255, 255, .008));
+    border-radius: var(--radius);
+    padding: 24px 22px 22px;
+    transition: border-color .25s ease, transform .25s ease, background .25s ease;
+    overflow: hidden;
+  }
+  .feature::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255, 59, 92, .55), transparent);
+    opacity: 0;
+    transition: opacity .25s ease;
+  }
+  .feature:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-card-hover);
+    transform: translateY(-3px);
+  }
+  .feature:hover::after { opacity: 1; }
+  .f-icon {
+    width: 42px;
+    height: 42px;
+    border-radius: 11px;
+    display: grid;
+    place-items: center;
+    background: var(--accent-soft);
+    border: 1px solid rgba(255, 59, 92, .22);
+    color: #ff7389;
+    margin-bottom: 16px;
+  }
+  .f-icon svg { width: 21px; height: 21px; }
+  .feature h3 { margin: 0 0 6px; font-size: 1.02rem; letter-spacing: -.01em; }
+  .feature p { margin: 0; color: var(--text-muted); font-size: .9rem; }
+
+  /* Steps */
+  .steps {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    counter-reset: step;
+  }
+  .step {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 24px 22px;
+    background: rgba(255, 255, 255, .02);
+    position: relative;
+  }
+  .step-num {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    display: grid;
+    place-items: center;
+    font-family: var(--mono);
+    font-weight: 700;
+    font-size: .85rem;
+    color: #fff;
+    background: linear-gradient(135deg, var(--accent), #c72445);
+    margin-bottom: 16px;
+  }
+  .step h3 { margin: 0 0 6px; font-size: 1rem; }
+  .step p { margin: 0; color: var(--text-muted); font-size: .9rem; }
+
+  /* MCP / code split */
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 40px;
+    align-items: center;
+  }
+  .split .section-head { margin-bottom: 24px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+  .chip {
+    font-family: var(--mono);
+    font-size: .78rem;
+    padding: 5px 11px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, .04);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+  .code-card {
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: #0c0e15;
+    overflow: hidden;
+    box-shadow: 0 30px 70px -35px rgba(0, 0, 0, .9);
+  }
+  .code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(255, 255, 255, .025);
+    font-size: .78rem;
+    color: var(--text-faint);
+    font-family: var(--mono);
+  }
+  .copy-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(255, 255, 255, .05);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: .72rem;
+    font-family: var(--font);
+    font-weight: 600;
+    cursor: pointer;
+    transition: color .2s ease, border-color .2s ease, background .2s ease;
+  }
+  .copy-btn:hover { color: var(--text); border-color: var(--border-strong); background: rgba(255, 255, 255, .08); }
+  .copy-btn svg { width: 13px; height: 13px; }
+  .code-card pre {
+    margin: 0;
+    padding: 20px 18px;
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: .84rem;
+    line-height: 1.8;
+    color: #c8d0e4;
+    tab-size: 2;
+  }
+  .code-card .cm { color: #5c6683; }
+  .code-card .fn { color: #ff8ea1; }
+  .code-card .st { color: #7ce8bd; }
+  .code-card .fl { color: #8fb4ff; }
+
+  .roadmap-note {
+    margin-top: 24px;
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    padding: 13px 15px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: rgba(255, 181, 71, .06);
+    color: #d8c39c;
+    font-size: .84rem;
+  }
+  .roadmap-note svg { width: 17px; height: 17px; flex: none; color: var(--amber); margin-top: 2px; }
+
+  /* CTA */
+  .cta {
+    border: 1px solid var(--border-strong);
+    border-radius: 22px;
+    padding: 48px 36px;
+    text-align: center;
+    background:
+      radial-gradient(600px 220px at 50% 0%, rgba(255, 59, 92, .16), transparent 70%),
+      linear-gradient(180deg, #12151f, #0c0e15);
+    position: relative;
+    overflow: hidden;
+  }
+  .cta h2 { margin: 0 0 10px; font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: -.03em; }
+  .cta p { margin: 0 auto 26px; color: var(--text-muted); max-width: 520px; }
+  .cta .hero-cta { justify-content: center; }
+
+  /* Footer */
+  footer {
+    border-top: 1px solid var(--border);
+    padding: 34px 0 44px;
+    color: var(--text-faint);
+    font-size: .84rem;
+  }
+  .foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 20px;
+    align-items: flex-start;
+  }
+  .foot p { margin: 0; max-width: 560px; }
+  .foot-links { display: flex; gap: 20px; }
+  .foot-links a { transition: color .2s ease; }
+  .foot-links a:hover { color: var(--text); }
+
+  /* Reveal animation */
+  .reveal {
+    opacity: 0;
+    transform: translateY(18px);
+    transition: opacity .6s ease, transform .6s ease;
+  }
+  .reveal.in { opacity: 1; transform: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .reveal { opacity: 1; transform: none; transition: none; }
+    .pv-status .pulse { animation: none; }
+  }
+
+  /* ---------- Responsive ---------- */
+  @media (max-width: 980px) {
+    .hero { grid-template-columns: 1fr; gap: 44px; padding-top: 56px; }
+    .features { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .split { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 760px) {
+    .nav-links {
+      display: none;
+      position: absolute;
+      top: 68px;
+      left: 0;
+      right: 0;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0;
+      background: rgba(11, 13, 19, .98);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 16px 16px;
+    }
+    .nav-links.open { display: flex; }
+    .nav-links a { padding: 12px 4px; border-bottom: 1px solid rgba(255, 255, 255, .04); }
+    .nav-links a:last-child { border-bottom: none; }
+    .nav-toggle { display: inline-flex; }
+    .nav-actions .btn span.hide-sm { display: none; }
+    .nav-actions .btn { padding: 10px 14px; }
+    .features, .steps { grid-template-columns: 1fr; }
+    section { padding: 56px 0; }
+    .cta { padding: 36px 22px; }
+    .pv-body { grid-template-columns: 1fr; }
+    .pv-side { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="bg-glow" aria-hidden="true"></div>
+<div class="bg-grid" aria-hidden="true"></div>
+
+<header id="top">
+  <div class="wrap nav">
+    <a class="brand" href="#top" aria-label="BloodMC Startseite">
+      <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="#151824"/>
+        <path d="M16 5c4 4.5 7 7.6 7 11.5A7 7 0 0 1 9 16.5C9 12.6 12 9.5 16 5z" fill="#ff3b5c"/>
+        <path d="M12 17.5h2.4l1.2-2.6 1.9 4.4 1.1-1.8H21" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>Blood<em>MC</em></span>
+    </a>
+
+    <nav class="nav-links" id="navLinks" aria-label="Hauptnavigation">
+      <a href="#funktionen">Funktionen</a>
+      <a href="#ablauf">So funktioniert's</a>
+      <a href="#mcp">MCP</a>
+      <a href="#start">Build &amp; Start</a>
+    </nav>
+
+    <div class="nav-actions">
+      <a class="btn btn-ghost" href="https://github.com/vwtfafa/BloodMC" target="_blank" rel="noopener" aria-label="BloodMC auf GitHub">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17 4.5 18 4.8 18 4.8c.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5z"/></svg>
+        <span class="hide-sm">GitHub</span>
+      </a>
+      <button class="nav-toggle" id="navToggle" aria-label="Menü öffnen" aria-expanded="false" aria-controls="navLinks">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <!-- Hero -->
+  <div class="wrap">
+    <section class="hero">
+      <div>
+        <span class="badge"><span class="dot"></span>Lokal-first · 100 % in Blood geschrieben</span>
+        <h1>Dein Paper-Server.<br><span class="grad">Ohne Terminal-Chaos.</span></h1>
+        <p class="lead">BloodMC ist ein Desktop-Manager für Minecraft-Paper-Server. Erstellen, importieren, aktualisieren, Plugins verwalten, Konsole und Backups – alles an einem Ort, direkt auf deinem Rechner.</p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="#funktionen">
+            Was BloodMC kann
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          </a>
+          <a class="btn btn-ghost" href="#start">Build &amp; Start</a>
+        </div>
+        <div class="hero-meta">
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Keine Cloud, keine Konten</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Verifizierte Downloads</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Ein einziges Programm</span>
+        </div>
+      </div>
+
+      <div class="preview" aria-hidden="true">
+        <div class="pv-titlebar">
+          <i></i><i></i><i></i>
+          <strong>BloodMC</strong>
+        </div>
+        <div class="pv-body">
+          <div class="pv-side">
+            <a class="active" href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11 12 3l9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home</a>
+            <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/></svg>Servers</a>
+            <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18"/></svg>Content</a>
+            <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 7 6 5-6 5M13 17h6"/></svg>Console</a>
+            <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 7v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7"/></svg>Backups</a>
+            <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</a>
+          </div>
+          <div class="pv-main">
+            <div class="pv-status"><span class="pulse"></span>Connected – ready · Server registry loaded</div>
+            <div class="pv-card">
+              <h4>Local Paper <small>Paper 1.21.4</small></h4>
+              <p>G:\Minecraft\paper-server</p>
+              <div class="bar"><span></span></div>
+            </div>
+            <div class="pv-row">
+              <div class="pv-stat"><b>4</b><span>Server registriert</span></div>
+              <div class="pv-stat"><b>12</b><span>Plugins verwaltet</span></div>
+            </div>
+            <div class="pv-card">
+              <h4>Paper-Build aktuell <small>Verified</small></h4>
+              <p>SHA-256 checksum OK · eula.txt geprüft</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Funktionen -->
+  <div class="wrap">
+    <section id="funktionen">
+      <div class="section-head reveal">
+        <span class="eyebrow">Funktionen</span>
+        <h2>Alles, was ein Serverbesitzer braucht</h2>
+        <p>BloodMC bündelt die typischen Aufgaben rund um einen Paper-Server in einer aufgeräumten Desktop-App – sicher, nachvollziehbar und ohne Konfigurationsdschungel.</p>
+      </div>
+
+      <div class="features">
+        <article class="feature reveal">
+          <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></div>
+          <h3>Paper-Server erstellen</h3>
+          <p>Versionen und Builds über die offizielle Paper-API wählen. Downloads werden per SHA-256 und Größe geprüft, atomar installiert und starten mit <code>eula=false</code> – bis du die EULA ausdrücklich akzeptierst.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg></div>
+          <h3>Bestehende Server importieren</h3>
+          <p>Ordner auswählen und BloodMC scannt automatisch JAR, Manifest, Paper-Build, <code>latest.log</code>, <code>server.properties</code>, Plugins, Welten und EULA-Status.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg></div>
+          <h3>Paper aktualisieren</h3>
+          <p>Neuesten stabilen Build für dieselbe Minecraft-Version finden und einspielen – mit JAR-Backup, Rollback-Pfad und Build-Marker für den aktuellen Stand.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7l7 4a2 2 0 0 0 2 0l7-4a2 2 0 0 0 1-1.7z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg></div>
+          <h3>Plugins &amp; Datapacks</h3>
+          <p>Modrinth-Suche mit passenden Filtern, Installation mit SHA-512-Prüfung, Staging, Backup und Rollback. Update-Checks und Sammel-Updates inklusive verwaltetem Inhaltsverzeichnis.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg></div>
+          <h3>Konsole &amp; Lifecycle</h3>
+          <p>Server starten und stoppen, Live-Log verfolgen und Befehle direkt senden. Beim Beenden gibt es ein sauberes Herunterfahren mit Zeitlimit für den Notfall.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 7v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></div>
+          <h3>Backups &amp; Wiederherstellung</h3>
+          <p>Backups pro Server erstellen, auflisten und wiederherstellen – mit Sicherheitskopie, damit ein Restore nichts unwiderruflich überschreibt.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></div>
+          <h3>MCP-Server (stdio)</h3>
+          <p><code>BloodMC.exe mcp</code> startet einen Model-Context-Protocol-Server über stdin/stdout – für KI-Assistenten und eigene Tooling-Skripte, mit festem, sicherem Werkzeugsatz.</p>
+        </article>
+
+        <article class="feature reveal">
+          <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <h3>Selbst-Update</h3>
+          <p>BloodMC aktualisiert sich selbst aus GitHub-Releases. Manifest, SHA-256 und Dateigröße werden vor dem Austausch geprüft, danach startet die neue Version neu.</p>
+        </article>
+      </div>
+    </section>
+  </div>
+
+  <!-- Ablauf -->
+  <div class="wrap">
+    <section id="ablauf">
+      <div class="section-head reveal">
+        <span class="eyebrow">So funktioniert's</span>
+        <h2>In drei Schritten zum verwalteten Server</h2>
+        <p>Kein Setup-Zauber, kein Backend-Dienst, keine Datenbank. BloodMC ist ein einziges Programm und speichert seine Serverliste lokal in <code>servers.json</code>.</p>
+      </div>
+      <div class="steps">
+        <div class="step reveal">
+          <div class="step-num">1</div>
+          <h3>BloodMC starten</h3>
+          <p>Die Anwendung öffnet direkt mit deiner Serverübersicht. Die Registry wird vor dem ersten Frame geladen – du siehst sofort, was da ist.</p>
+        </div>
+        <div class="step reveal">
+          <div class="step-num">2</div>
+          <h3>Server anlegen oder importieren</h3>
+          <p>Neuen Paper-Server erstellen oder einen bestehenden Ordner einlesen. BloodMC erkennt Version, Build, Plugins und EULA-Status automatisch.</p>
+        </div>
+        <div class="step reveal">
+          <div class="step-num">3</div>
+          <h3>Verwalten &amp; absichern</h3>
+          <p>Paper und Inhalte aktualisieren, Konsole nutzen, Backups erstellen und wiederherstellen – alles mit Bestätigung und Rückfalloption.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- MCP -->
+  <div class="wrap">
+    <section id="mcp">
+      <div class="split">
+        <div class="reveal">
+          <div class="section-head">
+            <span class="eyebrow">Automatisierung</span>
+            <h2>MCP für KI-Assistenten &amp; Tooling</h2>
+            <p>Mit <code>BloodMC.exe mcp</code> spricht BloodMC das Model Context Protocol über stdin/stdout. stdout bleibt strikt für JSON-RPC reserviert, Diagnosen landen auf stderr.</p>
+          </div>
+          <p style="color:var(--text-muted);margin:0;font-size:.94rem">Aktuell verfügbare Werkzeuge:</p>
+          <div class="chips">
+            <span class="chip">server.list</span>
+            <span class="chip">server.scan</span>
+            <span class="chip">server.register</span>
+            <span class="chip">paper.versions</span>
+            <span class="chip">paper.builds</span>
+            <span class="chip">content.search</span>
+            <span class="chip">content.inventory</span>
+          </div>
+          <div class="roadmap-note">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <span>Der authentifizierte lokale HTTP-Transport und weitere Tools wie Start/Stopp oder Backups sind geplant.</span>
+          </div>
+        </div>
+
+        <div class="reveal">
+          <div class="code-card">
+            <div class="code-head">
+              <span>MCP-Konfiguration (Beispiel)</span>
+              <button class="copy-btn" type="button" data-copy='{
+  "mcpServers": {
+    "bloodmc": {
+      "command": "C:\\Path\\to\\BloodMC.exe",
+      "args": ["mcp"]
+    }
+  }
+}'>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                Kopieren
+              </button>
+            </div>
+<pre><span class="cm">// In deinem MCP-Client eintragen</span>
+{
+  <span class="fl">"mcpServers"</span>: {
+    <span class="fl">"bloodmc"</span>: {
+      <span class="fl">"command"</span>: <span class="st">"C:\\Path\\to\\BloodMC.exe"</span>,
+      <span class="fl">"args"</span>: [<span class="st">"mcp"</span>]
+    }
+  }
+}</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Build & Start -->
+  <div class="wrap">
+    <section id="start">
+      <div class="section-head reveal">
+        <span class="eyebrow">Build &amp; Start</span>
+        <h2>Selbst bauen oder Release laden</h2>
+        <p>BloodMC ist in Blood 0.0.28 geschrieben. Für den Build brauchst du die passende Blood-Toolchain – auf Linux zusätzlich clang 19+, wgpu-native v29 und die Wayland/XCB-, FreeType-, HarfBuzz- sowie Fontconfig-Pakete.</p>
+      </div>
+      <div class="split">
+        <div class="reveal">
+          <div class="code-card">
+            <div class="code-head">
+              <span>Build aus dem Quellcode</span>
+              <button class="copy-btn" type="button" data-copy="blood check
+blood test
+blood build bloodmc.main -o BloodMC.exe">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                Kopieren
+              </button>
+            </div>
+<pre><span class="cm"># prüfen, testen, bauen</span>
+<span class="fn">blood</span> check
+<span class="fn">blood</span> test
+<span class="fn">blood</span> build bloodmc.main -o BloodMC.exe</pre>
+          </div>
+        </div>
+        <div class="reveal">
+          <div class="code-card">
+            <div class="code-head">
+              <span>Direkt loslegen</span>
+              <button class="copy-btn" type="button" data-copy="BloodMC.exe
+BloodMC.exe mcp">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                Kopieren
+              </button>
+            </div>
+<pre><span class="cm"># Desktop-App starten</span>
+<span class="fn">BloodMC.exe</span>
+
+<span class="cm"># MCP-Server über stdio starten</span>
+<span class="fn">BloodMC.exe</span> mcp</pre>
+          </div>
+          <p class="roadmap-note" style="margin-top:16px">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
+            <span>Voraussetzung: <code>curl</code> (ab Windows 10 enthalten). Serverprofile landen in <code>servers.json</code> unter <code>.bloodmc</code> neben der EXE oder im Ordner aus <code>BLOODMC_DATA_DIR</code>.</span>
+          </p>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- CTA -->
+  <div class="wrap">
+    <section style="padding-top:24px">
+      <div class="cta reveal">
+        <h2>Bereit für weniger Server-Kopfschmerzen?</h2>
+        <p>BloodMC ist Open Source auf GitHub. Schau dir den Code an, öffne ein Issue oder baue dir deine eigene Version.</p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="https://github.com/vwtfafa/BloodMC" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17 4.5 18 4.8 18 4.8c.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5z"/></svg>
+            Auf GitHub ansehen
+          </a>
+          <a class="btn btn-ghost" href="#funktionen">Funktionen oben ansehen</a>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <div>
+      <p><strong style="color:var(--text)">BloodMC</strong> · Lokaler Paper-Server-Manager, geschrieben in Blood 0.0.28. Blood ist Pre-Alpha, das Windows-Ziel experimentell.</p>
+    </div>
+    <div class="foot-links">
+      <a href="https://github.com/vwtfafa/BloodMC" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/vwtfafa/BloodMC/tree/main/docs" target="_blank" rel="noopener">Dokumentation</a>
+      <a href="#top">Nach oben</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var header = document.querySelector('header');
+  var onScroll = function () {
+    header.classList.toggle('scrolled', window.scrollY > 8);
+  };
+  onScroll();
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  var toggle = document.getElementById('navToggle');
+  var links = document.getElementById('navLinks');
+  toggle.addEventListener('click', function () {
+    var open = links.classList.toggle('open');
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    toggle.setAttribute('aria-label', open ? 'Menü schließen' : 'Menü öffnen');
+  });
+  links.addEventListener('click', function (e) {
+    if (e.target.tagName === 'A') {
+      links.classList.remove('open');
+      toggle.setAttribute('aria-expanded', 'false');
+    }
+  });
+
+  document.querySelectorAll('.copy-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var text = btn.getAttribute('data-copy');
+      var done = function () {
+        var old = btn.innerHTML;
+        btn.textContent = 'Kopiert!';
+        btn.disabled = true;
+        setTimeout(function () { btn.innerHTML = old; btn.disabled = false; }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, function () { fallback(text, done); });
+      } else {
+        fallback(text, done);
+      }
+    });
+  });
+
+  function fallback(text, done) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
+  var reveals = document.querySelectorAll('.reveal');
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('in');
+          io.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12, rootMargin: '0px 0px -40px 0px' });
+    reveals.forEach(function (el) { io.observe(el); });
+  } else {
+    reveals.forEach(function (el) { el.classList.add('in'); });
+  }
+})();
+</script>
+</body>
+</html>
