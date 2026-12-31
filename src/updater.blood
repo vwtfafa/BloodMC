@@ -39,22 +39,29 @@ pub fn parse_manifest(manifest: std.json.Value, fallback_commit: str, fallback_s
 
 /// Path of the running executable.
 pub fn current_exe() -> str needs { std.sys.Fs, std.sys.Process } fails { Fail } {
-    if std.os.target() is .Windows {
-        let cmd = std.sys.command("powershell.exe")
-        let args = ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Process -Id ${std.os.current_pid()}).Path"]
-        for arg in args { cmd.args.push(arg.clone()) }
-        // A blocked/slow PowerShell must not hang startup or the update flow (IMP-06).
-        cmd.timeout_ns = 8_000_000_000
-        let output = try { std.sys.Process.run(cmd.clone())? } catch {
-            std.sys.IoError { .. } => fail failure("Could not locate the running BloodMC executable.")
-            std.sys.Nonzero { .. } => fail failure("Could not locate the running BloodMC executable.")
-        }
-        let path = "${output.stdout.trim()}"
-        if path.is_empty() { fail failure("Could not locate the running BloodMC executable.") }
+    try {
+        let path = std.sys.Process.self_path()?
+        if path.trim().is_empty() { fail failure("Could not locate the running BloodMC executable.") }
         path
-    } else {
-        try { std.sys.Fs.read_link("/proc/self/exe")? } catch { e => fail failure("Could not locate the running BloodMC executable: $e") }
-    }
+    } catch { _e => fail failure("Could not locate the running BloodMC executable.") }
+}
+
+/// Host-native join for Windows paths, used for the executable and the update helper.
+pub fn join_windows_path(base: str, child: str) -> str {
+    if base.is_empty() { return child.clone() }
+    if child.is_empty() { return base.clone() }
+    if base.ends_with("\\") || base.ends_with("/") { "$base$child" } else { "$base\\$child" }
+}
+
+/// Absolute path of the staged update next to the executable. The old code used
+/// `std.path.parent`, which only splits on `/` and returned an empty folder for
+/// Windows paths such as `C:\Users\...\Downloads\BloodMC.exe`, staging the
+/// update in the process working directory instead. Empty when the executable
+/// has no folder component.
+pub fn staged_update_path(executable: str) -> str {
+    let parent = parent_of(executable)
+    if parent.trim().is_empty() { return "" }
+    join_windows_path(parent, "BloodMC.exe.bloodmc-update")
 }
 
 priv fn find_asset(assets: std.json.Value, name: str) -> Option<u64> {
@@ -125,13 +132,21 @@ pub fn swap_script(pid: u32, target: str, staged: str) -> str {
         "$$backup = '$t.bloodmc-backup'",
         "try {",
         "    if (Test-Path -LiteralPath $$target) { Copy-Item -LiteralPath $$target -Destination $$backup -Force }",
-        "    Move-Item -LiteralPath $$staged -Destination $$target -Force",
+        "    Unblock-File -LiteralPath $$staged -ErrorAction SilentlyContinue",
+        "    $$moved = $$false",
+        "    for ($$i = 0; $$i -lt 20; $$i++) {",
+        "        try { Move-Item -LiteralPath $$staged -Destination $$target -Force -ErrorAction Stop; $$moved = $$true; break } catch { Start-Sleep -Milliseconds 250 }",
+        "    }",
+        "    if (-not $$moved) { throw 'Could not replace the BloodMC executable.' }",
+        "    Unblock-File -LiteralPath $$target -ErrorAction SilentlyContinue",
         "    Start-Process -FilePath $$target",
         "} catch {",
         "    if (Test-Path -LiteralPath $$backup) { Copy-Item -LiteralPath $$backup -Destination $$target -Force }",
+        "    try { Start-Process -FilePath $$target } catch { }",
         "    throw",
+        "} finally {",
+        "    Remove-Item -LiteralPath $$PSCommandPath -Force -ErrorAction SilentlyContinue",
         "}",
-        "Remove-Item -LiteralPath $$PSCommandPath -Force",
     ]
     let script = std.bytes.Bytes.new()
     // A byte order mark makes Windows PowerShell 5 read non-ASCII paths as UTF-8.
@@ -145,7 +160,7 @@ pub fn swap_script(pid: u32, target: str, staged: str) -> str {
 
 /// Starts the helper that waits for this process to exit, swaps the executable and restarts it.
 priv fn launch_swap(executable: str, staged: str, temp: str) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
-    let script_path = std.path.join(temp, "bloodmc-updater-${std.os.current_pid()}.ps1")
+    let script_path = join_windows_path(temp, "bloodmc-updater-${std.os.current_pid()}.ps1")
     try { std.sys.write_text(script_path, swap_script(std.os.current_pid(), executable, staged))? } catch { e => fail failure("Could not create update helper: $e") }
     let cmd = std.sys.command("powershell.exe")
     let args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]
@@ -181,8 +196,8 @@ priv fn launch_swap(executable: str, staged: str, temp: str) needs { std.sys.Pro
 pub fn download_and_launch(update: UpdateInfo, temp: str) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
     if !(std.os.target() is .Windows) { fail failure("Self-updating is only supported on Windows.") }
     let executable = current_exe()?
-    let parent = try { std.path.parent(executable)? } catch { _e => fail failure("The executable has no parent directory.") }
-    let staged = std.path.join(parent, "BloodMC.exe.bloodmc-update")
+    let staged = staged_update_path(executable.clone())
+    if staged.is_empty() { fail failure("The executable has no parent directory.") }
     try { http_download(update.download_url, staged, MAX_UPDATE_BYTES)? } catch { Fail { msg } => fail failure("Download failed: $msg") }
     let bytes = try { std.sys.Fs.read(staged)? } catch { e => fail failure("Could not read downloaded executable: $e") }
     if bytes.len() != update.size {

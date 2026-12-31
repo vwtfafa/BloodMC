@@ -290,6 +290,25 @@ test "sha256 vector and powershell quoting" {
     assert swap_script(7, "a.exe", "b").contains("$$processId = 7")
 }
 
+test "updater stages next to the Windows executable, not in the working directory" {
+    // Regression: `std.path.parent` splits only on `/`, so the executable
+    // folder became empty and the update was staged relative to the CWD.
+    let downloads = "C:\\Users\\Fabrice\\Downloads\\BloodMC.exe"
+    let staged = staged_update_path(downloads)
+    assert staged == "C:\\Users\\Fabrice\\Downloads\\BloodMC.exe.bloodmc-update"
+    assert staged_update_path("C:\\BloodMC.exe") == "C:\\BloodMC.exe.bloodmc-update"
+    assert staged_update_path("BloodMC.exe").is_empty()
+
+    let script = swap_script(7, downloads, staged)
+    assert script.contains("$$target = 'C:\\Users\\Fabrice\\Downloads\\BloodMC.exe'")
+    assert script.contains("$$staged = 'C:\\Users\\Fabrice\\Downloads\\BloodMC.exe.bloodmc-update'")
+    assert script.contains("Unblock-File")
+    // A failed swap restores the old build and starts it again instead of
+    // leaving the user with a closed (or missing) application.
+    assert script.contains("Start-Process -FilePath $$target")
+    assert script.contains("Start-Sleep -Milliseconds 250")
+}
+
 test "content changes need the stopped confirmation" {
     let s = State {}
     assert handle(mut s, Msg.Install { project_id: "abc", kind: .Plugin }).is_none()
