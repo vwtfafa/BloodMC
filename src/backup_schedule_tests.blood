@@ -1,0 +1,217 @@
+namespace bloodmc
+
+// All schedule and retention helpers are pure and run under the VM test engine.
+
+test "IMP-19 schedule intervals map to seconds" {
+    assert interval_seconds(.Disabled).is_none()
+    assert interval_seconds(.Hourly) == .Some(3_600)
+    assert interval_seconds(.Every6Hours) == .Some(21_600)
+    assert interval_seconds(.Every12Hours) == .Some(43_200)
+    assert interval_seconds(.Daily) == .Some(86_400)
+    assert interval_seconds(.Weekly) == .Some(604_800)
+}
+
+test "IMP-19 next backup time requires an enabled valid schedule and avoids overflow" {
+    let base = BackupSchedule {
+        enabled: true,
+        interval: .Hourly,
+        keep_last: 10,
+        last_run_unix: 1_700_000_000,
+        skip_when_running: true,
+    }
+    assert next_backup_unix(base) == .Some(1_700_003_600)
+    assert next_backup_unix(BackupSchedule {
+        enabled: true,
+        interval: .Every6Hours,
+        keep_last: 10,
+        last_run_unix: 1_700_000_000,
+        skip_when_running: true,
+    }) == .Some(1_700_021_600)
+    assert next_backup_unix(BackupSchedule {
+        enabled: true,
+        interval: .Weekly,
+        keep_last: 10,
+        last_run_unix: 1_700_000_000,
+        skip_when_running: true,
+    }) == .Some(1_700_604_800)
+    assert next_backup_unix(BackupSchedule {
+        enabled: false,
+        interval: .Hourly,
+        keep_last: 10,
+        last_run_unix: 100,
+        skip_when_running: true,
+    }).is_none()
+    assert next_backup_unix(BackupSchedule {
+        enabled: true,
+        interval: .Disabled,
+        keep_last: 10,
+        last_run_unix: 100,
+        skip_when_running: true,
+    }).is_none()
+    assert next_backup_unix(BackupSchedule {
+        enabled: true,
+        interval: .Hourly,
+        keep_last: 10,
+        last_run_unix: 0,
+        skip_when_running: true,
+    }).is_none()
+    assert next_backup_unix(BackupSchedule {
+        enabled: true,
+        interval: .Hourly,
+        keep_last: 10,
+        last_run_unix: 9_223_372_036_854_775_000,
+        skip_when_running: true,
+    }).is_none()
+}
+
+test "IMP-19 due decision handles disabled never-run future and elapsed schedules" {
+    let schedule = BackupSchedule {
+        enabled: true,
+        interval: .Hourly,
+        keep_last: 10,
+        last_run_unix: 1_000,
+        skip_when_running: true,
+    }
+    assert !is_backup_due(schedule, 4_599)
+    assert is_backup_due(schedule, 4_600)
+    assert !is_backup_due(schedule, 999)
+    assert is_backup_due(BackupSchedule {
+        enabled: true,
+        interval: .Daily,
+        keep_last: 10,
+        last_run_unix: 0,
+        skip_when_running: true,
+    }, 1)
+    assert is_backup_due(BackupSchedule {
+        enabled: true,
+        interval: .Daily,
+        keep_last: 10,
+        last_run_unix: -5,
+        skip_when_running: true,
+    }, -10)
+    assert !is_backup_due(BackupSchedule {
+        enabled: false,
+        interval: .Hourly,
+        keep_last: 10,
+        last_run_unix: 0,
+        skip_when_running: true,
+    }, 10_000)
+    assert !is_backup_due(BackupSchedule {
+        enabled: true,
+        interval: .Disabled,
+        keep_last: 10,
+        last_run_unix: 0,
+        skip_when_running: true,
+    }, 10_000)
+    assert !is_backup_due(BackupSchedule {
+        enabled: true,
+        interval: .Daily,
+        keep_last: 10,
+        last_run_unix: 10_000,
+        skip_when_running: true,
+    }, 9_000)
+}
+
+test "IMP-19 default schedule is disabled with safe retention settings" {
+    let schedule = default_backup_schedule()
+    assert !schedule.enabled
+    assert schedule.interval == .Disabled
+    assert schedule.keep_last == 10
+    assert schedule.last_run_unix == 0
+    assert schedule.skip_when_running
+}
+
+test "IMP-19 retention keeps newest archive in each configured age bucket" {
+    let now = 10_000_000
+    let infos: Vec<BackupInfo> = []
+    // The first hour bucket has a duplicate; retain its newest archive only.
+    infos.push(BackupInfo { file_name: "hour-old.zip", path: "/b/hour-old.zip", size: 1, created_unix: now - 1_000 })
+    infos.push(BackupInfo { file_name: "hour-new.zip", path: "/b/hour-new.zip", size: 1, created_unix: now - 500 })
+    infos.push(BackupInfo { file_name: "hour-2.zip", path: "/b/hour-2.zip", size: 1, created_unix: now - 4_000 })
+    infos.push(BackupInfo { file_name: "hour-over.zip", path: "/b/hour-over.zip", size: 1, created_unix: now - 8_000 })
+    // Daily buckets cover age [1d, 7d).
+    infos.push(BackupInfo { file_name: "day-old.zip", path: "/b/day-old.zip", size: 1, created_unix: now - 100_000 })
+    infos.push(BackupInfo { file_name: "day-new.zip", path: "/b/day-new.zip", size: 1, created_unix: now - 90_000 })
+    infos.push(BackupInfo { file_name: "day-2.zip", path: "/b/day-2.zip", size: 1, created_unix: now - 180_000 })
+    // Weekly buckets begin at seven days.
+    infos.push(BackupInfo { file_name: "week-old.zip", path: "/b/week-old.zip", size: 1, created_unix: now - 620_000 })
+    infos.push(BackupInfo { file_name: "week-new.zip", path: "/b/week-new.zip", size: 1, created_unix: now - 610_000 })
+    infos.push(BackupInfo { file_name: "week-2.zip", path: "/b/week-2.zip", size: 1, created_unix: now - 1_220_000 })
+    infos.push(BackupInfo { file_name: "week-over.zip", path: "/b/week-over.zip", size: 1, created_unix: now - 1_830_000 })
+
+    let deleted = retention_deletions(infos, RetentionPolicy {
+        keep_hourly: 2,
+        keep_daily: 1,
+        keep_weekly: 2,
+    }, now)
+    assert deleted.len() == 6
+    assert deleted[0] == "/b/hour-old.zip"
+    assert deleted[1] == "/b/hour-over.zip"
+    assert deleted[2] == "/b/day-old.zip"
+    assert deleted[3] == "/b/day-2.zip"
+    assert deleted[4] == "/b/week-old.zip"
+    assert deleted[5] == "/b/week-over.zip"
+    assert !deleted.contains("/b/hour-new.zip")
+    assert !deleted.contains("/b/hour-2.zip")
+    assert !deleted.contains("/b/day-new.zip")
+    assert !deleted.contains("/b/week-new.zip")
+    assert !deleted.contains("/b/week-2.zip")
+    assert !deleted.contains("/b/hour-new.zip")
+    assert !deleted.contains("/b/hour-2.zip")
+    assert !deleted.contains("/b/day-new.zip")
+    assert !deleted.contains("/b/week-new.zip")
+    assert !deleted.contains("/b/week-2.zip")
+}
+
+test "IMP-19 retention zero allowances and empty lists are safe" {
+    let empty: Vec<BackupInfo> = []
+    assert retention_deletions(empty, RetentionPolicy {
+        keep_hourly: 0,
+        keep_daily: 0,
+        keep_weekly: 0,
+    }, 100).is_empty()
+
+    let infos: Vec<BackupInfo> = []
+    infos.push(BackupInfo { file_name: "a.zip", path: "/b/a.zip", size: 1, created_unix: 100 })
+    infos.push(BackupInfo { file_name: "b.zip", path: "/b/b.zip", size: 1, created_unix: 50 })
+    infos.push(BackupInfo { file_name: "c.zip", path: "/b/c.zip", size: 1, created_unix: 10 })
+    let deleted = retention_deletions(infos, RetentionPolicy {
+        keep_hourly: 0,
+        keep_daily: 0,
+        keep_weekly: 0,
+    }, 100)
+    assert deleted.len() == 3
+    assert deleted.contains("/b/a.zip")
+    assert deleted.contains("/b/b.zip")
+    assert deleted.contains("/b/c.zip")
+}
+
+test "IMP-19 retention exempts only named pre-restore safety archives" {
+    let infos: Vec<BackupInfo> = []
+    infos.push(BackupInfo { file_name: "srv-pre-restore-1.zip", path: "/b/safety.zip", size: 1, created_unix: 100 })
+    infos.push(BackupInfo { file_name: "srv-PRE-RESTORE-2.zip", path: "/b/safety-2.zip", size: 1, created_unix: 90 })
+    infos.push(BackupInfo { file_name: "pre-restore-not-managed.zip", path: "/b/unrelated.zip", size: 1, created_unix: 80 })
+    let deleted = retention_deletions(infos, RetentionPolicy {
+        keep_hourly: 0,
+        keep_daily: 0,
+        keep_weekly: 0,
+    }, 10_000)
+    assert deleted.len() == 1
+    assert deleted[0] == "/b/unrelated.zip"
+}
+
+test "IMP-19 retention treats future and invalid timestamps safely" {
+    let infos: Vec<BackupInfo> = []
+    infos.push(BackupInfo { file_name: "future.zip", path: "/b/future.zip", size: 1, created_unix: 2_000 })
+    infos.push(BackupInfo { file_name: "invalid-a.zip", path: "/b/invalid-a.zip", size: 1, created_unix: 0 })
+    infos.push(BackupInfo { file_name: "invalid-b.zip", path: "/b/invalid-b.zip", size: 1, created_unix: -1 })
+    let deleted = retention_deletions(infos, RetentionPolicy {
+        keep_hourly: 1,
+        keep_daily: 1,
+        keep_weekly: 0,
+    }, 1_000)
+    assert deleted.len() == 2
+    assert deleted.contains("/b/invalid-a.zip")
+    assert deleted.contains("/b/invalid-b.zip")
+    assert !deleted.contains("/b/future.zip")
+}
