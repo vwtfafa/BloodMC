@@ -1,0 +1,319 @@
+namespace bloodmc
+
+priv fn clear_console_metrics(mut s: State) {
+    s.console_stats_managed = false
+    s.console_stats_pid = 0
+    s.console_stats_ram_kb = .None
+    s.console_stats_started_ns = 0
+    s.console_stats_now_ns = 0
+}
+
+priv fn clear_console_slp(mut s: State) {
+    s.console_slp = .None
+}
+
+/// IMP-12: validates and records a console command in the history before sending it.
+priv fn console_send_command(mut s: State, command: str) -> Option<Job> {
+    let trimmed = command.trim().clone()
+    if trimmed.is_empty() || s.console_directory.is_empty() { return .None }
+    s.console_history = remember_console_command(s.console_history, trimmed.clone())
+    s.console_history_pos = .None
+    s.console_input = ""
+    .Some(.ConsoleCommand { directory: s.console_directory.clone(), command: trimmed })
+}
+
+priv fn handle_console(mut s: State, move msg: Msg) -> Option<Job> {
+    match move msg {
+        .ConsoleSelect { directory } => {
+            s.console_directory = directory.clone()
+            s.console_lines = []
+            s.console_shown_lines = []
+            s.console_paused = false
+            s.console_history_pos = .None
+            s.console_running = false
+            s.console_exit_code = 0
+            // The returned poll is in flight for the newly selected directory.
+            s.console_poll_inflight = true
+            s.console_idle_polls = 0
+            s.console_message = "Loading console..."
+            s.console_started_ns = 0
+            s.console_diagnosis = ""
+            s.console_warning = ""
+            s.console_restart_pending = false
+            s.console_restart_ready = false
+            clear_console_metrics(mut s)
+            clear_console_slp(mut s)
+            return .Some(.ConsolePoll { directory, source: s.console_source })
+        }
+        .ConsoleSource { source } => {
+            if s.console_busy || s.console_poll_inflight && source == s.console_source { return .None }
+            s.console_source = source
+            s.console_lines = []
+            s.console_shown_lines = []
+            s.console_paused = false
+            s.console_poll_inflight = false
+            s.console_idle_polls = 0
+            s.console_diagnosis = ""
+            s.console_warning = ""
+            s.console_restart_pending = false
+            s.console_restart_ready = false
+            s.console_message = match source {
+                .BloodMc => "Showing the BloodMC-managed console (.bloodmc/console.log)."
+                .Paper => "Showing Paper's logs/latest.log as a read-only tail. This also works for servers started outside BloodMC."
+            }
+            if !s.console_directory.is_empty() {
+                s.console_poll_inflight = true
+                return .Some(.ConsolePoll { directory: s.console_directory.clone(), source })
+            }
+        }
+        .OpenConsoleFolder { logs } => {
+            if s.console_directory.is_empty() {
+                s.console_message = "Select a server first."
+                return .None
+            }
+            return .Some(.OpenConsoleFolder { directory: s.console_directory.clone(), logs })
+        }
+        .ConsoleInput { value } => s.console_input = value
+        .ConsoleFilter { value } => s.console_filter = value
+        .ConsoleTogglePause => {
+            s.console_paused = !s.console_paused
+            s.console_idle_polls = 0
+            if s.console_paused {
+                s.console_message = "Console paused: the display stays frozen while the ring keeps collecting output."
+            } else {
+                s.console_message = "Console resumed."
+                if s.page == Page.Console && !s.console_directory.is_empty() && !s.console_poll_inflight && !s.console_busy {
+                    s.console_poll_inflight = true
+                    return .Some(.ConsolePoll { directory: s.console_directory.clone(), source: s.console_source })
+                }
+            }
+        }
+        .ConsoleToggleAutoscroll => {
+            s.console_autoscroll = !s.console_autoscroll
+            if s.console_autoscroll { s.console_shown_lines = s.console_lines.clone() }
+        }
+        .ConsoleHistoryUp => {
+            if !s.console_history.is_empty() {
+                let next: u64 = match s.console_history_pos {
+                    .Some(pos) => if pos > 0 { pos - 1 } else { 0 }
+                    .None => s.console_history.len() - 1
+                }
+                s.console_history_pos = .Some(next)
+                s.console_input = s.console_history[next].clone()
+            }
+        }
+        .ConsoleHistoryDown => {
+            match s.console_history_pos {
+                .Some(pos) => {
+                    if pos + 1 < s.console_history.len() {
+                        let next = pos + 1
+                        s.console_history_pos = .Some(next)
+                        s.console_input = s.console_history[next].clone()
+                    } else {
+                        s.console_history_pos = .None
+                        s.console_input = ""
+                    }
+                }
+                .None => {}
+            }
+        }
+        .ConsoleCopyAll => {
+            let visible = filter_console(s.console_shown_lines.view_of(), s.console_filter.clone())
+            if visible.is_empty() {
+                s.console_message = "Nothing to copy: the console is empty or the filter matches no lines."
+                return .None
+            }
+            let text = join_console_lines(visible.view_of())
+            let lines = visible.len()
+            return .Some(.CopyText { text, lines })
+        }
+        .ConsoleQuick { command } => return console_send_command(mut s, command)
+        .ConsoleStart => {
+            if s.console_busy { return .None }
+            if s.console_directory.is_empty() {
+                s.console_message = "Select a server first."
+                return .None
+            }
+            s.console_busy = true
+            s.console_message = "Starting server..."
+            s.console_started_ns = 0
+            s.console_diagnosis = ""
+            s.console_warning = ""
+            s.console_restart_pending = false
+            s.console_restart_ready = false
+            clear_console_metrics(mut s)
+            clear_console_slp(mut s)
+            return .Some(.StartServer { directory: s.console_directory.clone() })
+        }
+        .ConsoleStop { force } => {
+            if s.console_busy || s.console_directory.is_empty() { return .None }
+            s.console_busy = true
+            s.console_restart_pending = false
+            s.console_restart_ready = false
+            s.console_message = if force { "Force-stopping server..." } else { "Sending graceful stop..." }
+            return .Some(.StopServer { directory: s.console_directory.clone(), force })
+        }
+        .ConsoleRestart => {
+            if s.console_busy || s.console_directory.is_empty() { return .None }
+            if !s.console_running {
+                // Nothing to stop: just offer the regular start.
+                s.console_restart_ready = false
+                s.console_message = "The server is not running under BloodMC. Use Start to launch it."
+                return .None
+            }
+            s.console_busy = true
+            s.console_restart_pending = true
+            s.console_restart_ready = false
+            s.console_message = "Restart requested: stopping the server gracefully..."
+            return .Some(.StopServer { directory: s.console_directory.clone(), force: false })
+        }
+        .ConsoleSend => {
+            let typed = s.console_input.clone()
+            return console_send_command(mut s, typed)
+        }
+        other => return handle_content(mut s, other),
+    }
+    .None
+}
+
+priv fn apply_console(mut s: State, move done: Done) {
+    match move done {
+        .ServerStarted { directory, pid, started_ns, warning, error } => {
+            s.console_busy = false
+            s.console_restart_pending = false
+            s.console_restart_ready = false
+            if error.is_empty() {
+                let base = if pid > 0 { "Server running (PID $pid)." } else { "Server running." }
+                let message = if warning.is_empty() { base.clone() } else { "$base ${warning.clone()}" }
+                s.console_directory = directory
+                s.console_running = true
+                s.console_exit_code = 0
+                s.console_poll_inflight = false
+                s.console_started_ns = started_ns
+                s.console_diagnosis = ""
+                s.console_warning = warning
+                s.console_message = message
+                clear_console_metrics(mut s)
+                clear_console_slp(mut s)
+            } else {
+                s.console_diagnosis = ""
+                s.console_warning = ""
+                s.console_message = "Start failed: $error"
+            }
+        }
+        .ServerStopped { directory: _, error } => {
+            s.console_busy = false
+            s.console_running = false
+            s.console_poll_inflight = false
+            s.console_started_ns = 0
+            clear_console_metrics(mut s)
+            clear_console_slp(mut s)
+            let was_restart = s.console_restart_pending
+            s.console_restart_pending = false
+            if error.is_empty() {
+                if was_restart {
+                    s.console_restart_ready = true
+                    s.console_message = "Server stopped. Use Start again to launch a fresh session."
+                } else {
+                    s.console_restart_ready = false
+                    s.console_message = "Server stopped."
+                }
+            } else {
+                s.console_restart_ready = false
+                s.console_message = "Stop failed: $error"
+            }
+        }
+        .ConsoleCommandSent { directory: _, error } => {
+            if !error.is_empty() { s.console_message = "Command failed: $error" }
+        }
+        .ConsoleCopied { lines, error } => {
+            if error.is_empty() {
+                s.console_message = "Copied $lines console line(s) to the clipboard."
+            } else {
+                s.console_message = "Copy failed: $error"
+            }
+        }
+        .ConsoleLines { directory, source, lines, running, exit_code, now_ns, error } => {
+            // A late answer for a previously selected server or source must not
+            // clear the in-flight state of the current console poll.
+            if directory == s.console_directory && source == s.console_source {
+                s.console_poll_inflight = false
+                let changed = console_output_changed(s.console_lines.view_of(), lines.view_of())
+                s.console_idle_polls = if changed { 0 } else { s.console_idle_polls + 1 }
+                s.console_lines = lines
+                if s.console_autoscroll { s.console_shown_lines = s.console_lines.clone() }
+                s.console_running = running
+                s.console_exit_code = exit_code
+                if !running {
+                    clear_console_metrics(mut s)
+                }
+                if source == .Paper {
+                    if !error.is_empty() { s.console_message = error }
+                    return
+                }
+                if !error.is_empty() {
+                    s.console_message = error
+                    s.console_diagnosis = ""
+                } else if !running && exit_code != 0 {
+                    let base = "Server exited with code $exit_code."
+                    let problem = if within_startup_window(s.console_started_ns, now_ns) {
+                        diagnose_lines(s.console_lines.view_of())
+                    } else {
+                        Option<StartupProblem>.None
+                    }
+                    match problem {
+                        .Some(found) => {
+                            let message = "${found.message} ${found.hint}"
+                            s.console_message = "$base ${found.message}"
+                            s.console_diagnosis = message
+                        }
+                        .None => {
+                            if s.console_diagnosis.is_empty() {
+                                s.console_message = base
+                            }
+                        }
+                    }
+                } else if !running {
+                    s.console_message = "Server is stopped. Start it with the button above."
+                    s.console_diagnosis = ""
+                } else {
+                    s.console_message = ""
+                    s.console_diagnosis = ""
+                }
+            }
+        }
+        .ProcessStats { directory, managed, pid, ram_kb, started_ns, now_ns, error } => {
+            if directory != s.console_directory { return }
+            if !managed || !error.is_empty() || !s.console_running {
+                clear_console_metrics(mut s)
+                return
+            }
+            s.console_stats_managed = true
+            s.console_stats_pid = pid
+            s.console_stats_ram_kb = .Some(ram_kb)
+            s.console_stats_started_ns = started_ns
+            s.console_stats_now_ns = now_ns
+        }
+        .ServerPing { directory, online, version_name, players_online, players_max, description, error } => {
+            if directory != s.console_directory { return }
+            s.console_slp = .Some(SlpStatus {
+                online,
+                version_name,
+                players_online,
+                players_max,
+                description,
+                error,
+            })
+        }
+        .ConsoleFolderOpened { logs, error } => {
+            if !error.is_empty() {
+                s.console_message = error
+            } else if logs {
+                s.console_message = "Opened the server's logs folder."
+            } else {
+                s.console_message = "Opened the folder with BloodMC's console.log."
+            }
+        }
+        other => return apply_content(mut s, other),
+    }
+}

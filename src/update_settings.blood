@@ -1,0 +1,297 @@
+namespace bloodmc
+
+priv fn handle_settings(mut s: State, move msg: Msg) -> Option<Job> {
+    match move msg {
+        .DetectJava => {
+            if s.java_checking { return .None }
+            s.java_checking = true
+            s.settings_message = "Checking the Java runtime..."
+            return .Some(.DetectJava)
+        }
+        .JavaOverrideInput { value } => s.java_override_input = value
+        .ApplyJavaOverride => {
+            let trimmed = s.java_override_input.trim().clone()
+            s.settings.java_exe_override = if trimmed.is_empty() {
+                Option<str>.None
+            } else {
+                Option<str>.Some(trimmed.clone())
+            }
+            s.java_checking = true
+            s.settings_message = if trimmed.is_empty() {
+                "Saving settings and detecting Java runtimes..."
+            } else {
+                "Saving settings and checking Java at $trimmed..."
+            }
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .ClearJavaOverride => {
+            s.java_override_input = ""
+            s.settings.java_exe_override = Option<str>.None
+            s.java_checking = true
+            s.settings_message = "Clearing the Java override and detecting runtimes..."
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .PickMemory { mb } => {
+            if !valid_memory_mb(mb) {
+                s.settings_message = "Memory must be between $MEMORY_MIN_MB and $MEMORY_MAX_MB MB."
+                return .None
+            }
+            s.settings.memory_mb = mb
+            s.memory_input = "$mb"
+            s.settings_message = "Saving memory setting (${memory_label(mb)})..."
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .MemoryInput { value } => s.memory_input = value
+        .ApplyMemory => {
+            let parsed = parse_memory_input(s.memory_input.clone())
+            let .Some(mb) = parsed else {
+                s.settings_message = "Memory must be between $MEMORY_MIN_MB and $MEMORY_MAX_MB MB (for example 2048 or 3G)."
+                return .None
+            }
+            s.settings.memory_mb = mb
+            s.memory_input = "$mb"
+            s.settings_message = "Saving memory setting (${memory_label(mb)})..."
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .ToggleAikar => {
+            s.settings.aikar_flags = !s.settings.aikar_flags
+            s.settings_message = if s.settings.aikar_flags {
+                "Saving: Aikar flags enabled..."
+            } else {
+                "Saving: Aikar flags disabled..."
+            }
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .SetAikar { on } => {
+            if s.settings.aikar_flags == on { return .None }
+            s.settings.aikar_flags = on
+            s.settings_message = if on {
+                "Saving: Aikar flags enabled..."
+            } else {
+                "Saving: Aikar flags disabled..."
+            }
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .ExtraArgsInput { value } => s.settings.extra_jvm_args = value
+        .ApplyExtraArgs => {
+            if extra_args_problem(s.settings.extra_jvm_args.clone()) is .Some(problem) {
+                s.settings_message = problem
+                return .None
+            }
+            s.settings_message = "Saving extra JVM arguments..."
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .StopTimeoutInput { value } => s.stop_timeout_input = value
+        .ApplyStopTimeout => {
+            let parsed = parse_seconds_input(s.stop_timeout_input.clone())
+            let .Some(seconds) = parsed else {
+                s.settings_message = "Stop timeout must be between $STOP_TIMEOUT_MIN_S and $STOP_TIMEOUT_MAX_S seconds."
+                return .None
+            }
+            s.settings.stop_timeout_s = seconds
+            s.stop_timeout_input = "$seconds"
+            s.settings_message = "Saving graceful stop timeout (${seconds} s)..."
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .CheckApp => {
+            if s.app_loading { return .None }
+            s.app_loading = true
+            s.app_message = "Checking the latest GitHub build and its checksum..."
+            s.update = .None
+            return .Some(.CheckApp)
+        }
+        .InstallApp => {
+            if s.app_loading { return .None }
+            let .Some(update) = s.update.clone() else {
+                s.app_message = "Check for updates first."
+                return .None
+            }
+            s.app_loading = true
+            s.app_message = "Downloading and verifying BloodMC.exe..."
+            return .Some(.InstallApp { update })
+        }
+        .ToggleProperties { directory } => {
+            if s.properties_loading || s.properties_saving { return .None }
+            if s.properties_open && s.properties_directory == directory {
+                s.properties_open = false
+                s.properties_error = ""
+                return .None
+            }
+            s.properties_directory = directory.clone()
+            s.properties_open = true
+            s.properties_loading = true
+            s.properties_exists = false
+            s.properties_text = ""
+            s.properties_pending_text = ""
+            s.properties_fields = []
+            s.properties_error = ""
+            s.properties_message = "Loading server.properties..."
+            return .Some(.LoadProperties { directory })
+        }
+        .PropertiesInput { key, value } => {
+            for i in 0..s.properties_fields.len() {
+                if s.properties_fields[i].key == key {
+                    s.properties_fields[i].value = value.clone()
+                }
+            }
+            s.properties_error = ""
+        }
+        .SaveProperties => {
+            if s.properties_loading || s.properties_saving { return .None }
+            if s.properties_directory.is_empty() {
+                s.properties_message = "Open server.properties for a server first."
+                return .None
+            }
+            if validate_fields(s.properties_fields.view_of()) is .Some(problem) {
+                s.properties_error = problem.clone()
+                s.properties_message = "Fix the validation error before saving: $problem"
+                return .None
+            }
+            let next = apply_property_edits(s.properties_text.clone(), s.properties_fields.view_of())
+            if next == s.properties_text {
+                s.properties_error = ""
+                s.properties_message = "No changes to save. Restart the server for changes to apply."
+                return .None
+            }
+            s.properties_saving = true
+            s.properties_error = ""
+            s.properties_pending_text = next.clone()
+            s.properties_message = "Saving server.properties atomically (keeping a backup copy)..."
+            return .Some(.SaveProperties { directory: s.properties_directory.clone(), text: next })
+        }
+        .RevealProperties => {
+            if s.properties_directory.is_empty() {
+                s.properties_message = "Open server.properties for a server first."
+                return .None
+            }
+            return .Some(.RevealProperties { directory: s.properties_directory.clone() })
+        }
+        other => return handle_backups(mut s, other),
+    }
+    .None
+}
+
+priv fn apply_settings(mut s: State, move done: Done) {
+    match move done {
+        .AppChecked { update, error } => {
+            s.app_loading = false
+            if !error.is_empty() {
+                s.app_message = "Update check failed: $error"
+                return
+            }
+            if update is .Some(info) {
+                let end = if info.commit.len() < 12 { info.commit.len() } else { 12 }
+                s.app_message = "Build ${info.tag} is available · commit ${info.commit[0..end]}"
+                s.update = .Some(info.clone())
+            } else {
+                s.app_message = "BloodMC is up to date · $BUILD_COMMIT"
+            }
+        }
+        .AppLaunched { error } => {
+            s.app_loading = false
+            if error.is_empty() {
+                s.app_message = "Verified update staged. Restarting BloodMC..."
+                s.quit = true
+            } else {
+                s.app_message = "Update failed safely: $error"
+            }
+        }
+        .JavaDetected { path, major, source, error } => {
+            s.java_checking = false
+            s.java_checked = true
+            if error.is_empty() {
+                let mc = state_mc_version(s)
+                let message = "Detected Java $major at $path ($source). ${java_compat_message(mc, major)}"
+                s.java_path = path
+                s.java_major = major
+                s.java_source = source
+                s.java_problem = ""
+                s.settings_message = message
+            } else {
+                s.java_path = ""
+                s.java_major = 0
+                s.java_source = ""
+                s.settings_message = error.clone()
+                s.java_problem = error
+            }
+        }
+        .SettingsSaved { path, major, source, java_error, error } => {
+            s.java_checking = false
+            if !error.is_empty() {
+                s.settings_message = "Could not save settings: $error"
+                return
+            }
+            s.java_checked = true
+            if path.is_empty() {
+                s.java_path = ""
+                s.java_major = 0
+                s.java_source = ""
+                s.settings_message = "Settings saved, but no usable Java runtime was found. $java_error"
+                s.java_problem = java_error
+            } else {
+                let mc = state_mc_version(s)
+                let message = "Settings saved. Java $major at $path ($source). ${java_compat_message(mc, major)}"
+                s.java_path = path
+                s.java_major = major
+                s.java_source = source
+                s.settings_message = message
+                s.java_problem = java_error
+            }
+        }
+        .PropertiesLoaded { directory, text, exists, error } => {
+            s.properties_loading = false
+            if directory != s.properties_directory { return }
+            if !error.is_empty() {
+                s.properties_fields = []
+                s.properties_text = ""
+                s.properties_message = "Could not load server.properties: $error"
+                return
+            }
+            s.properties_text = text.clone()
+            s.properties_exists = exists
+            s.properties_fields = editor_fields(text)
+            s.properties_error = ""
+            s.properties_message = if exists {
+                "Loaded server.properties. Saving is atomic and keeps a .bloodmc-properties-backup copy."
+            } else {
+                "server.properties does not exist yet (Paper creates it on first start). Adjust fields and save to create it."
+            }
+        }
+        .PropertiesSaved { directory, backup_path, error } => {
+            s.properties_saving = false
+            if directory != s.properties_directory { return }
+            if error.is_empty() {
+                s.properties_text = s.properties_pending_text.clone()
+                s.properties_pending_text = ""
+                s.properties_exists = true
+                s.properties_fields = mark_fields_saved(s.properties_fields.view_of())
+                s.properties_error = ""
+                s.properties_message = if backup_path.is_empty() {
+                    "Saved server.properties atomically. Restart the server for changes to apply."
+                } else {
+                    "Saved server.properties atomically. Previous file backed up to $backup_path. Restart the server for changes to apply."
+                }
+            } else {
+                s.properties_pending_text = ""
+                s.properties_error = error.clone()
+                s.properties_message = "Could not save server.properties: $error"
+            }
+        }
+        .PropertiesRevealed { error } => {
+            if error.is_empty() {
+                s.properties_message = "Revealed server.properties in the file manager."
+            } else {
+                s.properties_message = "Could not reveal server.properties: $error"
+            }
+        }
+        other => return apply_backups(mut s, other),
+    }
+}
