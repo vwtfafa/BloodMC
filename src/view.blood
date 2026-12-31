@@ -1812,18 +1812,6 @@ priv fn console_page(s: State, mut v: ui.View<Msg>) {
 
 // ---- Backups --------------------------------------------------------------
 
-priv fn backup_size_text(size: u64) -> str {
-    if size >= 1_073_741_824 {
-        "${size / 1_073_741_824} GB"
-    } else if size >= 1_048_576 {
-        "${size / 1_048_576} MB"
-    } else if size >= 1024 {
-        "${size / 1024} KB"
-    } else {
-        "$size B"
-    }
-}
-
 priv fn backup_time_text(seconds: i64) -> str {
     if seconds <= 0 {
         "time unknown"
@@ -1869,7 +1857,7 @@ priv fn backups_page(s: State, mut v: ui.View<Msg>) {
                 eyebrow(mut v, "label", "SERVER")
                 v.row("selector", ui.Box { gap: 6.0 }) { mut v =>
                     for i in 0..s.servers.len() {
-                        let selected = s.backups_directory == s.servers[i].directory
+                        let selected = s.backups_server_id == .Some(s.servers[i].id)
                         let style = if selected { chip_selected(mut v) } else { chip_idle(mut v) }
                         let name = if selected { "✓ ${s.servers[i].name}" } else { s.servers[i].name }
                         v.row_ix(i, ui.Box {}) { mut v =>
@@ -2065,7 +2053,7 @@ priv fn backups_page(s: State, mut v: ui.View<Msg>) {
                     v.col_ix(i, ui.Box { style: item, gap: 6.0, pad: ui.Insets.all(14.0) }) { mut v =>
                         v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
                             label_med(mut v, "name", s.backups[i].file_name.clone(), C_TEXT, 14.0)
-                            badge(mut v, "size", backup_size_text(s.backups[i].size), C_ACCENT_TEXT, C_ACCENT_SOFT, C_ACCENT_BORDER)
+                            badge(mut v, "size", backup_size_label(s.backups[i].size), C_ACCENT_TEXT, C_ACCENT_SOFT, C_ACCENT_BORDER)
                         }
                         label(mut v, "time", backup_time_text(s.backups[i].created_unix), C_TEXT_SOFT, 12.0)
                         para(mut v, "path", s.backups[i].path.clone(), C_FAINT, 11.5, 110)

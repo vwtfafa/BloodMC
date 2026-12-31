@@ -277,6 +277,7 @@ test "IMP-28 SLP status response parser reads recorded packets and chat componen
     assert parse_status_json("not json").is_none()
     assert parse_status_json("{}") is .Some(_)
     assert strip_minecraft_formatting("§aA§lB") == "AB"
+    assert strip_minecraft_formatting("§aGrüße §lWelt §6😀") == "Grüße Welt 😀"
     let fallback = parse_status_json("{\"players\":{\"online\":1,\"max\":5}}")
     let .Some(partial) = fallback else { assert false }
     assert partial.online

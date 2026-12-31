@@ -79,6 +79,8 @@ pub fn parse_memory_input(text: str) -> Option<u64> {
     }
     let number = try { Option<u64>.Some(std.num.parse_u64(trimmed_digits)?) } catch { _e => Option<u64>.None }
     let .Some(value) = number else { return .None }
+    // Guard before multiplying so huge inputs cannot wrap into a valid range.
+    if value > MEMORY_MAX_MB / multiplier { return .None }
     let mb = value * multiplier
     if valid_memory_mb(mb) { .Some(mb) } else { .None }
 }

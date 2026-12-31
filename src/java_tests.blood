@@ -105,6 +105,7 @@ test "memory input accepts MB and GB and enforces bounds" {
     assert (parse_memory_input("512") ?? 0) == 512
     assert parse_memory_input("256").is_none()
     assert parse_memory_input("33000").is_none()
+    assert parse_memory_input("18014398509481984G").is_none()
     assert parse_memory_input("abc").is_none()
     assert parse_memory_input("").is_none()
     assert memory_label(3072) == "3 GB"

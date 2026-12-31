@@ -123,7 +123,20 @@ test "IMP-13 remove flow keeps files by default and needs typing for deletion" {
     s.servers = profile_registry().servers
     s.console_directory = "G:/mc/survival"
     s.console_running = true
+    let shown: Vec<str> = []
+    shown.push("old line")
+    s.console_shown_lines = shown
     s.content_directory = "G:/mc/survival"
+    let content_worlds: Vec<str> = []
+    content_worlds.push("survival")
+    s.content_worlds = content_worlds
+    s.content_level_name = "survival"
+    s.world = "survival"
+    s.world_custom = true
+    s.properties_directory = "G:/mc/survival"
+    s.properties_open = true
+    s.properties_text = "motd=Old"
+    s.properties_error = "stale"
     s.backups_server_id = .Some(1)
     s.backups_server_name = "Survival"
     s.backups_directory = "G:/mc/survival"
@@ -171,6 +184,15 @@ test "IMP-13 remove flow keeps files by default and needs typing for deletion" {
     assert s.remove_confirm_id.is_none()
     assert s.console_directory.is_empty()
     assert !s.console_running
+    assert s.console_shown_lines.is_empty()
+    assert s.content_worlds.is_empty()
+    assert s.content_level_name.is_empty()
+    assert s.world == "world"
+    assert !s.world_custom
+    assert s.properties_directory.is_empty()
+    assert !s.properties_open
+    assert s.properties_text.is_empty()
+    assert s.properties_error.is_empty()
     assert s.backups_server_id.is_none()
     assert s.backups_directory.is_empty()
     assert s.backups_server_name.is_empty()
