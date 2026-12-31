@@ -1,0 +1,286 @@
+namespace bloodmc
+
+// IMP-28 tests: pure process-metric parsing/formatting, SLP codec and parser,
+// and the auxiliary pending-accounting classification. No host or network
+// effects are used here.
+
+test "IMP-28 tasklist CSV and ps RSS parsers accept recorded output" {
+    let english = "\"java.exe\",\"1234\",\"Console\",\"1\",\"512,345 K\"\r\n"
+    assert (parse_tasklist_csv(english, 1234) ?? 0) == 512345
+    assert parse_tasklist_csv(english, 9999).is_none()
+
+    let german = "\"javaw.exe\",\"88\",\"Console\",\"1\",\"1.234.567 K\"\n"
+    assert (parse_tasklist_csv(german, 88) ?? 0) == 1234567
+
+    let plain = "\"java.exe\",\"7\",\"Console\",\"1\",\"4096\"\n"
+    assert (parse_tasklist_csv(plain, 7) ?? 0) == 4096
+
+    let kb = "\"java.exe\",\"9\",\"Console\",\"1\",\"2048 KB\"\n"
+    assert (parse_tasklist_csv(kb, 9) ?? 0) == 2048
+
+    let missing = "INFO: No tasks are running which match the specified criteria.\r\n"
+    assert parse_tasklist_csv(missing, 1234).is_none()
+    assert parse_tasklist_memory_kb("n/a").is_none()
+    assert parse_tasklist_memory_kb("").is_none()
+    assert parse_tasklist_memory_kb("512.345 K").is_some()
+    assert (parse_tasklist_memory_kb("512.345 K") ?? 0) == 512345
+    assert parse_tasklist_memory_kb("12abc K").is_none()
+
+    assert (parse_ps_rss("  204800\n") ?? 0) == 204800
+    assert (parse_ps_rss("204800") ?? 0) == 204800
+    assert parse_ps_rss("").is_none()
+    assert parse_ps_rss("abc").is_none()
+}
+
+test "IMP-28 uptime and RAM formatting" {
+    let second = 1_000_000_000u64
+    assert format_uptime(100, 100) == "00:00:00"
+    assert format_uptime(0, 0) == "00:00:00"
+    assert format_uptime(50, 100) == "00:00:00"
+    assert format_uptime(100 + second, 100) == "00:00:01"
+    assert format_uptime(100 + 61 * second, 100) == "00:01:01"
+    assert format_uptime(100 + 3661 * second, 100) == "01:01:01"
+    assert format_uptime(100 + 90061 * second, 100) == "25:01:01"
+    assert format_uptime(100 + 360000 * second, 100) == "100:00:00"
+
+    assert format_ram_mb(512 * 1024) == "512 MB"
+    assert format_ram_mb(0) == "0 MB"
+    assert format_metrics(512 * 1024, 100 + 3661 * second, 100) == "RAM 512 MB · Uptime 01:01:01"
+    assert format_players(3, 20) == "3/20 players"
+}
+
+test "IMP-28 auxiliary jobs and dones stay out of pending accounting" {
+    let stats_job = Job.ProcessStats { directory: "G:/srv" }
+    let ping_job = Job.ServerPing { directory: "G:/srv" }
+    let poll_job = Job.ConsolePoll { directory: "G:/srv", source: .BloodMc }
+    assert job_is_auxiliary(stats_job)
+    assert job_is_auxiliary(ping_job)
+    assert job_is_auxiliary(poll_job)
+    assert !job_is_auxiliary(Job.Refresh)
+
+    let stats_done = Done.ProcessStats {
+        directory: "G:/srv",
+        managed: true,
+        pid: 1234,
+        ram_kb: 512 * 1024,
+        started_ns: 100,
+        now_ns: 100 + 3661 * 1_000_000_000u64,
+        error: "",
+    }
+    let ping_done = Done.ServerPing {
+        directory: "G:/srv",
+        online: true,
+        version_name: "Paper 1.21.4",
+        players_online: 3,
+        players_max: 20,
+        description: "",
+        error: "",
+    }
+    assert done_is_auxiliary(stats_done)
+    assert done_is_auxiliary(ping_done)
+    assert !done_is_auxiliary(Done.Refreshed { servers: [], error: "" })
+}
+
+test "IMP-28 console metrics and SLP state ignore foreign or external answers" {
+    let s = State {}
+    s.console_directory = "G:/srv"
+    s.console_running = true
+
+    apply(mut s, Done.ProcessStats {
+        directory: "G:/other",
+        managed: true,
+        pid: 1,
+        ram_kb: 1024,
+        started_ns: 0,
+        now_ns: 100,
+        error: "",
+    })
+    assert console_metrics_text(s).is_empty()
+
+    apply(mut s, Done.ProcessStats {
+        directory: "G:/srv",
+        managed: false,
+        pid: 0,
+        ram_kb: 0,
+        started_ns: 0,
+        now_ns: 100,
+        error: "",
+    })
+    assert console_metrics_text(s).is_empty()
+    assert !s.console_stats_managed
+
+    apply(mut s, Done.ProcessStats {
+        directory: "G:/srv",
+        managed: true,
+        pid: 4321,
+        ram_kb: 512 * 1024,
+        started_ns: 100,
+        now_ns: 100 + 61 * 1_000_000_000u64,
+        error: "",
+    })
+    assert s.console_stats_managed
+    assert s.console_stats_pid == 4321
+    assert console_metrics_text(s) == "RAM 512 MB · Uptime 00:01:01"
+
+    apply(mut s, Done.ServerPing {
+        directory: "G:/srv",
+        online: true,
+        version_name: "Paper 1.21.4",
+        players_online: 3,
+        players_max: 20,
+        description: "Hello",
+        error: "",
+    })
+    assert console_slp_text(s) == "SLP: 3/20 players · Paper 1.21.4"
+
+    apply(mut s, Done.ServerPing {
+        directory: "G:/srv",
+        online: false,
+        version_name: "",
+        players_online: 0,
+        players_max: 0,
+        description: "",
+        error: "timeout",
+    })
+    assert console_slp_text(s) == "SLP: offline"
+
+    apply(mut s, Done.ServerPing {
+        directory: "G:/other",
+        online: true,
+        version_name: "Nope",
+        players_online: 9,
+        players_max: 9,
+        description: "",
+        error: "",
+    })
+    assert console_slp_text(s) == "SLP: offline"
+
+    // Stopping the observed managed process clears the RAM/uptime sample.
+    let lines: Vec<str> = []
+    apply(mut s, Done.ConsoleLines {
+        directory: "G:/srv",
+        source: .BloodMc,
+        lines,
+        running: false,
+        exit_code: 0,
+        now_ns: 200,
+        error: "",
+    })
+    assert console_metrics_text(s).is_empty()
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+test "IMP-28 SLP VarInt encode and decode use recorded protocol bytes" {
+    assert same_bytes(varint_encode(0).view_of(), [0x00u8])
+    assert same_bytes(varint_encode(1).view_of(), [0x01u8])
+    assert same_bytes(varint_encode(127).view_of(), [0x7fu8])
+    assert same_bytes(varint_encode(128).view_of(), [0x80u8, 0x01u8])
+    assert same_bytes(varint_encode(255).view_of(), [0xffu8, 0x01u8])
+    assert same_bytes(varint_encode(25565).view_of(), [0xddu8, 0xc7u8, 0x01u8])
+    assert same_bytes(varint_encode(2097151).view_of(), [0xffu8, 0xffu8, 0x7fu8])
+    assert same_bytes(varint_encode(2147483647).view_of(), [0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x07u8])
+
+    let samples = [0u64, 1, 127, 128, 255, 25565, 2097151, 2147483647]
+    for value in samples {
+        let encoded = varint_encode(value)
+        let .Some(decoded) = varint_decode(encoded.view_of()) else { assert false }
+        assert decoded.value == value
+        assert decoded.next == encoded.len()
+    }
+
+    assert varint_decode([0x80u8, 0x80u8]).is_none()
+    assert varint_decode([0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x10u8]).is_none()
+    let padded = [0x00u8, 0x2du8, 0x00u8]
+    let .Some(at_one) = varint_decode_at(padded, 1) else { assert false }
+    assert at_one.value == 45
+    assert at_one.next == 2
+}
+
+test "IMP-28 SLP handshake and status request packets match recorded bytes" {
+    let handshake = build_handshake("localhost", 25565, 47)
+    let expected: [u8] = [
+        0x0fu8, 0x00u8, 0x2fu8, 0x09u8,
+        0x6cu8, 0x6fu8, 0x63u8, 0x61u8, 0x6cu8, 0x68u8, 0x6fu8, 0x73u8, 0x74u8,
+        0x63u8, 0xddu8, 0x01u8,
+    ]
+    assert handshake.len() == 16
+    for i in 0..16u64 {
+        assert handshake[i] == expected[i]
+    }
+    assert same_bytes(handshake.view_of(), expected)
+    assert same_bytes(build_status_request().view_of(), [0x01u8, 0x00u8])
+
+    let combined = status_request_bytes("127.0.0.1", 25565)
+    assert combined.len() == 18
+    assert combined[0] == 0x0fu8
+    assert combined[15] == 0x01u8
+    assert combined[combined.len() - 2] == 0x01u8
+    assert combined[combined.len() - 1] == 0x00u8
+}
+
+test "IMP-28 SLP status response parser reads recorded packets and chat components" {
+    // Recorded from a Paper status response with object description + extra.
+    let fixture_a: [u8] = [
+        0xa7u8, 0x01u8, 0x00u8, 0xa4u8, 0x01u8, 0x7bu8, 0x22u8, 0x76u8, 0x65u8, 0x72u8, 0x73u8, 0x69u8, 0x6fu8, 0x6eu8,
+        0x22u8, 0x3au8, 0x7bu8, 0x22u8, 0x6eu8, 0x61u8, 0x6du8, 0x65u8, 0x22u8, 0x3au8, 0x22u8, 0x50u8, 0x61u8, 0x70u8,
+        0x65u8, 0x72u8, 0x20u8, 0x31u8, 0x2eu8, 0x32u8, 0x31u8, 0x2eu8, 0x34u8, 0x22u8, 0x2cu8, 0x22u8, 0x70u8, 0x72u8,
+        0x6fu8, 0x74u8, 0x6fu8, 0x63u8, 0x6fu8, 0x6cu8, 0x22u8, 0x3au8, 0x37u8, 0x36u8, 0x39u8, 0x7du8, 0x2cu8, 0x22u8,
+        0x70u8, 0x6cu8, 0x61u8, 0x79u8, 0x65u8, 0x72u8, 0x73u8, 0x22u8, 0x3au8, 0x7bu8, 0x22u8, 0x6du8, 0x61u8, 0x78u8,
+        0x22u8, 0x3au8, 0x32u8, 0x30u8, 0x2cu8, 0x22u8, 0x6fu8, 0x6eu8, 0x6cu8, 0x69u8, 0x6eu8, 0x65u8, 0x22u8, 0x3au8,
+        0x33u8, 0x7du8, 0x2cu8, 0x22u8, 0x64u8, 0x65u8, 0x73u8, 0x63u8, 0x72u8, 0x69u8, 0x70u8, 0x74u8, 0x69u8, 0x6fu8,
+        0x6eu8, 0x22u8, 0x3au8, 0x7bu8, 0x22u8, 0x74u8, 0x65u8, 0x78u8, 0x74u8, 0x22u8, 0x3au8, 0x22u8, 0xc2u8, 0xa7u8,
+        0x61u8, 0x50u8, 0x61u8, 0x70u8, 0x65u8, 0x72u8, 0x20u8, 0x22u8, 0x2cu8, 0x22u8, 0x65u8, 0x78u8, 0x74u8, 0x72u8,
+        0x61u8, 0x22u8, 0x3au8, 0x5bu8, 0x7bu8, 0x22u8, 0x74u8, 0x65u8, 0x78u8, 0x74u8, 0x22u8, 0x3au8, 0x22u8, 0xc2u8,
+        0xa7u8, 0x6cu8, 0x53u8, 0x65u8, 0x72u8, 0x76u8, 0x65u8, 0x72u8, 0x22u8, 0x2cu8, 0x22u8, 0x63u8, 0x6fu8, 0x6cu8,
+        0x6fu8, 0x72u8, 0x22u8, 0x3au8, 0x22u8, 0x67u8, 0x72u8, 0x65u8, 0x65u8, 0x6eu8, 0x22u8, 0x7du8, 0x5du8, 0x7du8,
+        0x7du8,
+    ]
+    assert response_is_complete(fixture_a)
+    let cut: Vec<u8> = []
+    for i in 0..10 { cut.push(fixture_a[i]) }
+    assert !response_is_complete(cut.view_of())
+
+    let .Some(status) = decode_status_response(fixture_a) else { assert false }
+    assert status.online
+    assert status.version_name == "Paper 1.21.4"
+    assert status.players_online == 3
+    assert status.players_max == 20
+    assert status.description == "Paper Server"
+
+    // Recorded response with a plain string description and formatting codes.
+    let fixture_b: [u8] = [
+        0x70u8, 0x00u8, 0x6eu8, 0x7bu8, 0x22u8, 0x76u8, 0x65u8, 0x72u8, 0x73u8, 0x69u8, 0x6fu8, 0x6eu8, 0x22u8, 0x3au8,
+        0x7bu8, 0x22u8, 0x6eu8, 0x61u8, 0x6du8, 0x65u8, 0x22u8, 0x3au8, 0x22u8, 0x31u8, 0x2eu8, 0x32u8, 0x30u8, 0x2eu8,
+        0x36u8, 0x22u8, 0x2cu8, 0x22u8, 0x70u8, 0x72u8, 0x6fu8, 0x74u8, 0x6fu8, 0x63u8, 0x6fu8, 0x6cu8, 0x22u8, 0x3au8,
+        0x37u8, 0x36u8, 0x36u8, 0x7du8, 0x2cu8, 0x22u8, 0x70u8, 0x6cu8, 0x61u8, 0x79u8, 0x65u8, 0x72u8, 0x73u8, 0x22u8,
+        0x3au8, 0x7bu8, 0x22u8, 0x6du8, 0x61u8, 0x78u8, 0x22u8, 0x3au8, 0x31u8, 0x30u8, 0x2cu8, 0x22u8, 0x6fu8, 0x6eu8,
+        0x6cu8, 0x69u8, 0x6eu8, 0x65u8, 0x22u8, 0x3au8, 0x30u8, 0x7du8, 0x2cu8, 0x22u8, 0x64u8, 0x65u8, 0x73u8, 0x63u8,
+        0x72u8, 0x69u8, 0x70u8, 0x74u8, 0x69u8, 0x6fu8, 0x6eu8, 0x22u8, 0x3au8, 0x22u8, 0xc2u8, 0xa7u8, 0x36u8, 0x48u8,
+        0x65u8, 0x6cu8, 0x6cu8, 0x6fu8, 0x20u8, 0xc2u8, 0xa7u8, 0x72u8, 0x57u8, 0x6fu8, 0x72u8, 0x6cu8, 0x64u8, 0x22u8,
+        0x7du8,
+    ]
+    let .Some(second) = decode_status_response(fixture_b) else { assert false }
+    assert second.online
+    assert second.version_name == "1.20.6"
+    assert second.players_online == 0
+    assert second.players_max == 10
+    assert second.description == "Hello World"
+
+    assert decode_status_response([]).is_none()
+    assert parse_status_json("not json").is_none()
+    assert parse_status_json("{}") is .Some(_)
+    assert strip_minecraft_formatting("§aA§lB") == "AB"
+    let fallback = parse_status_json("{\"players\":{\"online\":1,\"max\":5}}")
+    let .Some(partial) = fallback else { assert false }
+    assert partial.online
+    assert partial.version_name.is_empty()
+    assert partial.players_online == 1
+    assert partial.players_max == 5
+}

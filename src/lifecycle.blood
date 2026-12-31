@@ -6,8 +6,17 @@ pub struct RunningServer {
     pub directory: str
     pub child: std.sys.IoChild
     pub pid: u32
+    /// Start timestamp (unix nanoseconds), used for uptime (IMP-28).
+    pub started_ns: u64
     pub exited: bool
     pub exit_code: u64
+}
+
+/// Process identity of a server BloodMC currently owns (IMP-28). External
+/// servers never appear here, so metrics are never reported for them.
+pub struct ManagedProcess {
+    pub pid: u32
+    pub started_ns: u64
 }
 
 /// Remembers how a self-exited child ended after its handle was reaped, so the
@@ -287,7 +296,7 @@ pub fn start_server(
     jar: str,
     java_exe: str,
     java_args: [str],
-) -> u32 needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+) -> u32 needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     // A leftover entry already flagged exited is reaped here so a crashed or
     // stopped server can be started again without restarting the app.
     match manager_index(m, directory) {
@@ -342,10 +351,22 @@ pub fn start_server(
         directory: directory.clone(),
         child,
         pid,
+        started_ns: unix_nanos().to_u64(),
         exited: false,
         exit_code: 0,
     })
     pid
+}
+
+/// Returns the pid and start time of the BloodMC-managed process for
+/// `directory` after refreshing its exit state, or `.None` when BloodMC does
+/// not own a live process for that folder (IMP-28).
+pub fn managed_process(mut m: ServerManager, directory: str) -> Option<ManagedProcess> needs { std.sys.Process, std.sys.Fs } {
+    let (running, _) = refresh_server(mut m, directory)
+    if !running { return .None }
+    let .Some(i) = manager_index(m, directory) else { return .None }
+    if m.running[i].exited { return .None }
+    .Some(ManagedProcess { pid: m.running[i].pid, started_ns: m.running[i].started_ns })
 }
 
 /// Polls process state. Returns (running, exit_code). A child that exited on its

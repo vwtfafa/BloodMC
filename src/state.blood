@@ -55,6 +55,10 @@ pub enum Job {
     StopServer { directory: str, force: bool },
     ConsoleCommand { directory: str, command: str },
     ConsolePoll { directory: str, source: LogSource },
+    /// IMP-28: read-only RAM/uptime sample for a BloodMC-managed server process.
+    ProcessStats { directory: str },
+    /// IMP-28: local Server List Ping against the server's configured port.
+    ServerPing { directory: str },
     UpdatePaper { directory: str, version: str, build: u64, jar: str },
     AcceptEula { directory: str },
     Scan { directory: str },
@@ -94,6 +98,8 @@ pub enum Done {
     ServerStopped { directory: str, error: str },
     ConsoleCommandSent { directory: str, error: str },
     ConsoleLines { directory: str, source: LogSource, lines: Vec<str>, running: bool, exit_code: u64, now_ns: u64, error: str },
+    ProcessStats { directory: str, managed: bool, pid: u32, ram_kb: u64, started_ns: u64, now_ns: u64, error: str },
+    ServerPing { directory: str, online: bool, version_name: str, players_online: u64, players_max: u64, description: str, error: str },
     PaperUpdated { build: u64, metadata: Option<ServerMetadata>, error: str },
     Eula { error: str },
     Worlds { directory: str, level_name: str, worlds: Vec<str>, error: str },
@@ -285,6 +291,17 @@ pub struct State {
     /// Restart flow: graceful stop requested, and "Start again" offered afterwards.
     pub console_restart_pending: bool = false
     pub console_restart_ready: bool = false
+    /// IMP-28: process metrics for the BloodMC-managed console process.
+    pub console_stats_managed: bool = false
+    pub console_stats_pid: u32 = 0
+    pub console_stats_ram_kb: Option<u64> = .None
+    pub console_stats_started_ns: u64 = 0
+    pub console_stats_now_ns: u64 = 0
+    /// IMP-28: last SLP result for the selected server (external or managed).
+    pub console_slp: Option<SlpStatus> = .None
+    /// IMP-28: countdown of console polls until the next auxiliary job.
+    pub console_stats_tick: u64 = 0
+    pub console_ping_tick: u64 = 0
     /// Backups page (BMC-007).
     pub backups: Vec<BackupInfo> = []
     pub backups_server_id: Option<u64> = .None
@@ -326,6 +343,51 @@ pub fn job_is_console_poll(job: Job) -> bool {
     match job {
         .ConsolePoll { .. } => true,
         _ => false,
+    }
+}
+
+/// Auxiliary console jobs (IMP-28) are also self-managed and never touch the
+/// pending job counter.
+pub fn done_is_auxiliary(done: Done) -> bool {
+    match done {
+        .ConsoleLines { .. } => true,
+        .ProcessStats { .. } => true,
+        .ServerPing { .. } => true,
+        _ => false,
+    }
+}
+
+pub fn job_is_auxiliary(job: Job) -> bool {
+    match job {
+        .ConsolePoll { .. } => true,
+        .ProcessStats { .. } => true,
+        .ServerPing { .. } => true,
+        _ => false,
+    }
+}
+
+/// Status-line text for RAM/uptime, empty unless a managed sample exists.
+pub fn console_metrics_text(s: State) -> str {
+    if !s.console_stats_managed { return "" }
+    match s.console_stats_ram_kb {
+        .Some(kb) => format_metrics(kb, s.console_stats_now_ns, s.console_stats_started_ns),
+        .None => "",
+    }
+}
+
+/// Status-line text for the SLP result, empty until the first ping answer.
+pub fn console_slp_text(s: State) -> str {
+    match s.console_slp.clone() {
+        .Some(status) => {
+            if !status.online {
+                "SLP: offline"
+            } else if status.version_name.is_empty() {
+                "SLP: ${status.players_online}/${status.players_max} players"
+            } else {
+                "SLP: ${status.players_online}/${status.players_max} players · ${status.version_name}"
+            }
+        }
+        .None => "",
     }
 }
 

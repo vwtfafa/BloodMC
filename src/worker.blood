@@ -136,8 +136,55 @@ pub fn run_job(
     mut manager: ServerManager,
     move job: Job,
     cancel: std.sync.Atomic<bool>,
-) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
     match move job {
+        .ProcessStats { directory } => {
+            match managed_process(mut manager, directory.clone()) {
+                .Some(proc) => match query_process_ram_kb(proc.pid) {
+                    .Some(kb) => .ProcessStats {
+                        directory,
+                        managed: true,
+                        pid: proc.pid,
+                        ram_kb: kb,
+                        started_ns: proc.started_ns,
+                        now_ns: unix_nanos().to_u64(),
+                        error: "",
+                    }
+                    .None => .ProcessStats {
+                        directory,
+                        managed: true,
+                        pid: proc.pid,
+                        ram_kb: 0,
+                        started_ns: proc.started_ns,
+                        now_ns: unix_nanos().to_u64(),
+                        error: "process query failed",
+                    }
+                }
+                .None => .ProcessStats {
+                    directory,
+                    managed: false,
+                    pid: 0,
+                    ram_kb: 0,
+                    started_ns: 0,
+                    now_ns: unix_nanos().to_u64(),
+                    error: "",
+                }
+            }
+        }
+        .ServerPing { directory } => {
+            let props = read_optional(std.path.join(directory.clone(), "server.properties")) ?? ""
+            let port = server_port(props) ?? DEFAULT_SERVER_PORT
+            let status = ping_port(port)
+            .ServerPing {
+                directory,
+                online: status.online,
+                version_name: status.version_name,
+                players_online: status.players_online,
+                players_max: status.players_max,
+                description: status.description,
+                error: status.error,
+            }
+        }
         .StartServer { directory } => try {
             let metadata = scan_server(directory)?
             let .Some(jar) = metadata.jar_name else {
@@ -437,7 +484,7 @@ pub fn work(
     jobs: std.sync.Channel<Job>,
     results: std.sync.Channel<Done>,
     cancel: std.sync.Atomic<bool>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
     let manager = manager_new()
     while !cancelled(cancel) {
         let job = try { jobs.recv()? } catch { _e => break }

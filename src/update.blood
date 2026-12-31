@@ -29,6 +29,19 @@ pub fn apply_folder(mut s: State, create: bool, path: str) {
     s.paper_message = "Selected folder: $path"
 }
 
+/// IMP-28: drops process metrics/SLP display for the console selection.
+priv fn clear_console_metrics(mut s: State) {
+    s.console_stats_managed = false
+    s.console_stats_pid = 0
+    s.console_stats_ram_kb = .None
+    s.console_stats_started_ns = 0
+    s.console_stats_now_ns = 0
+}
+
+priv fn clear_console_slp(mut s: State) {
+    s.console_slp = .None
+}
+
 priv fn content_target(s: State) -> str {
     if !s.content_directory.is_empty() { return s.content_directory.clone() }
     if s.servers.len() > 0 { s.servers[0].directory.clone() } else { "" }
@@ -320,6 +333,8 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             s.console_warning = ""
             s.console_restart_pending = false
             s.console_restart_ready = false
+            clear_console_metrics(mut s)
+            clear_console_slp(mut s)
             return .Some(.ConsolePoll { directory, source: s.console_source })
         }
         .ConsoleSource { source } => {
@@ -360,6 +375,8 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             s.console_warning = ""
             s.console_restart_pending = false
             s.console_restart_ready = false
+            clear_console_metrics(mut s)
+            clear_console_slp(mut s)
             return .Some(.StartServer { directory: s.console_directory.clone() })
         }
         .ConsoleStop { force } => {
@@ -807,6 +824,8 @@ priv fn clear_removed_selections(mut s: State, id: u64, directory: str, remainin
         s.console_warning = ""
         s.console_restart_pending = false
         s.console_restart_ready = false
+        clear_console_metrics(mut s)
+        clear_console_slp(mut s)
     }
     if s.content_directory == directory && !dir_still {
         s.content_directory = ""
@@ -1031,6 +1050,8 @@ pub fn apply(mut s: State, move done: Done) {
                 s.console_diagnosis = ""
                 s.console_warning = warning
                 s.console_message = message
+                clear_console_metrics(mut s)
+                clear_console_slp(mut s)
             } else {
                 s.console_diagnosis = ""
                 s.console_warning = ""
@@ -1042,6 +1063,8 @@ pub fn apply(mut s: State, move done: Done) {
             s.console_running = false
             s.console_poll_inflight = false
             s.console_started_ns = 0
+            clear_console_metrics(mut s)
+            clear_console_slp(mut s)
             let was_restart = s.console_restart_pending
             s.console_restart_pending = false
             if error.is_empty() {
@@ -1070,6 +1093,9 @@ pub fn apply(mut s: State, move done: Done) {
                 s.console_lines = lines
                 s.console_running = running
                 s.console_exit_code = exit_code
+                if !running {
+                    clear_console_metrics(mut s)
+                }
                 if source == .Paper {
                     if !error.is_empty() { s.console_message = error }
                     return
@@ -1104,6 +1130,29 @@ pub fn apply(mut s: State, move done: Done) {
                     s.console_diagnosis = ""
                 }
             }
+        }
+        .ProcessStats { directory, managed, pid, ram_kb, started_ns, now_ns, error } => {
+            if directory != s.console_directory { return }
+            if !managed || !error.is_empty() || !s.console_running {
+                clear_console_metrics(mut s)
+                return
+            }
+            s.console_stats_managed = true
+            s.console_stats_pid = pid
+            s.console_stats_ram_kb = .Some(ram_kb)
+            s.console_stats_started_ns = started_ns
+            s.console_stats_now_ns = now_ns
+        }
+        .ServerPing { directory, online, version_name, players_online, players_max, description, error } => {
+            if directory != s.console_directory { return }
+            s.console_slp = .Some(SlpStatus {
+                online,
+                version_name,
+                players_online,
+                players_max,
+                description,
+                error,
+            })
         }
         .PaperUpdated { build, metadata, error } => {
             s.paper_loading = false

@@ -697,6 +697,14 @@ priv fn console_page(s: State, mut v: ui.View<Msg>) {
                     else if s.console_running { 0x9be0ad }
                     else { 0xffb4c0 }
                 label(mut v, "status", status_text, status_color, 14.0)
+                let metrics = console_metrics_text(s)
+                if !metrics.is_empty() {
+                    label(mut v, "metrics", metrics, 0xa6a9ba, 13.0)
+                }
+                let slp = console_slp_text(s)
+                if !slp.is_empty() {
+                    label(mut v, "slp", slp, 0xa6a9ba, 13.0)
+                }
                 let go = green(mut v)
                 v.button_styled("start", if s.console_busy { "Please wait…" } else { "Start" }, go, Msg.ConsoleStart)
                 let stop = quiet(mut v)
