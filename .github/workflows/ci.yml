@@ -24,10 +24,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang lld
       - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.28
-      - run: |
+      - name: Fetch dependencies
+        run: blood pkg fetch
+      - name: Check and test
+        run: |
           blood --version
           blood check
           blood test
+      - name: Lint (advisory)
+        continue-on-error: true
+        run: blood lint
 
   build-windows:
     name: Build BloodMC.exe (Windows)
@@ -55,11 +61,16 @@ jobs:
         shell: bash
         run: |
           sed -i "s/BUILD_COMMIT: str = \"dev\"/BUILD_COMMIT: str = \"${GITHUB_SHA}\"/" src/build_info.blood
+      - name: Fetch dependencies
+        shell: bash
+        run: blood pkg fetch
+      - name: Test (Windows native)
+        shell: bash
+        run: blood test
       - name: Build
         shell: bash
         run: |
           mkdir -p dist
-          blood pkg fetch
           blood build bloodmc.main -o dist/BloodMC.exe
       - uses: actions/upload-artifact@v6
         with:
