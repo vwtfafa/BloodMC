@@ -1,0 +1,72 @@
+namespace bloodmc
+
+test "start script memory flags convert units safely" {
+    assert parse_memory_mb("-Xmx3G") == .Some(3072u64)
+    assert parse_memory_mb("-Xms512M") == .Some(512u64)
+    assert parse_memory_mb("-Xmx4096m") == .Some(4096u64)
+    assert parse_memory_mb("-Xmx2g") == .Some(2048u64)
+    assert parse_memory_mb("-Xmx1024K") == .Some(1u64)
+    assert parse_memory_mb("-Xmx512K") == .None
+    assert parse_memory_mb("-Xmx0M") == .None
+    assert parse_memory_mb("-XmxM") == .None
+    assert parse_memory_mb("-Xmx12T") == .None
+    assert parse_memory_mb("4096M") == .None
+    assert parse_memory_mb("-Xmx18446744073709551615G") == .None
+    assert parse_memory_mb("-Xmx18446744073709551616M") == .None
+}
+
+test "start script command tokenizer preserves quoted arguments" {
+    let tokens = tokenize_command_line("\"C:\\Program Files\\Java\\bin\\java.exe\" -Xms1G '-Duser.language=en US' -jar server.jar")
+    assert tokens.len() == 5
+    assert tokens[0] == "C:\\Program Files\\Java\\bin\\java.exe"
+    assert tokens[1] == "-Xms1G"
+    assert tokens[2] == "-Duser.language=en US"
+    assert tokens[3] == "-jar"
+    assert tokens[4] == "server.jar"
+}
+
+test "start script parser reads a Windows batch launcher" {
+    let script = "@echo off\nREM start Paper\n\"C:\\Program Files\\Microsoft\\jdk-25\\bin\\java.exe\" -Xms1G -Xmx3G -Duser.language=en -XX:+ParallelRefProcEnabled -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch -jar \"server.jar\" nogui\n"
+    let parsed = parse_start_script(script)
+    assert parsed.java_exe == .Some("C:\\Program Files\\Microsoft\\jdk-25\\bin\\java.exe")
+    assert parsed.xms_mb == .Some(1024u64)
+    assert parsed.xmx_mb == .Some(3072u64)
+    assert parsed.jar_name == .Some("server.jar")
+    assert parsed.nogui
+    assert parsed.extra_jvm_args.len() == 7
+    assert parsed.extra_jvm_args[0] == "-Duser.language=en"
+    assert parsed.extra_jvm_args[1] == "-XX:+ParallelRefProcEnabled"
+    assert parsed.extra_jvm_args[2] == "-XX:+UseG1GC"
+    assert parsed.extra_jvm_args[3] == "-XX:MaxGCPauseMillis=200"
+}
+
+test "start script parser reads a Linux shell launcher" {
+    let script = "#!/usr/bin/env bash\n# Paper server\njava -Xms4G -Xmx4G -jar paper-1.21.4.jar --nogui\n"
+    let parsed = parse_start_script(script)
+    assert parsed.java_exe == .None
+    assert parsed.xms_mb == .Some(4096u64)
+    assert parsed.xmx_mb == .Some(4096u64)
+    assert parsed.jar_name == .Some("paper-1.21.4.jar")
+    assert parsed.nogui
+}
+
+test "start script parser ignores scripts without a Java jar launch" {
+    let parsed = parse_start_script("#!/bin/sh\n# no server command\necho server is stopped\n")
+    assert parsed.java_exe == .None
+    assert parsed.xms_mb == .None
+    assert parsed.xmx_mb == .None
+    assert parsed.jar_name == .None
+    assert parsed.extra_jvm_args.len() == 0
+    assert !parsed.nogui
+}
+
+test "start script parser accepts Java environment-variable launchers" {
+    let parsed = parse_start_script("%JAVA% -Xmx2G -jar \"server folder/server.jar\"")
+    assert parsed.java_exe == .None
+    assert parsed.xmx_mb == .Some(2048u64)
+    assert parsed.jar_name == .Some("server.jar")
+
+    let unix = parse_start_script("$$JAVA -Xmx1G -jar server.jar")
+    assert unix.java_exe == .None
+    assert unix.xmx_mb == .Some(1024u64)
+}
