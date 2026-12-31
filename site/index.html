@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BloodMC – Der lokale Paper-Server-Manager</title>
-<meta name="description" content="BloodMC ist ein lokaler Desktop-Manager für Minecraft-Paper-Server: Server erstellen und importieren, Paper aktualisieren, Plugins & Datapacks über Modrinth verwalten, Konsole, Backups und MCP – komplett in Blood geschrieben.">
+<title>BloodMC – The local Paper server manager</title>
+<meta name="description" content="BloodMC is a local desktop manager for Minecraft Paper servers: create and import servers, update Paper, manage plugins &amp; datapacks via Modrinth, console, backups and MCP – written entirely in Blood.">
 <meta name="theme-color" content="#0b0c10">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2312141b'/%3E%3Cpath d='M16 5c4 4.5 7 7.6 7 11.5A7 7 0 0 1 9 16.5C9 12.6 12 9.5 16 5z' fill='%23ff3b5c'/%3E%3Cpath d='M12 17.5h2.4l1.2-2.6 1.9 4.4 1.1-1.8H21' stroke='%23fff' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style>
@@ -620,7 +620,7 @@
 
 <header id="top">
   <div class="wrap nav">
-    <a class="brand" href="#top" aria-label="BloodMC Startseite">
+    <a class="brand" href="#top" aria-label="BloodMC home">
       <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
         <rect width="32" height="32" rx="8" fill="#151824"/>
         <path d="M16 5c4 4.5 7 7.6 7 11.5A7 7 0 0 1 9 16.5C9 12.6 12 9.5 16 5z" fill="#ff3b5c"/>
@@ -629,19 +629,19 @@
       <span>Blood<em>MC</em></span>
     </a>
 
-    <nav class="nav-links" id="navLinks" aria-label="Hauptnavigation">
-      <a href="#funktionen">Funktionen</a>
-      <a href="#ablauf">So funktioniert's</a>
+    <nav class="nav-links" id="navLinks" aria-label="Main navigation">
+      <a href="#funktionen">Features</a>
+      <a href="#ablauf">How it works</a>
       <a href="#mcp">MCP</a>
-      <a href="#start">Build &amp; Start</a>
+      <a href="#start">Build &amp; Run</a>
     </nav>
 
     <div class="nav-actions">
-      <a class="btn btn-ghost" href="https://github.com/vwtfafa/BloodMC" target="_blank" rel="noopener" aria-label="BloodMC auf GitHub">
+      <a class="btn btn-ghost" href="https://github.com/vwtfafa/BloodMC" target="_blank" rel="noopener" aria-label="BloodMC on GitHub">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17 4.5 18 4.8 18 4.8c.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5z"/></svg>
         <span class="hide-sm">GitHub</span>
       </a>
-      <button class="nav-toggle" id="navToggle" aria-label="Menü öffnen" aria-expanded="false" aria-controls="navLinks">
+      <button class="nav-toggle" id="navToggle" aria-label="Open menu" aria-expanded="false" aria-controls="navLinks">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
     </div>
@@ -653,20 +653,20 @@
   <div class="wrap">
     <section class="hero">
       <div>
-        <span class="badge"><span class="dot"></span>Lokal-first · 100 % in Blood geschrieben</span>
-        <h1>Dein Paper-Server.<br><span class="grad">Ohne Terminal-Chaos.</span></h1>
-        <p class="lead">BloodMC ist ein Desktop-Manager für Minecraft-Paper-Server. Erstellen, importieren, aktualisieren, Plugins verwalten, Konsole und Backups – alles an einem Ort, direkt auf deinem Rechner.</p>
+        <span class="badge"><span class="dot"></span>Local-first · 100% written in Blood</span>
+        <h1>Your Paper server.<br><span class="grad">No terminal chaos.</span></h1>
+        <p class="lead">BloodMC is a desktop manager for Minecraft Paper servers. Create, import, update, manage plugins, use the console and restore backups – all in one place, right on your machine.</p>
         <div class="hero-cta">
           <a class="btn btn-primary" href="#funktionen">
-            Was BloodMC kann
+            See what BloodMC can do
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
           </a>
-          <a class="btn btn-ghost" href="#start">Build &amp; Start</a>
+          <a class="btn btn-ghost" href="#start">Build &amp; Run</a>
         </div>
         <div class="hero-meta">
-          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Keine Cloud, keine Konten</span>
-          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Verifizierte Downloads</span>
-          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Ein einziges Programm</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>No cloud, no accounts</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Verified downloads</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>One single program</span>
         </div>
       </div>
 
@@ -692,12 +692,12 @@
               <div class="bar"><span></span></div>
             </div>
             <div class="pv-row">
-              <div class="pv-stat"><b>4</b><span>Server registriert</span></div>
-              <div class="pv-stat"><b>12</b><span>Plugins verwaltet</span></div>
+              <div class="pv-stat"><b>4</b><span>Registered servers</span></div>
+              <div class="pv-stat"><b>12</b><span>Managed plugins</span></div>
             </div>
             <div class="pv-card">
-              <h4>Paper-Build aktuell <small>Verified</small></h4>
-              <p>SHA-256 checksum OK · eula.txt geprüft</p>
+              <h4>Paper build up to date <small>Verified</small></h4>
+              <p>SHA-256 checksum OK · eula.txt checked</p>
             </div>
           </div>
         </div>
@@ -709,58 +709,58 @@
   <div class="wrap">
     <section id="funktionen">
       <div class="section-head reveal">
-        <span class="eyebrow">Funktionen</span>
-        <h2>Alles, was ein Serverbesitzer braucht</h2>
-        <p>BloodMC bündelt die typischen Aufgaben rund um einen Paper-Server in einer aufgeräumten Desktop-App – sicher, nachvollziehbar und ohne Konfigurationsdschungel.</p>
+        <span class="eyebrow">Features</span>
+        <h2>Everything a server owner needs</h2>
+        <p>BloodMC bundles the typical tasks around a Paper server into one clean desktop app – safe, transparent and without configuration jungle.</p>
       </div>
 
       <div class="features">
         <article class="feature reveal">
           <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></div>
-          <h3>Paper-Server erstellen</h3>
-          <p>Versionen und Builds über die offizielle Paper-API wählen. Downloads werden per SHA-256 und Größe geprüft, atomar installiert und starten mit <code>eula=false</code> – bis du die EULA ausdrücklich akzeptierst.</p>
+          <h3>Create a Paper server</h3>
+          <p>Pick versions and builds from the official Paper API. Downloads are verified by SHA-256 and size, installed atomically and start with <code>eula=false</code> – until you explicitly accept the EULA.</p>
         </article>
 
         <article class="feature reveal">
           <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg></div>
-          <h3>Bestehende Server importieren</h3>
-          <p>Ordner auswählen und BloodMC scannt automatisch JAR, Manifest, Paper-Build, <code>latest.log</code>, <code>server.properties</code>, Plugins, Welten und EULA-Status.</p>
+          <h3>Import existing servers</h3>
+          <p>Choose a folder and BloodMC automatically scans the JAR, manifest, Paper build, <code>latest.log</code>, <code>server.properties</code>, plugins, worlds and EULA state.</p>
         </article>
 
         <article class="feature reveal">
           <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg></div>
-          <h3>Paper aktualisieren</h3>
-          <p>Neuesten stabilen Build für dieselbe Minecraft-Version finden und einspielen – mit JAR-Backup, Rollback-Pfad und Build-Marker für den aktuellen Stand.</p>
+          <h3>Update Paper</h3>
+          <p>Find and install the latest stable build for the same Minecraft version – with JAR backup, rollback path and a build marker for the current state.</p>
         </article>
 
         <article class="feature reveal">
           <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 8a2 2 0 0 0-1-1.7l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.7l7 4a2 2 0 0 0 2 0l7-4a2 2 0 0 0 1-1.7z"/><path d="m3.3 7 8.7 5 8.7-5M12 22V12"/></svg></div>
-          <h3>Plugins &amp; Datapacks</h3>
-          <p>Modrinth-Suche mit passenden Filtern, Installation mit SHA-512-Prüfung, Staging, Backup und Rollback. Update-Checks und Sammel-Updates inklusive verwaltetem Inhaltsverzeichnis.</p>
+          <h3>Plugins &amp; datapacks</h3>
+          <p>Modrinth search with matching filters, installation with SHA-512 verification, staging, backup and rollback. Update checks and batch updates with a managed content registry.</p>
         </article>
 
         <article class="feature reveal">
           <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6M12 19h8"/></svg></div>
-          <h3>Konsole &amp; Lifecycle</h3>
-          <p>Server starten und stoppen, Live-Log verfolgen und Befehle direkt senden. Beim Beenden gibt es ein sauberes Herunterfahren mit Zeitlimit für den Notfall.</p>
+          <h3>Console &amp; lifecycle</h3>
+          <p>Start and stop servers, follow the live log and send commands directly. Shutdown is graceful, with a timeout for emergencies.</p>
         </article>
 
         <article class="feature reveal">
           <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 7v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></div>
-          <h3>Backups &amp; Wiederherstellung</h3>
-          <p>Backups pro Server erstellen, auflisten und wiederherstellen – mit Sicherheitskopie, damit ein Restore nichts unwiderruflich überschreibt.</p>
+          <h3>Backups &amp; restore</h3>
+          <p>Create, list and restore per-server backups – with a safety copy so a restore never overwrites anything irreversibly.</p>
         </article>
 
         <article class="feature reveal">
           <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></div>
-          <h3>MCP-Server (stdio)</h3>
-          <p><code>BloodMC.exe mcp</code> startet einen Model-Context-Protocol-Server über stdin/stdout – für KI-Assistenten und eigene Tooling-Skripte, mit festem, sicherem Werkzeugsatz.</p>
+          <h3>MCP server (stdio)</h3>
+          <p><code>BloodMC.exe mcp</code> starts a Model Context Protocol server over stdin/stdout – for AI assistants and your own tooling scripts, with a fixed, safe tool set.</p>
         </article>
 
         <article class="feature reveal">
           <div class="f-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/><circle cx="12" cy="12" r="3"/></svg></div>
-          <h3>Selbst-Update</h3>
-          <p>BloodMC aktualisiert sich selbst aus GitHub-Releases. Manifest, SHA-256 und Dateigröße werden vor dem Austausch geprüft, danach startet die neue Version neu.</p>
+          <h3>Self-update</h3>
+          <p>BloodMC updates itself from GitHub releases. Manifest, SHA-256 and file size are verified before swapping, then the new version restarts.</p>
         </article>
       </div>
     </section>
@@ -770,25 +770,25 @@
   <div class="wrap">
     <section id="ablauf">
       <div class="section-head reveal">
-        <span class="eyebrow">So funktioniert's</span>
-        <h2>In drei Schritten zum verwalteten Server</h2>
-        <p>Kein Setup-Zauber, kein Backend-Dienst, keine Datenbank. BloodMC ist ein einziges Programm und speichert seine Serverliste lokal in <code>servers.json</code>.</p>
+        <span class="eyebrow">How it works</span>
+        <h2>A managed server in three steps</h2>
+        <p>No setup magic, no backend service, no database. BloodMC is a single program and stores its server list locally in <code>servers.json</code>.</p>
       </div>
       <div class="steps">
         <div class="step reveal">
           <div class="step-num">1</div>
-          <h3>BloodMC starten</h3>
-          <p>Die Anwendung öffnet direkt mit deiner Serverübersicht. Die Registry wird vor dem ersten Frame geladen – du siehst sofort, was da ist.</p>
+          <h3>Launch BloodMC</h3>
+          <p>The app opens straight to your server overview. The registry is loaded before the first frame – you see what is there immediately.</p>
         </div>
         <div class="step reveal">
           <div class="step-num">2</div>
-          <h3>Server anlegen oder importieren</h3>
-          <p>Neuen Paper-Server erstellen oder einen bestehenden Ordner einlesen. BloodMC erkennt Version, Build, Plugins und EULA-Status automatisch.</p>
+          <h3>Create or import a server</h3>
+          <p>Create a new Paper server or read an existing folder. BloodMC detects version, build, plugins and EULA state automatically.</p>
         </div>
         <div class="step reveal">
           <div class="step-num">3</div>
-          <h3>Verwalten &amp; absichern</h3>
-          <p>Paper und Inhalte aktualisieren, Konsole nutzen, Backups erstellen und wiederherstellen – alles mit Bestätigung und Rückfalloption.</p>
+          <h3>Manage &amp; protect</h3>
+          <p>Update Paper and content, use the console, create and restore backups – always with confirmation and a fallback option.</p>
         </div>
       </div>
     </section>
@@ -800,11 +800,11 @@
       <div class="split">
         <div class="reveal">
           <div class="section-head">
-            <span class="eyebrow">Automatisierung</span>
-            <h2>MCP für KI-Assistenten &amp; Tooling</h2>
-            <p>Mit <code>BloodMC.exe mcp</code> spricht BloodMC das Model Context Protocol über stdin/stdout. stdout bleibt strikt für JSON-RPC reserviert, Diagnosen landen auf stderr.</p>
+            <span class="eyebrow">Automation</span>
+            <h2>MCP for AI assistants &amp; tooling</h2>
+            <p>With <code>BloodMC.exe mcp</code>, BloodMC speaks the Model Context Protocol over stdin/stdout. stdout stays strictly reserved for JSON-RPC; diagnostics go to stderr.</p>
           </div>
-          <p style="color:var(--text-muted);margin:0;font-size:.94rem">Aktuell verfügbare Werkzeuge:</p>
+          <p style="color:var(--text-muted);margin:0;font-size:.94rem">Currently available tools:</p>
           <div class="chips">
             <span class="chip">server.list</span>
             <span class="chip">server.scan</span>
@@ -816,14 +816,14 @@
           </div>
           <div class="roadmap-note">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
-            <span>Der authentifizierte lokale HTTP-Transport und weitere Tools wie Start/Stopp oder Backups sind geplant.</span>
+            <span>The authenticated local HTTP transport and more tools such as start/stop or backups are planned.</span>
           </div>
         </div>
 
         <div class="reveal">
           <div class="code-card">
             <div class="code-head">
-              <span>MCP-Konfiguration (Beispiel)</span>
+              <span>MCP configuration (example)</span>
               <button class="copy-btn" type="button" data-copy='{
   "mcpServers": {
     "bloodmc": {
@@ -833,10 +833,10 @@
   }
 }'>
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                Kopieren
+                Copy
               </button>
             </div>
-<pre><span class="cm">// In deinem MCP-Client eintragen</span>
+<pre><span class="cm">// Add this to your MCP client</span>
 {
   <span class="fl">"mcpServers"</span>: {
     <span class="fl">"bloodmc"</span>: {
@@ -855,23 +855,23 @@
   <div class="wrap">
     <section id="start">
       <div class="section-head reveal">
-        <span class="eyebrow">Build &amp; Start</span>
-        <h2>Selbst bauen oder Release laden</h2>
-        <p>BloodMC ist in Blood 0.0.28 geschrieben. Für den Build brauchst du die passende Blood-Toolchain – auf Linux zusätzlich clang 19+, wgpu-native v29 und die Wayland/XCB-, FreeType-, HarfBuzz- sowie Fontconfig-Pakete.</p>
+        <span class="eyebrow">Build &amp; Run</span>
+        <h2>Build it yourself or grab a release</h2>
+        <p>BloodMC is written in Blood 0.0.28. Building requires the matching Blood toolchain – on Linux additionally clang 19+, wgpu-native v29 and the Wayland/XCB, FreeType, HarfBuzz and Fontconfig packages.</p>
       </div>
       <div class="split">
         <div class="reveal">
           <div class="code-card">
             <div class="code-head">
-              <span>Build aus dem Quellcode</span>
+              <span>Build from source</span>
               <button class="copy-btn" type="button" data-copy="blood check
 blood test
 blood build bloodmc.main -o BloodMC.exe">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                Kopieren
+                Copy
               </button>
             </div>
-<pre><span class="cm"># prüfen, testen, bauen</span>
+<pre><span class="cm"># check, test, build</span>
 <span class="fn">blood</span> check
 <span class="fn">blood</span> test
 <span class="fn">blood</span> build bloodmc.main -o BloodMC.exe</pre>
@@ -880,22 +880,22 @@ blood build bloodmc.main -o BloodMC.exe">
         <div class="reveal">
           <div class="code-card">
             <div class="code-head">
-              <span>Direkt loslegen</span>
+              <span>Get started</span>
               <button class="copy-btn" type="button" data-copy="BloodMC.exe
 BloodMC.exe mcp">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                Kopieren
+                Copy
               </button>
             </div>
-<pre><span class="cm"># Desktop-App starten</span>
+<pre><span class="cm"># Launch the desktop app</span>
 <span class="fn">BloodMC.exe</span>
 
-<span class="cm"># MCP-Server über stdio starten</span>
+<span class="cm"># Start the MCP server over stdio</span>
 <span class="fn">BloodMC.exe</span> mcp</pre>
           </div>
           <p class="roadmap-note" style="margin-top:16px">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>
-            <span>Voraussetzung: <code>curl</code> (ab Windows 10 enthalten). Serverprofile landen in <code>servers.json</code> unter <code>.bloodmc</code> neben der EXE oder im Ordner aus <code>BLOODMC_DATA_DIR</code>.</span>
+            <span>Requirement: <code>curl</code> (included in Windows 10 and later). Server profiles are stored in <code>servers.json</code> under <code>.bloodmc</code> next to the EXE or in the folder from <code>BLOODMC_DATA_DIR</code>.</span>
           </p>
         </div>
       </div>
@@ -906,14 +906,14 @@ BloodMC.exe mcp">
   <div class="wrap">
     <section style="padding-top:24px">
       <div class="cta reveal">
-        <h2>Bereit für weniger Server-Kopfschmerzen?</h2>
-        <p>BloodMC ist Open Source auf GitHub. Schau dir den Code an, öffne ein Issue oder baue dir deine eigene Version.</p>
+        <h2>Ready for fewer server headaches?</h2>
+        <p>BloodMC is open source on GitHub. Explore the code, open an issue or build your own version.</p>
         <div class="hero-cta">
           <a class="btn btn-primary" href="https://github.com/vwtfafa/BloodMC" target="_blank" rel="noopener">
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17 4.5 18 4.8 18 4.8c.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5z"/></svg>
-            Auf GitHub ansehen
+            View on GitHub
           </a>
-          <a class="btn btn-ghost" href="#funktionen">Funktionen oben ansehen</a>
+          <a class="btn btn-ghost" href="#funktionen">See features above</a>
         </div>
       </div>
     </section>
@@ -923,12 +923,12 @@ BloodMC.exe mcp">
 <footer>
   <div class="wrap foot">
     <div>
-      <p><strong style="color:var(--text)">BloodMC</strong> · Lokaler Paper-Server-Manager, geschrieben in Blood 0.0.28. Blood ist Pre-Alpha, das Windows-Ziel experimentell.</p>
+      <p><strong style="color:var(--text)">BloodMC</strong> · Local Paper server manager, written in Blood 0.0.28. Blood is pre-alpha and its Windows target is experimental.</p>
     </div>
     <div class="foot-links">
       <a href="https://github.com/vwtfafa/BloodMC" target="_blank" rel="noopener">GitHub</a>
-      <a href="https://github.com/vwtfafa/BloodMC/tree/main/docs" target="_blank" rel="noopener">Dokumentation</a>
-      <a href="#top">Nach oben</a>
+      <a href="https://github.com/vwtfafa/BloodMC/tree/main/docs" target="_blank" rel="noopener">Documentation</a>
+      <a href="#top">Back to top</a>
     </div>
   </div>
 </footer>
@@ -947,7 +947,7 @@ BloodMC.exe mcp">
   toggle.addEventListener('click', function () {
     var open = links.classList.toggle('open');
     toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-    toggle.setAttribute('aria-label', open ? 'Menü schließen' : 'Menü öffnen');
+    toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
   });
   links.addEventListener('click', function (e) {
     if (e.target.tagName === 'A') {
@@ -961,7 +961,7 @@ BloodMC.exe mcp">
       var text = btn.getAttribute('data-copy');
       var done = function () {
         var old = btn.innerHTML;
-        btn.textContent = 'Kopiert!';
+        btn.textContent = 'Copied!';
         btn.disabled = true;
         setTimeout(function () { btn.innerHTML = old; btn.disabled = false; }, 1600);
       };
