@@ -1,0 +1,160 @@
+namespace bloodmc
+
+// IMP-28 part A: pure process-metric parsing/formatting plus a short-lived
+// `tasklist`/`ps` query for BloodMC-managed server processes. Nothing here
+// ever terminates or signals a process; queries are read-only and bounded by
+// a 5 s run budget.
+
+/// Parses the memory column of `tasklist /FO CSV /NH` (`"512,345 K"`,
+/// `"1.234.567 K"` or plain `"512345"`) into kilobytes. Pure and tolerant of
+/// thousands separators and the optional `K`/`KB` suffix.
+pub fn parse_tasklist_memory_kb(field: str) -> Option<u64> {
+    let trimmed = field.trim()
+    if trimmed.is_empty() { return .None }
+    let lower_field = lower(trimmed.clone())
+    let without_unit = if lower_field.ends_with("kb") {
+        "${trimmed[0..(trimmed.len() - 2)]}"
+    } else if lower_field.ends_with("k") {
+        "${trimmed[0..(trimmed.len() - 1)]}"
+    } else {
+        trimmed.clone()
+    };
+    let digits = ""
+    let seen_digit = false
+    for i in 0..without_unit.len() {
+        let b = without_unit.byte(i)
+        if b >= '0' && b <= '9' {
+            digits = "${digits}${(b - '0').to_u64()}"
+            seen_digit = true
+        } else if b == ',' || b == '.' || b == ' ' || b == '\t' {
+            continue
+        } else {
+            return .None
+        }
+    }
+    if !seen_digit { return .None }
+    try { .Some(std.num.parse_u64(digits)?) } catch { _e => .None }
+}
+
+priv fn csv_fields(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let body = if line.len() >= 2 && line.starts_with("\"") && line.ends_with("\"") {
+        "${line[1..(line.len() - 1)]}"
+    } else {
+        line.clone()
+    };
+    for part in body.split("\",\"") {
+        out.push(part.replace("\"", ""))
+    }
+    out
+}
+
+/// Extracts the working-set memory (KB) of `pid` from `tasklist /FI "PID eq
+/// <pid>" /FO CSV /NH` output. Returns `.None` when the process is absent or
+/// the line is malformed. Pure; unit-tested with recorded output.
+pub fn parse_tasklist_csv(text: str, pid: u32) -> Option<u64> {
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || !line.starts_with("\"") { continue }
+        let fields = csv_fields(line.clone())
+        if fields.len() < 5 { continue }
+        let pid_field = fields[1].trim()
+        let parsed_pid = try { Option<u64>.Some(std.num.parse_u64(pid_field)?) } catch { _e => Option<u64>.None }
+        let .Some(found_pid) = parsed_pid else { continue }
+        if found_pid != pid.to_u64() { continue }
+        let kb = parse_tasklist_memory_kb(fields[4].clone())
+        if kb is .Some(_) { return kb }
+    }
+    .None
+}
+
+/// Parses `ps -o rss= -p <pid>` output (a single RSS value in KB).
+pub fn parse_ps_rss(text: str) -> Option<u64> {
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let digits = ""
+        let complete = true
+        for i in 0..line.len() {
+            let b = line.byte(i)
+            if b >= '0' && b <= '9' {
+                digits = "${digits}${(b - '0').to_u64()}"
+            } else if b == ' ' || b == '\t' {
+                if !digits.is_empty() { break }
+            } else {
+                complete = false
+                break
+            }
+        }
+        if complete && !digits.is_empty() {
+            return try { Option<u64>.Some(std.num.parse_u64(digits)?) } catch { _e => Option<u64>.None }
+        }
+    }
+    .None
+}
+
+/// Queries the resident/working-set size of `pid` in kilobytes, read-only and
+/// with a short process timeout. Windows uses `tasklist`, POSIX `ps`. Any
+/// failure (missing tool, timeout, non-zero exit, malformed output) yields
+/// `.None`; no process is ever killed by this function (a timed-out query is
+/// the runtime's own child).
+pub fn query_process_ram_kb(pid: u32) -> Option<u64> needs { std.sys.Process } {
+    if std.os.target() is .Windows {
+        let cmd = std.sys.command("tasklist")
+        cmd.args.push("/FI")
+        cmd.args.push("PID eq $pid")
+        cmd.args.push("/FO")
+        cmd.args.push("CSV")
+        cmd.args.push("/NH")
+        cmd.timeout_ns = 5_000_000_000
+        let output = try {
+            Option<std.sys.Output>.Some(std.sys.Process.run_status(cmd)?)
+        } catch {
+            _e => Option<std.sys.Output>.None
+        }
+        let .Some(result) = output else { return .None }
+        parse_tasklist_csv(result.stdout.clone(), pid)
+    } else {
+        let cmd = std.sys.command("ps")
+        cmd.args.push("-o")
+        cmd.args.push("rss=")
+        cmd.args.push("-p")
+        cmd.args.push("$pid")
+        cmd.timeout_ns = 5_000_000_000
+        let output = try {
+            Option<std.sys.Output>.Some(std.sys.Process.run_status(cmd)?)
+        } catch {
+            _e => Option<std.sys.Output>.None
+        }
+        let .Some(result) = output else { return .None }
+        parse_ps_rss(result.stdout.clone())
+    }
+}
+
+pub fn pad2(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+/// Formats the elapsed time between `started_ns` and `now_ns` as `HH:MM:SS`
+/// (hours are not wrapped at 24). Invalid intervals render `00:00:00`.
+pub fn format_uptime(now_ns: u64, started_ns: u64) -> str {
+    if started_ns == 0 || now_ns <= started_ns { return "00:00:00" }
+    let seconds = (now_ns - started_ns) / 1_000_000_000
+    let hours = seconds / 3600
+    let minutes = (seconds % 3600) / 60
+    let secs = seconds % 60
+    "${pad2(hours)}:${pad2(minutes)}:${pad2(secs)}"
+}
+
+pub fn format_ram_mb(ram_kb: u64) -> str {
+    "${ram_kb / 1024} MB"
+}
+
+/// One status-line fragment for the console: RAM and uptime.
+pub fn format_metrics(ram_kb: u64, now_ns: u64, started_ns: u64) -> str {
+    "RAM ${format_ram_mb(ram_kb)} · Uptime ${format_uptime(now_ns, started_ns)}"
+}
+
+pub fn format_players(online: u64, max: u64) -> str {
+    "$online/$max players"
+}
