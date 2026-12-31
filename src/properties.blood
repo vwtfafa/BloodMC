@@ -1,0 +1,427 @@
+namespace bloodmc
+
+// IMP-20: pure server.properties parser/editor helpers plus the validated,
+// backup-protected save path. Line comments, blank lines and order are kept
+// whenever a single key is updated.
+
+/// One physical line of a `.properties` file. Comments and blank lines keep
+/// `is_entry = false` and preserve their `raw` text.
+pub struct PropLine {
+    pub raw: str
+    pub key: str
+    pub value: str
+    pub is_entry: bool
+}
+
+/// One editable field in the server.properties panel.
+pub struct PropField {
+    pub key: str
+    pub label: str
+    pub value: str
+    /// Value the field had when loaded; unchanged fields are not rewritten.
+    pub original: str
+    pub hint: str
+    pub secret: bool
+}
+
+priv struct RawSegment {
+    pub text: str
+    pub ending: str
+}
+
+/// Splits text into physical lines while remembering each line ending
+/// (`\r\n`, `\n` or none for an unterminated last line).
+priv fn split_segments(text: str) -> Vec<RawSegment> {
+    let out: Vec<RawSegment> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\n' {
+            let content_end = i
+            let ending = "\n"
+            if content_end > start && text.byte(content_end - 1) == '\r' {
+                content_end = content_end - 1
+                ending = "\r\n"
+            }
+            out.push(RawSegment {
+                text: "${text[start..content_end]}",
+                ending: ending.clone(),
+            })
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < text.len() {
+        out.push(RawSegment {
+            text: "${text[start..text.len()]}",
+            ending: "",
+        })
+    }
+    out
+}
+
+/// Splits one line into `(key, value)`. Comments (`#`, `!`), blank lines and
+/// lines without a separator are not entries.
+priv fn split_entry(content: str) -> Option<(str, str)> {
+    let line = content.trim()
+    if line.is_empty() || line.starts_with("#") || line.starts_with("!") {
+        return Option<(str, str)>.None
+    }
+    let eq: Option<u64> = try { Option<u64>.Some(line.find("=")?) } catch { _e => Option<u64>.None }
+    let colon: Option<u64> = try { Option<u64>.Some(line.find(":")?) } catch { _e => Option<u64>.None }
+    let split_at: Option<u64> = match eq {
+        .Some(a) => match colon {
+            .Some(b) => if a < b { Option<u64>.Some(a) } else { Option<u64>.Some(b) },
+            .None => Option<u64>.Some(a),
+        },
+        .None => colon,
+    }
+    let .Some(index) = split_at else { return Option<(str, str)>.None }
+    let key = "${line[0..index]}".trim()
+    if key.is_empty() { return Option<(str, str)>.None }
+    let value = "${line[(index + 1)..line.len()]}".trim()
+    Option<(str, str)>.Some((key.clone(), value.clone()))
+}
+
+/// Parses `.properties` text into lines, preserving comments, blank lines and
+/// their original order.
+pub fn parse_properties(text: str) -> Vec<PropLine> {
+    let out: Vec<PropLine> = []
+    for seg in split_segments(text.clone()) {
+        let entry = split_entry(seg.text.clone())
+        match entry {
+            .Some(pair) => {
+                let (key, value) = pair
+                out.push(PropLine {
+                    raw: seg.text.clone(),
+                    key,
+                    value,
+                    is_entry: true,
+                })
+            }
+            .None => {
+                out.push(PropLine {
+                    raw: seg.text.clone(),
+                    key: "",
+                    value: "",
+                    is_entry: false,
+                })
+            }
+        }
+    }
+    out
+}
+
+/// Value of `key`, first entry wins. `#` and `!` comments are skipped.
+pub fn get_property(text: str, key: str) -> Option<str> {
+    for line in parse_properties(text.clone()) {
+        if line.is_entry && line.key == key {
+            return Option<str>.Some(line.value.clone())
+        }
+    }
+    Option<str>.None
+}
+
+/// Replaces every existing line for `key` (or appends one when the key is not
+/// present yet). Comments, blank lines, order and line endings stay intact.
+pub fn set_property(text: str, key: str, value: str) -> str {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let segments = split_segments(text.clone())
+    let out: Vec<RawSegment> = []
+    let replaced = false
+    for seg in segments {
+        let entry = split_entry(seg.text.clone())
+        let matches = match entry {
+            .Some(pair) => pair.0 == key,
+            .None => false,
+        }
+        if matches {
+            out.push(RawSegment {
+                text: "${key}=${value}",
+                ending: seg.ending.clone(),
+            })
+            replaced = true
+        } else {
+            out.push(RawSegment {
+                text: seg.text.clone(),
+                ending: seg.ending.clone(),
+            })
+        }
+    }
+    let result = ""
+    let n = out.len()
+    for i in 0..n {
+        let content = out[i].text.clone()
+        let ending = out[i].ending.clone()
+        if !replaced && i + 1 == n && ending.is_empty() {
+            result = "${result}${content}${eol}"
+        } else {
+            result = "${result}${content}${ending}"
+        }
+    }
+    if !replaced {
+        result = "${result}${key}=${value}${eol}"
+    }
+    result
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+priv fn parse_digits(text: str) -> Option<u64> {
+    if text.is_empty() { return Option<u64>.None }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return Option<u64>.None }
+    }
+    try { Option<u64>.Some(std.num.parse_u64(text)?) } catch { _e => Option<u64>.None }
+}
+
+pub fn validate_port(value: str) -> Option<str> {
+    let trimmed = value.trim()
+    match parse_digits(trimmed) {
+        .Some(port) => if port >= 1 && port <= 65535 { Option<str>.None } else { Option<str>.Some("must be a port number between 1 and 65535".clone()) },
+        .None => Option<str>.Some("must be a port number between 1 and 65535".clone()),
+    }
+}
+
+pub fn validate_non_negative_int(value: str) -> Option<str> {
+    let trimmed = value.trim()
+    match parse_digits(trimmed) {
+        .Some(_) => Option<str>.None,
+        .None => Option<str>.Some("must be a non-negative integer".clone()),
+    }
+}
+
+pub fn validate_enum(value: str, allowed: [str]) -> Option<str> {
+    let trimmed = value.trim()
+    for choice in allowed {
+        if trimmed == choice { return Option<str>.None }
+    }
+    let joined = std.text.join(allowed.to_vec(), ", ")
+    Option<str>.Some("must be one of: $joined".clone())
+}
+
+pub fn validate_bool(value: str) -> Option<str> {
+    let trimmed = value.trim()
+    if trimmed == "true" || trimmed == "false" {
+        Option<str>.None
+    } else {
+        Option<str>.Some("must be true or false".clone())
+    }
+}
+
+/// Validates one `key=value` pair. Returns `None` when valid, otherwise a
+/// short user-facing explanation. Empty values are allowed for optional keys
+/// (MOTD, passwords/secrets, unknown custom keys).
+pub fn validate_property(key: str, value: str) -> Option<str> {
+    if key.is_empty() { return Option<str>.Some("property key must not be empty".clone()) }
+    if key.contains("=") || key.contains(":") || key.contains("\n") || key.contains("\r") {
+        return Option<str>.Some("property key contains an invalid character".clone())
+    }
+    if value.contains("\n") || value.contains("\r") {
+        return Option<str>.Some("must not contain line breaks".clone())
+    }
+    let trimmed = value.trim()
+    match key {
+        "server-port" | "query.port" | "rcon.port" => validate_port(trimmed),
+        "max-players" | "view-distance" | "simulation-distance" | "spawn-protection" => validate_non_negative_int(trimmed),
+        "difficulty" => validate_enum(trimmed, ["peaceful", "easy", "normal", "hard"]),
+        "gamemode" => validate_enum(trimmed, ["survival", "creative", "adventure", "spectator"]),
+        "online-mode" | "white-list" | "enable-query" | "enable-rcon" | "enable-status"
+            | "allow-flight" | "hardcore" | "pvp" => validate_bool(trimmed),
+        "motd" => if value.len() <= 256 { Option<str>.None } else { Option<str>.Some("MOTD must be 256 characters or fewer".clone()) },
+        "level-name" => {
+            if trimmed.is_empty() || trimmed.contains("/") || trimmed.contains("\\") || trimmed == "." || trimmed == ".." {
+                Option<str>.Some("level name must be a single folder name without path separators".clone())
+            } else {
+                Option<str>.None
+            }
+        }
+        _ => Option<str>.None,
+    }
+}
+
+/// Validates every entry of a `.properties` document; comments are skipped.
+pub fn validate_properties_text(text: str) -> Option<str> {
+    for line in parse_properties(text.clone()) {
+        if !line.is_entry { continue }
+        if validate_property(line.key.clone(), line.value.clone()) is .Some(problem) {
+            return Option<str>.Some("${line.key}: $problem".clone())
+        }
+    }
+    Option<str>.None
+}
+
+// ---------------------------------------------------------------------------
+// Editor fields
+// ---------------------------------------------------------------------------
+
+/// The fixed set of the most important server.properties keys shown in the UI.
+/// `value` is the default, `secret` fields never preload the file value.
+pub fn editor_specs() -> Vec<PropField> {
+    let out: Vec<PropField> = []
+    out.push(PropField { key: "server-port".clone(), label: "Server port".clone(), value: "25565".clone(), original: "25565".clone(), hint: "1-65535; players connect to this TCP port".clone(), secret: false })
+    out.push(PropField { key: "max-players".clone(), label: "Max players".clone(), value: "20".clone(), original: "20".clone(), hint: "0 or more".clone(), secret: false })
+    out.push(PropField { key: "motd".clone(), label: "MOTD (server list message)".clone(), value: "A Minecraft Server".clone(), original: "A Minecraft Server".clone(), hint: "Up to 256 characters, single line".clone(), secret: false })
+    out.push(PropField { key: "difficulty".clone(), label: "Difficulty".clone(), value: "easy".clone(), original: "easy".clone(), hint: "peaceful, easy, normal or hard".clone(), secret: false })
+    out.push(PropField { key: "gamemode".clone(), label: "Default gamemode".clone(), value: "survival".clone(), original: "survival".clone(), hint: "survival, creative, adventure or spectator".clone(), secret: false })
+    out.push(PropField { key: "online-mode".clone(), label: "Online mode (Mojang authentication)".clone(), value: "true".clone(), original: "true".clone(), hint: "true or false".clone(), secret: false })
+    out.push(PropField { key: "white-list".clone(), label: "Whitelist".clone(), value: "false".clone(), original: "false".clone(), hint: "true or false".clone(), secret: false })
+    out.push(PropField { key: "view-distance".clone(), label: "View distance".clone(), value: "10".clone(), original: "10".clone(), hint: "0 or more chunks".clone(), secret: false })
+    out.push(PropField { key: "simulation-distance".clone(), label: "Simulation distance".clone(), value: "10".clone(), original: "10".clone(), hint: "0 or more chunks".clone(), secret: false })
+    out.push(PropField { key: "spawn-protection".clone(), label: "Spawn protection radius".clone(), value: "16".clone(), original: "16".clone(), hint: "0 or more blocks".clone(), secret: false })
+    out.push(PropField { key: "enable-query".clone(), label: "Enable query".clone(), value: "false".clone(), original: "false".clone(), hint: "true or false".clone(), secret: false })
+    out.push(PropField { key: "query.port".clone(), label: "Query port".clone(), value: "25565".clone(), original: "25565".clone(), hint: "1-65535".clone(), secret: false })
+    out.push(PropField { key: "enable-rcon".clone(), label: "Enable RCON".clone(), value: "false".clone(), original: "false".clone(), hint: "true or false".clone(), secret: false })
+    out.push(PropField { key: "rcon.port".clone(), label: "RCON port".clone(), value: "25575".clone(), original: "25575".clone(), hint: "1-65535".clone(), secret: false })
+    out.push(PropField { key: "rcon.password".clone(), label: "RCON password".clone(), value: "".clone(), original: "".clone(), hint: "Stored in plain text in server.properties; leave blank to keep the current password".clone(), secret: true })
+    out.push(PropField { key: "management-server-secret".clone(), label: "Management server secret".clone(), value: "".clone(), original: "".clone(), hint: "Stored in plain text in server.properties; leave blank to keep the current secret".clone(), secret: true })
+    out
+}
+
+/// Builds the editor fields from `.properties` text. Missing keys show their
+/// Minecraft defaults; secret fields always start empty (never preloaded).
+pub fn editor_fields(text: str) -> Vec<PropField> {
+    let out: Vec<PropField> = []
+    for spec in editor_specs() {
+        if spec.secret {
+            out.push(PropField {
+                key: spec.key.clone(),
+                label: spec.label.clone(),
+                value: "",
+                original: "",
+                hint: spec.hint.clone(),
+                secret: true,
+            })
+        } else {
+            let current: str = match get_property(text.clone(), spec.key.clone()) {
+                .Some(found) => found.clone(),
+                .None => spec.value.clone(),
+            }
+            out.push(PropField {
+                key: spec.key.clone(),
+                label: spec.label.clone(),
+                value: current.clone(),
+                original: current,
+                hint: spec.hint.clone(),
+                secret: false,
+            })
+        }
+    }
+    out
+}
+
+/// Applies every changed editor field to the original text. Unchanged fields
+/// are not rewritten, and an empty secret means "keep the current value".
+pub fn apply_property_edits(text: str, fields: [PropField]) -> str {
+    let result = text.clone()
+    for field in fields {
+        if field.secret {
+            if field.value.is_empty() { continue }
+            result = set_property(result.clone(), field.key.clone(), field.value.clone())
+        } else if field.value != field.original {
+            result = set_property(result.clone(), field.key.clone(), field.value.clone())
+        }
+    }
+    result
+}
+
+/// First validation error among the editor fields, if any.
+pub fn validate_fields(fields: [PropField]) -> Option<str> {
+    for field in fields {
+        if field.secret && field.value.is_empty() { continue }
+        if validate_property(field.key.clone(), field.value.clone()) is .Some(problem) {
+            return Option<str>.Some("${field.label} (${field.key}): $problem".clone())
+        }
+    }
+    Option<str>.None
+}
+
+/// Clears secrets and marks every field as saved after a successful write.
+pub fn mark_fields_saved(fields: [PropField]) -> Vec<PropField> {
+    let out: Vec<PropField> = []
+    for field in fields {
+        if field.secret {
+            out.push(PropField {
+                key: field.key.clone(),
+                label: field.label.clone(),
+                value: "",
+                original: "",
+                hint: field.hint.clone(),
+                secret: true,
+            })
+        } else {
+            out.push(PropField {
+                key: field.key.clone(),
+                label: field.label.clone(),
+                value: field.value.clone(),
+                original: field.value.clone(),
+                hint: field.hint.clone(),
+                secret: false,
+            })
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// File helpers (used by the worker)
+// ---------------------------------------------------------------------------
+
+/// `server.properties` inside a server folder.
+pub fn properties_path(root: str) -> str {
+    join_data_path(root, "server.properties")
+}
+
+/// Reads `server.properties` from a server directory. Returns `(text, exists)`.
+pub fn load_properties_file(directory: str) -> (str, bool) needs { std.sys.Fs } fails { Fail } {
+    let root = open_root(directory)?
+    let path = properties_path(root.clone())
+    if !path_exists(path.clone()) {
+        return ("", false)
+    }
+    if !is_file(path.clone()) {
+        fail failure("server.properties in the server folder is not a regular file.")
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fail failure("Could not read server.properties."),
+        std.Malformed { .. } => fail failure("server.properties is not valid UTF-8 text."),
+    }
+    (text, true)
+}
+
+/// Validates and atomically writes `server.properties`. An existing file is
+/// copied to `.bloodmc-properties-backup-<nanos>` first. Returns the backup
+/// path (empty when no previous file existed).
+pub fn save_properties_file(directory: str, text: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let root = open_root(directory)?
+    if validate_properties_text(text.clone()) is .Some(problem) {
+        fail failure("Invalid server.properties: $problem")
+    }
+    let path = properties_path(root.clone())
+    let backup_path = ""
+    if path_exists(path.clone()) {
+        if !is_file(path.clone()) {
+            fail failure("server.properties in the server folder is not a regular file.")
+        }
+        let stamp = unix_nanos()
+        let chosen = join_data_path(root.clone(), ".bloodmc-properties-backup-$stamp")
+        let counter: u64 = 0
+        while path_exists(chosen.clone()) {
+            counter += 1
+            chosen = join_data_path(root.clone(), ".bloodmc-properties-backup-$stamp-$counter")
+        }
+        try {
+            let _ = std.sys.Fs.copy_file(path.clone(), chosen.clone())?
+        } catch {
+            e => fail failure("Could not create the server.properties backup: $e")
+        }
+        backup_path = chosen.clone()
+    }
+    atomic_write_text(path.clone(), text)?
+    backup_path
+}

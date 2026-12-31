@@ -1,0 +1,241 @@
+namespace bloodmc
+
+test "IMP-20 properties parse get set preserve comments order and CRLF" {
+    let text = "#Minecraft server properties\n#comment\nserver-port=25565\nmotd=Hello\nwhite-list=false\n"
+    let lines = parse_properties(text.clone())
+    assert lines.len() == 5
+    assert !lines[0].is_entry
+    assert lines[0].raw == "#Minecraft server properties"
+    assert lines[2].is_entry
+    assert lines[2].key == "server-port"
+    assert lines[2].value == "25565"
+    assert (get_property(text.clone(), "motd") ?? "") == "Hello"
+    assert get_property(text.clone(), "missing").is_none()
+
+    let updated = set_property(text.clone(), "motd", "New MOTD")
+    assert updated.starts_with("#Minecraft server properties\n#comment\n")
+    assert updated.contains("motd=New MOTD\n")
+    assert !updated.contains("motd=Hello")
+    // Order is preserved: server-port still precedes motd.
+    let port_at = updated.find("server-port=") ?? 999
+    let motd_at = updated.find("motd=") ?? 0
+    assert port_at < motd_at
+
+    let added = set_property(updated.clone(), "max-players", "42")
+    assert added.ends_with("max-players=42\n")
+    assert (get_property(added.clone(), "max-players") ?? "") == "42"
+
+    let mixed = "# c\nfoo: bar\n! old\nlevel-name=world\n"
+    assert (get_property(mixed.clone(), "foo") ?? "") == "bar"
+    let changed = set_property(mixed.clone(), "level-name", "survival")
+    assert changed.contains("level-name=survival")
+    assert changed.starts_with("# c\nfoo: bar\n! old\n")
+    assert (get_property(changed.clone(), "foo") ?? "") == "bar"
+    // A comment line that looks like a key is never rewritten.
+    let comment_only = set_property("# motd=Old\nmotd=Old\n", "motd", "New")
+    assert comment_only == "# motd=Old\nmotd=New\n"
+
+    let crlf = "#header\r\nserver-port=25565\r\nmotd=Old\r\n"
+    assert set_property(crlf.clone(), "motd", "New") == "#header\r\nserver-port=25565\r\nmotd=New\r\n"
+    assert set_property(crlf.clone(), "max-players", "30") == "#header\r\nserver-port=25565\r\nmotd=Old\r\nmax-players=30\r\n"
+    assert (get_property(crlf.clone(), "server-port") ?? "") == "25565"
+    assert set_property("motd=Old", "motd", "New") == "motd=New"
+    assert set_property("motd=Old", "pvp", "true") == "motd=Old\npvp=true\n"
+    assert set_property("", "motd", "Fresh") == "motd=Fresh\n"
+}
+
+test "IMP-20 property validation accepts good values and rejects bad ones" {
+    assert validate_property("server-port", "25565").is_none()
+    assert validate_property("server-port", "1").is_none()
+    assert validate_property("server-port", "65535").is_none()
+    assert validate_property("server-port", "0").is_some()
+    assert validate_property("server-port", "65536").is_some()
+    assert validate_property("server-port", "abc").is_some()
+    assert validate_property("server-port", "-1").is_some()
+    assert validate_property("query.port", "25566").is_none()
+    assert validate_property("rcon.port", "0").is_some()
+    assert validate_property("rcon.port", "25575").is_none()
+
+    assert validate_property("max-players", "20").is_none()
+    assert validate_property("max-players", "0").is_none()
+    assert validate_property("max-players", "-2").is_some()
+    assert validate_property("view-distance", "10").is_none()
+    assert validate_property("simulation-distance", "12").is_none()
+    assert validate_property("spawn-protection", "16").is_none()
+    assert validate_property("spawn-protection", "x").is_some()
+
+    assert validate_property("difficulty", "peaceful").is_none()
+    assert validate_property("difficulty", "easy").is_none()
+    assert validate_property("difficulty", "normal").is_none()
+    assert validate_property("difficulty", "hard").is_none()
+    assert validate_property("difficulty", "nightmare").is_some()
+    assert validate_property("gamemode", "survival").is_none()
+    assert validate_property("gamemode", "creative").is_none()
+    assert validate_property("gamemode", "adventure").is_none()
+    assert validate_property("gamemode", "spectator").is_none()
+    assert validate_property("gamemode", "builder").is_some()
+
+    assert validate_property("online-mode", "true").is_none()
+    assert validate_property("white-list", "false").is_none()
+    assert validate_property("enable-query", "yes").is_some()
+    assert validate_property("enable-rcon", "FALSE").is_some()
+    assert validate_property("enable-status", "true").is_none()
+    assert validate_property("allow-flight", "false").is_none()
+    assert validate_property("hardcore", "true").is_none()
+    assert validate_property("pvp", "true").is_none()
+
+    assert validate_property("motd", "").is_none()
+    assert validate_property("motd", "A Minecraft Server").is_none()
+    let long = ""
+    for i in 0..256 { long = "${long}a" }
+    assert validate_property("motd", long.clone()).is_none()
+    assert validate_property("motd", "${long}a").is_some()
+    assert validate_property("motd", "line1\nline2").is_some()
+    assert validate_property("motd", "line1\rline2").is_some()
+
+    assert validate_property("level-name", "world").is_none()
+    assert validate_property("level-name", "../world").is_some()
+    assert validate_property("level-name", "a/b").is_some()
+    assert validate_property("level-name", "a\\b").is_some()
+    assert validate_property("level-name", "").is_some()
+
+    assert validate_property("rcon.password", "").is_none()
+    assert validate_property("rcon.password", "s3cret").is_none()
+    assert validate_property("management-server-secret", "").is_none()
+    assert validate_property("unknown-key", "value").is_none()
+    assert validate_property("unknown-key", "a\nb").is_some()
+
+    assert validate_properties_text("# c\nserver-port=25565\nmotd=Hi\n".clone()).is_none()
+    let bad = validate_properties_text("server-port=70000\n".clone())
+    assert bad.is_some()
+    let bad_msg = bad ?? ""
+    assert bad_msg.contains("server-port")
+}
+
+test "IMP-20 editor fields default missing keys and never preload secrets" {
+    let fields = editor_fields("server-port=25570\nrcon.password=topsecret\nmotd=Hello\n".clone())
+    let port = ""
+    let motd = ""
+    let rcon = "unset"
+    let query = ""
+    for field in fields {
+        if field.key == "server-port" { port = field.value.clone() }
+        if field.key == "motd" { motd = field.value.clone() }
+        if field.key == "rcon.password" { rcon = field.value.clone() }
+        if field.key == "query.port" { query = field.value.clone() }
+    }
+    assert port == "25570"
+    assert motd == "Hello"
+    assert rcon == ""
+    assert query == "25565"
+    let original = "server-port=25570\nrcon.password=topsecret\nmotd=Hello\n"
+    let unchanged = apply_property_edits(original.clone(), fields.view_of())
+    assert unchanged == original
+
+    let bad_fields = editor_fields("".clone())
+    bad_fields[0].value = "70000".clone()
+    let problem = validate_fields(bad_fields.view_of())
+    assert problem.is_some()
+    assert (problem ?? "").contains("Server port")
+}
+
+test "IMP-20 properties editor loads validates and saves state" {
+    let s = State {}
+    let opened = handle(mut s, Msg.ToggleProperties { directory: "G:/srv".clone() })
+    let loading = match opened {
+        .Some(.LoadProperties { directory }) => directory == "G:/srv",
+        _ => false,
+    }
+    assert loading
+    assert s.properties_open
+    assert s.properties_loading
+    apply(mut s, Done.PropertiesLoaded { directory: "G:/srv".clone(), text: "# c\nmotd=Old\n".clone(), exists: true, error: "".clone() })
+    assert !s.properties_loading
+    let motd_index: Option<u64> = .None
+    for i in 0..s.properties_fields.len() {
+        if s.properties_fields[i].key == "motd" { motd_index = .Some(i) }
+    }
+    let .Some(index) = motd_index else { assert false; return }
+    assert s.properties_fields[index].value == "Old"
+
+    assert handle(mut s, Msg.PropertiesInput { key: "motd".clone(), value: "bad\nvalue".clone() }).is_none()
+    assert handle(mut s, Msg.SaveProperties).is_none()
+    assert !s.properties_error.is_empty()
+    assert s.properties_text == "# c\nmotd=Old\n"
+
+    assert handle(mut s, Msg.PropertiesInput { key: "motd".clone(), value: "New MOTD".clone() }).is_none()
+    assert s.properties_error.is_empty()
+    let saving = handle(mut s, Msg.SaveProperties)
+    let text_ok = match saving {
+        .Some(.SaveProperties { directory, text }) => directory == "G:/srv" && text.contains("motd=New MOTD") && text.contains("# c"),
+        _ => false,
+    }
+    assert text_ok
+    assert s.properties_saving
+    assert s.properties_pending_text.contains("motd=New MOTD")
+
+    apply(mut s, Done.PropertiesSaved { directory: "G:/srv".clone(), backup_path: "G:/srv/.bloodmc-properties-backup-1".clone(), error: "".clone() })
+    assert !s.properties_saving
+    assert s.properties_text.contains("motd=New MOTD")
+    assert s.properties_message.contains("Restart")
+    assert s.properties_fields[index].value == "New MOTD"
+    assert s.properties_fields[index].original == "New MOTD"
+
+    assert handle(mut s, Msg.SaveProperties).is_none()
+    assert s.properties_message.contains("No changes")
+
+    let reveal = handle(mut s, Msg.RevealProperties)
+    let reveal_ok = match reveal {
+        .Some(.RevealProperties { directory }) => directory == "G:/srv",
+        _ => false,
+    }
+    assert reveal_ok
+    apply(mut s, Done.PropertiesRevealed { error: "denied".clone() })
+    assert s.properties_message.contains("Could not reveal")
+
+    assert handle(mut s, Msg.ToggleProperties { directory: "G:/srv".clone() }).is_none()
+    assert !s.properties_open
+}
+
+test "IMP-20 saving server.properties keeps a backup and rejects invalid text" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("srv")?
+        let (missing_text, missing_exists) = load_properties_file("srv".clone())?
+        assert missing_text == ""
+        assert !missing_exists
+
+        std.sys.write_text("srv/server.properties".clone(), "motd=Old\n".clone())?
+        let (loaded_text, loaded_exists) = load_properties_file("srv".clone())?
+        assert loaded_exists
+        assert loaded_text == "motd=Old\n"
+
+        let backup = save_properties_file("srv".clone(), "motd=New\n".clone())?
+        assert !backup.is_empty()
+        assert std.sys.Fs.read_text("srv/server.properties".clone())? == "motd=New\n"
+        assert std.sys.Fs.read_text(backup.clone())? == "motd=Old\n"
+        let backups: u64 = 0
+        for name in list_names("srv".clone())? {
+            if name.starts_with(".bloodmc-properties-backup-") { backups += 1 }
+        }
+        assert backups == 1
+
+        // Invalid text is rejected before any file change or backup.
+        let rejected = try {
+            let _ = save_properties_file("srv".clone(), "server-port=70000\n".clone())?
+            false
+        } catch { Fail { .. } => true }
+        assert rejected
+        assert std.sys.Fs.read_text("srv/server.properties".clone())? == "motd=New\n"
+        let backups_after: u64 = 0
+        for name in list_names("srv".clone())? {
+            if name.starts_with(".bloodmc-properties-backup-") { backups_after += 1 }
+        }
+        assert backups_after == 1
+
+        // A new file is created without a backup.
+        std.sys.Fs.make_dir_all("fresh")?
+        let no_backup = save_properties_file("fresh".clone(), "motd=Fresh\n".clone())?
+        assert no_backup.is_empty()
+        assert std.sys.Fs.read_text("fresh/server.properties".clone())? == "motd=Fresh\n"
+    }
+}

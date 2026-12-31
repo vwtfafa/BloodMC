@@ -728,6 +728,62 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
                 server_name: s.backups_server_name.clone(),
             })
         }
+        .ToggleProperties { directory } => {
+            if s.properties_loading || s.properties_saving { return .None }
+            if s.properties_open && s.properties_directory == directory {
+                s.properties_open = false
+                s.properties_error = ""
+                return .None
+            }
+            s.properties_directory = directory.clone()
+            s.properties_open = true
+            s.properties_loading = true
+            s.properties_exists = false
+            s.properties_text = ""
+            s.properties_pending_text = ""
+            s.properties_fields = []
+            s.properties_error = ""
+            s.properties_message = "Loading server.properties..."
+            return .Some(.LoadProperties { directory })
+        }
+        .PropertiesInput { key, value } => {
+            for i in 0..s.properties_fields.len() {
+                if s.properties_fields[i].key == key {
+                    s.properties_fields[i].value = value.clone()
+                }
+            }
+            s.properties_error = ""
+        }
+        .SaveProperties => {
+            if s.properties_loading || s.properties_saving { return .None }
+            if s.properties_directory.is_empty() {
+                s.properties_message = "Open server.properties for a server first."
+                return .None
+            }
+            if validate_fields(s.properties_fields.view_of()) is .Some(problem) {
+                s.properties_error = problem.clone()
+                s.properties_message = "Fix the validation error before saving: $problem"
+                return .None
+            }
+            let next = apply_property_edits(s.properties_text.clone(), s.properties_fields.view_of())
+            if next == s.properties_text {
+                s.properties_error = ""
+                s.properties_message = "No changes to save. Restart the server for changes to apply."
+                return .None
+            }
+            s.properties_saving = true
+            s.properties_error = ""
+            s.properties_pending_text = next.clone()
+            s.properties_message = "Saving server.properties atomically (keeping a backup copy)..."
+            return .Some(.SaveProperties { directory: s.properties_directory.clone(), text: next })
+        }
+        .RevealProperties => {
+            if s.properties_directory.is_empty() {
+                s.properties_message = "Open server.properties for a server first."
+                return .None
+            }
+            return .Some(.RevealProperties { directory: s.properties_directory.clone() })
+        }
         .AskRestore { path, file_name } => {
             if s.backups_loading { return .None }
             s.restore_path = path
@@ -1373,6 +1429,51 @@ pub fn apply(mut s: State, move done: Done) {
                 s.backups_message = "Opened the backup folder in the file manager."
             } else {
                 s.backups_message = "Could not open the backup folder: $error"
+            }
+        }
+        .PropertiesLoaded { directory, text, exists, error } => {
+            s.properties_loading = false
+            if directory != s.properties_directory { return }
+            if !error.is_empty() {
+                s.properties_fields = []
+                s.properties_text = ""
+                s.properties_message = "Could not load server.properties: $error"
+                return
+            }
+            s.properties_text = text.clone()
+            s.properties_exists = exists
+            s.properties_fields = editor_fields(text)
+            s.properties_error = ""
+            s.properties_message = if exists {
+                "Loaded server.properties. Saving is atomic and keeps a .bloodmc-properties-backup copy."
+            } else {
+                "server.properties does not exist yet (Paper creates it on first start). Adjust fields and save to create it."
+            }
+        }
+        .PropertiesSaved { directory, backup_path, error } => {
+            s.properties_saving = false
+            if directory != s.properties_directory { return }
+            if error.is_empty() {
+                s.properties_text = s.properties_pending_text.clone()
+                s.properties_pending_text = ""
+                s.properties_exists = true
+                s.properties_fields = mark_fields_saved(s.properties_fields.view_of())
+                s.properties_error = ""
+                s.properties_message = if backup_path.is_empty() {
+                    "Saved server.properties atomically. Restart the server for changes to apply."
+                } else {
+                    "Saved server.properties atomically. Previous file backed up to $backup_path. Restart the server for changes to apply."
+                }
+            } else {
+                s.properties_pending_text = ""
+                s.properties_message = "Could not save server.properties: $error"
+            }
+        }
+        .PropertiesRevealed { error } => {
+            if error.is_empty() {
+                s.properties_message = "Revealed server.properties in the file manager."
+            } else {
+                s.properties_message = "Could not reveal server.properties: $error"
             }
         }
         .BackupRestored { server_id, backups, error } => {

@@ -27,6 +27,36 @@ priv fn open_folder(folder: str) needs { std.sys.Process } fails { Fail } {
     }
 }
 
+/// Reveals a file in the desktop file manager (best-effort). On Windows
+/// Explorer gets `/select,<file>`; other systems open the parent folder.
+priv fn reveal_file(path: str, folder: str) needs { std.sys.Process } fails { Fail } {
+    if !(std.os.target() is .Windows) {
+        open_folder(folder)?
+        return
+    }
+    let cmd = std.sys.command("explorer.exe")
+    cmd.args.push("/select,${path}")
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    let child = try {
+        std.sys.spawn_io(cmd, options)?
+    } catch { _e => fail failure("Could not start the file manager for '$path'.") }
+    match std.sys.IoChild.detach(move child) {
+        .Ok { value: _ } => {}
+        .Err { error } => {
+            let std.sys.IoDetachError { child: orphan, error: _ } = move error
+            std.sys.IoChild.abort(move orphan)
+            fail failure("Could not reveal '$path' in the file manager.")
+        }
+    }
+}
+
 /// Creates `folder` if needed and verifies that a file can be written and removed there.
 /// Every failure (missing permissions, read-only media, ...) yields `false`.
 pub fn probe_writable(folder: str) -> bool needs { std.sys.Fs } {
@@ -410,6 +440,28 @@ pub fn run_job(
             }
             .BackupFolderOpened { server_id, error }
         }
+        .LoadProperties { directory } => try {
+            let (text, exists) = load_properties_file(directory.clone())?
+            .PropertiesLoaded { directory, text, exists, error: "" }
+        } catch { Fail { msg } =>
+            .PropertiesLoaded { directory, text: "", exists: false, error: msg }
+        }
+        .SaveProperties { directory, text } => try {
+            let backup_path = save_properties_file(directory.clone(), text)?
+            .PropertiesSaved { directory, backup_path, error: "" }
+        } catch { Fail { msg } =>
+            .PropertiesSaved { directory, backup_path: "", error: msg }
+        }
+        .RevealProperties { directory } => try {
+            let root = open_root(directory)?
+            let path = properties_path(root.clone())
+            if path_exists(path.clone()) {
+                reveal_file(path, root)?
+            } else {
+                open_folder(root)?
+            }
+            .PropertiesRevealed { error: "" }
+        } catch { Fail { msg } => .PropertiesRevealed { error: msg } }
         .RestoreBackup { server_id, server_name, directory, backup_path } => {
             let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
             let error = try {

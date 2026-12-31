@@ -309,6 +309,67 @@ priv fn metadata_panel(mut v: ui.View<Msg>, found: ServerMetadata, loading: bool
     }
 }
 
+/// IMP-20: inline server.properties editor with validation, atomic save and
+/// a backup copy. Secrets are never preloaded into the fields.
+priv fn properties_editor(s: State, directory: str, mut v: ui.View<Msg>) {
+    let box_bg = fill(mut v, 0x241a20)
+    v.col("properties-editor", card(box_bg, 12.0, 8.0)) { mut v =>
+        label(mut v, "title", "server.properties", 0xffd5dc, 14.0)
+        para(mut v, "intro", "Edit the most important server settings. Saving writes atomically and keeps a .bloodmc-properties-backup-* copy of the previous file. Restart the server for changes to apply.", 0xa6a9ba, 12.0, 100)
+        if s.properties_loading {
+            label(mut v, "loading", "Loading server.properties...", 0xe4c17a, 12.0)
+        } else {
+            v.scroll("properties-fields", ui.Box { h: .Fixed { pt: 420.0 }, gap: 8.0 }) { mut v =>
+                for i in 0..s.properties_fields.len() {
+                    let key_i = s.properties_fields[i].key.clone()
+                    let label_i = s.properties_fields[i].label.clone()
+                    let value_i = s.properties_fields[i].value.clone()
+                    let hint_i = s.properties_fields[i].hint.clone()
+                    let secret_i = s.properties_fields[i].secret
+                    let error_i: Option<str> = if secret_i && value_i.is_empty() {
+                        Option<str>.None
+                    } else {
+                        validate_property(key_i.clone(), value_i.clone())
+                    }
+                    v.col_ix(i, ui.Box { gap: 2.0, w: .Fixed { pt: 540.0 } }) { mut v =>
+                        label(mut v, "label", "${label_i}  (${key_i})", 0xd8d9e2, 12.0)
+                        let hint_text: str = if secret_i {
+                            "Leave blank to keep the current value".clone()
+                        } else {
+                            hint_i.clone()
+                        }
+                        input(mut v, "input", hint_text, value_i.clone(), { move value => Msg.PropertiesInput { key: key_i.clone(), value } })
+                        if !hint_i.is_empty() {
+                            label(mut v, "hint", hint_i, 0x777b8e, 11.0)
+                        }
+                        if secret_i && !value_i.is_empty() {
+                            label(mut v, "secret-warning", "Minecraft stores this value in plain text in server.properties; it is cleared from the editor after saving.", 0xe4c17a, 11.0)
+                        }
+                        if error_i is .Some(problem) {
+                            label(mut v, "error", problem, 0xffa8b5, 11.0)
+                        }
+                    }
+                }
+            }
+            if !s.properties_error.is_empty() {
+                para(mut v, "validation", "Validation: ${s.properties_error}", 0xffa8b5, 12.0, 100)
+            }
+            para(mut v, "message", s.properties_message, 0xa6a9ba, 12.0, 100)
+            v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+                let primary = accent(mut v)
+                v.button_styled("save-properties", if s.properties_saving { "Saving..." } else { "Save server.properties" }, primary, Msg.SaveProperties)
+                let secondary = quiet(mut v)
+                v.button_styled("reveal-properties", "Reveal file", secondary, Msg.RevealProperties)
+                if s.console_running && s.console_directory == directory {
+                    let restart = green(mut v)
+                    v.button_styled("restart-console", "Restart via Console", restart, Msg.Nav { page: .Console })
+                }
+            }
+            label(mut v, "restart-note", "Restart the server for changes to apply.", 0xe4c17a, 12.0)
+        }
+    }
+}
+
 priv fn servers_page(s: State, mut v: ui.View<Msg>) {
     let panel = surface(mut v, 0x1d171b, 0x453039)
     v.col("panel", card(panel, 16.0, 16.0)) { mut v =>
@@ -338,6 +399,14 @@ priv fn servers_page(s: State, mut v: ui.View<Msg>) {
                 v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
                     let scan_style = quiet(mut v)
                     v.button_styled("scan-server", if s.paper_loading { "Scanning..." } else { "Scan & detect metadata" }, scan_style, Msg.ScanServer { directory: s.servers[i].directory.clone() })
+                    let properties_style = quiet(mut v)
+                    let properties_open_here = s.properties_open && s.properties_directory == s.servers[i].directory
+                    v.button_styled(
+                        "server-properties",
+                        if properties_open_here { "server.properties (open)" } else { "server.properties" },
+                        properties_style,
+                        Msg.ToggleProperties { directory: s.servers[i].directory.clone() },
+                    )
                     let rename_style = quiet(mut v)
                     v.button_styled("rename", "Rename", rename_style, Msg.BeginRenameServer { id: s.servers[i].id })
                     let dup_style = quiet(mut v)
@@ -406,6 +475,10 @@ priv fn servers_page(s: State, mut v: ui.View<Msg>) {
                     if s.metadata is .Some(found) {
                         metadata_panel(mut v, found.clone(), s.paper_loading, s.update_confirmed_stopped)
                     }
+                }
+                let properties_for_this: bool = s.properties_open && s.properties_directory == s.servers[i].directory
+                if properties_for_this {
+                    properties_editor(s, s.servers[i].directory.clone(), mut v)
                 }
             }
         }
