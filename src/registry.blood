@@ -232,6 +232,24 @@ pub fn duplicate_server_at(path: str, id: u64) -> Registry needs { std.sys.Fs } 
     registry
 }
 
+/// Delete guard: deleting a folder must not take another profile's server or
+/// BloodMC's own data (registry, backups) with it.
+pub fn ensure_folder_not_shared(registry: Registry, id: u64, directory: str, data_dir: str) needs { std.sys.Fs } fails { Fail } {
+    let key = canonical_existing_key(directory)
+    let inside = "$key/"
+    for profile in registry.servers {
+        if profile.id == id { continue }
+        let other = canonical_existing_key(profile.directory)
+        if other == key || other.starts_with(inside) {
+            fail failure("The profile '${profile.name}' uses the same folder or a folder inside it. Remove this profile and keep the files, or remove the other profile first.")
+        }
+    }
+    let data_key = canonical_existing_key(data_dir)
+    if data_key == key || data_key.starts_with(inside) {
+        fail failure("This folder contains BloodMC's own data (profiles and backups), so its files cannot be deleted from here.")
+    }
+}
+
 /// Typed confirmation for deleting profile files: exact profile name.
 pub fn delete_confirms(name: str, typed: str) -> bool {
     let expected = name.trim()

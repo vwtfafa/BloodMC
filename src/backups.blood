@@ -398,10 +398,10 @@ pub fn create_backup(
 
     let blob = zip.Archive.to_bytes(archive)
     try {
-        std.sys.Fs.write(target, blob)?
+        // Atomic: a crash or full disk must not leave a truncated ZIP in the list.
+        std.sys.Fs.write_atomic(target, blob.view_of())?
     } catch {
         e => {
-            discard_file(target)
             fail failure("Could not write the backup ZIP '$target': $e")
         }
     }

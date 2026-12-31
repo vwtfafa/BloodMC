@@ -205,6 +205,8 @@ pub fn run_job(
                 ensure_server_not_live(mut manager, profile.directory.clone())?
                 // Gate 2/3: typed confirmation + never a drive/system root.
                 validate_delete_request(profile.name.clone(), profile.directory.clone(), confirm_name.clone())?
+                // Gate 4: never take another profile or BloodMC's data along.
+                ensure_folder_not_shared(registry.clone(), id, profile.directory.clone(), dir)?
                 if path_exists(profile.directory.clone()) {
                     try {
                         std.sys.Fs.remove_tree(profile.directory.clone())?
@@ -225,6 +227,7 @@ pub fn run_job(
             .ServerScanned { directory: directory.clone(), metadata: .Some(metadata), error: "" }
         } catch { Fail { msg } => .ServerScanned { directory: directory.clone(), metadata: .None, error: msg } }
         .UpdatePaper { directory, version, build, jar } => try {
+            ensure_server_not_live(mut manager, directory)?
             let updated = update_server_jar(version, build, jar, directory)?
             let metadata = try { Option<ServerMetadata>.Some(scan_server(directory)?) } catch { Fail { .. } => Option<ServerMetadata>.None }
             .PaperUpdated { build: updated.id, metadata, error: "" }
@@ -240,6 +243,7 @@ pub fn run_job(
             .Searched { projects: search_modrinth(query, kind)?, error: "" }
         } catch { Fail { msg } => .Searched { projects: [], error: msg } }
         .Install { directory, project_id, kind, world } => try {
+            ensure_server_not_live(mut manager, directory)?
             let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.")?
             let target: Option<str> = if kind == .Datapack { .Some(world.clone()) } else { .None }
             let warning = install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target, cancel)?
@@ -250,6 +254,7 @@ pub fn run_job(
             .Checked { directory: directory.clone(), items: check_updates(directory, metadata.minecraft_version.clone(), loader_for(metadata.server_type), cancel)?, error: "" }
         } catch { Fail { msg } => .Checked { directory: directory.clone(), items: [], error: msg } }
         .UpdateContent { directory, ids } => try {
+            ensure_server_not_live(mut manager, directory)?
             let metadata = server_target(directory, "Identify it before updating.")?
             let count = update_many(directory, ids.view_of(), metadata.minecraft_version.clone(), loader_for(metadata.server_type), cancel)?
             .ContentUpdated { directory: directory.clone(), count, items: inventory(directory)?, error: "" }
@@ -284,6 +289,8 @@ pub fn run_job(
         .CreateBackup { server_id, server_name, directory, label } => {
             let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
             try {
+                // A running server writes world files while they are being zipped.
+                ensure_server_not_live(mut manager, directory)?
                 let info = create_backup(directory, folder, label, cancel)?
                 .BackupCreated { server_id, backups: list_backups(folder), backup_path: info.path, error: "" }
             } catch { Fail { msg } =>
@@ -294,7 +301,7 @@ pub fn run_job(
             let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
             let error = try {
                 // Gate 1: BloodMC must not still own a live child for this server.
-                ensure_server_stopped(manager, directory)?
+                ensure_server_not_live(mut manager, directory)?
                 // Gate 2: the archive must be the managed backup folder, not an arbitrary path.
                 ensure_backup_within_folder(folder, backup_path)?
                 restore_backup(directory, backup_path, cancel)?

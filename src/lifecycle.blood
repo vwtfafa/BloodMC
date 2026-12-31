@@ -421,25 +421,30 @@ pub fn stop_server(mut m: ServerManager, directory: str, force: bool, timeout_s:
 }
 
 /// Best-effort cleanup when the worker thread shuts down with the application.
-/// Consumes the manager (and every linear child handle). At most the first two
-/// servers get a graceful `stop` (3 s each); the rest are aborted immediately so
-/// closing the window never blocks for minutes (IMP-09).
-pub fn shutdown_all(move m: ServerManager) needs { std.sys.Process } {
+/// Consumes the manager (and every linear child handle). Every server gets
+/// `stop` first, so they all save in parallel; they then share one bounded
+/// deadline before whatever is still running is killed (IMP-09).
+pub fn shutdown_all(move m: ServerManager) needs { std.sys.Process, std.sys.Clock } {
     let ServerManager { running, exits: _, logs: _ } = m
-    // Count graceful attempts across the sequential drain (first two only).
-    let seen = std.sync.Atomic.new<u64>(0u64)
-    std.Vec.drain_with(move running) { move rs =>
-        let index = seen.load(std.sync.Ordering.Relaxed)
-        seen.store(index + 1u64, std.sync.Ordering.Relaxed)
-        if !rs.exited && index < 2u64 {
+    for i in 0..running.len() {
+        if !running[i].exited {
             let payload = "stop\n"
             let data: [u8] = payload
-            let _ = try { std.sys.IoChild.write_all(mut rs.child, data)? } catch { _e => {} }
-            let _ = try { let _ = std.sys.IoChild.wait_within(mut rs.child, 3_000_000_000)? } catch { _e => {} }
+            let _ = try { std.sys.IoChild.write_all(mut running[i].child, data)? } catch { _e => {} }
+        }
+    }
+    let deadline = unix_nanos().to_u64() + SHUTDOWN_GRACE_NS
+    std.Vec.drain_with(move running) { move rs =>
+        let now = unix_nanos().to_u64()
+        if !rs.exited && now < deadline {
+            let _ = try { let _ = std.sys.IoChild.wait_within(mut rs.child, deadline - now)? } catch { _e => {} }
         }
         std.sys.IoChild.abort(move rs.child)
     }
 }
+
+/// Shared time all servers get to save and exit when the window is closed.
+pub const SHUTDOWN_GRACE_NS: u64 = 30_000_000_000
 
 /// Number of complete console lines retained per server (the UI ring).
 pub const CONSOLE_RING_LINES: u64 = 200

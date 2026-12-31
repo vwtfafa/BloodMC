@@ -176,11 +176,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
                 },
             )
             // Shutdown sequence: signal cancellation, close the job channel, then
-            // wait a bounded time (~8 s) for the worker to wind down gracefully.
+            // wait a bounded time (~35 s) for the worker to wind down gracefully.
             cancel.store(true, std.sync.Ordering.Release)
             jobs.close()
             let waited_ms: u64 = 0
-            while !worker.is_finished() && waited_ms < 8000 {
+            while !worker.is_finished() && waited_ms < 35000 {
                 let slept = try {
                     let _ = std.tasks.sleep(std.time.millis(20))?
                     true

@@ -1,0 +1,46 @@
+namespace bloodmc
+
+test "deleting files is refused when another profile or BloodMC data lives in the folder" {
+    provide { std.sys.MemFs } {
+        let registry = Registry {
+            servers: [
+                ServerProfile { id: 1, name: "Survival", directory: "/nowhere/survival" },
+                ServerProfile { id: 2, name: "Survival copy", directory: "/nowhere/survival/" },
+                ServerProfile { id: 3, name: "Lobby", directory: "/nowhere/lobby" },
+                ServerProfile { id: 4, name: "Nested", directory: "/nowhere/network/hub" },
+            ],
+            next_id: 5,
+        }
+        assert delete_refused(registry.clone(), 1, "/nowhere/survival", "/nowhere/data")
+        assert delete_refused(registry.clone(), 9, "/nowhere/network", "/nowhere/data")
+        assert delete_refused(registry.clone(), 3, "/nowhere/lobby", "/nowhere/lobby/.bloodmc")
+        assert !delete_refused(registry.clone(), 3, "/nowhere/lobby", "/nowhere/data")
+    }
+}
+
+fn delete_refused(registry: Registry, id: u64, directory: str, data_dir: str) -> bool needs { std.sys.Fs } {
+    try {
+        ensure_folder_not_shared(registry, id, directory, data_dir)?
+        false
+    } catch { Fail { .. } => true }
+}
+
+test "pre-releases sort below their release and are valid versions" {
+    assert compare_versions("1.21.11-pre5", "1.21.11-rc1") == Ordering.Less
+    assert compare_versions("1.21.11-rc1", "1.21.11-rc2") == Ordering.Less
+    assert compare_versions("1.21.11-rc2", "1.21.11") == Ordering.Less
+    assert compare_versions("1.21.11-rc1", "1.21.10") == Ordering.Greater
+    assert version_ok("1.21.11")
+    assert version_ok("1.21.11-rc1")
+    assert version_ok("1.21.11-pre5")
+    assert !version_ok("1.21.11-")
+    assert !version_ok("1.21-../x")
+    assert !version_ok("-rc1")
+}
+
+fn version_ok(version: str) -> bool {
+    try {
+        validate_version(version)?
+        true
+    } catch { Fail { .. } => false }
+}

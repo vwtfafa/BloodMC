@@ -15,11 +15,39 @@ pub struct PaperBuild {
 pub fn is_stable(build: PaperBuild) -> bool { lower(build.channel) == "stable" }
 
 pub fn validate_version(version: str) fails { Fail } {
-    if version.is_empty() { fail failure("Invalid Minecraft version.") }
-    for i in 0..version.len() {
-        let c = version.byte(i)
-        if !((c >= '0' && c <= '9') || c == '.') { fail failure("Invalid Minecraft version.") }
+    let (base, suffix) = split_version(version)
+    if base.is_empty() || !only_digits_and_dots(base) { fail failure("Invalid Minecraft version.") }
+    if version.len() > base.len() && pre_release_number(suffix, "pre").is_none() && pre_release_number(suffix, "rc").is_none() {
+        fail failure("Invalid Minecraft version.")
     }
+}
+
+priv fn only_digits_and_dots(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || c == '.') { return false }
+    }
+    true
+}
+
+/// `"1.21.11-rc1"` becomes `("1.21.11", "rc1")`.
+priv fn split_version(version: str) -> (str, str) {
+    for i in 0..version.len() {
+        if version.byte(i) == '-' { return ("${version[0..i]}", "${version[(i + 1)..version.len()]}") }
+    }
+    (version.clone(), "")
+}
+
+priv fn pre_release_number(suffix: str, tag: str) -> Option<u64> {
+    if !suffix.starts_with(tag) { return .None }
+    try { Option<u64>.Some(std.num.parse_u64("${suffix[tag.len()..suffix.len()]}")?) } catch { _e => Option<u64>.None }
+}
+
+/// Order within one version number: pre-releases, then release candidates, then the release.
+priv fn release_rank(suffix: str) -> (u64, u64) {
+    if pre_release_number(suffix, "pre") is .Some(n) { return (0, n) }
+    if pre_release_number(suffix, "rc") is .Some(n) { return (1, n) }
+    (2, 0)
 }
 
 /// The numeric parts of a dotted version; other parts are ignored.
@@ -32,14 +60,22 @@ pub fn version_parts(version: str) -> Vec<u64> {
 }
 
 pub fn compare_versions(left: str, right: str) -> Ordering {
-    let a = version_parts(left)
-    let b = version_parts(right)
+    let (left_base, left_suffix) = split_version(left)
+    let (right_base, right_suffix) = split_version(right)
+    let a = version_parts(left_base)
+    let b = version_parts(right_base)
     let shared = std.num.min(a.len(), b.len())
     for i in 0..shared {
         if a[i] < b[i] { return Ordering.Less }
         if a[i] > b[i] { return Ordering.Greater }
     }
-    if a.len() < b.len() { Ordering.Less } else if a.len() > b.len() { Ordering.Greater } else { Ordering.Equal }
+    if a.len() < b.len() { return Ordering.Less }
+    if a.len() > b.len() { return Ordering.Greater }
+    let (left_stage, left_number) = release_rank(left_suffix)
+    let (right_stage, right_number) = release_rank(right_suffix)
+    if left_stage < right_stage { return Ordering.Less }
+    if left_stage > right_stage { return Ordering.Greater }
+    if left_number < right_number { Ordering.Less } else if left_number > right_number { Ordering.Greater } else { Ordering.Equal }
 }
 
 pub fn parse_versions(text: str) -> Vec<str> fails { Fail } {
