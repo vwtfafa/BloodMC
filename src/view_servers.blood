@@ -1,0 +1,532 @@
+namespace bloodmc
+
+// ---- Servers --------------------------------------------------------------
+
+priv fn version_picker(s: State, mut v: ui.View<Msg>) {
+    v.col("version", ui.Box { gap: 6.0 }) { mut v =>
+        eyebrow(mut v, "label", "MINECRAFT VERSION")
+        let current: str = s.selected_version.clone() ?? "Select a version"
+        let arrow = if s.version_menu_open { "▴" } else { "▾" }
+        let closed = dropdown_style(mut v)
+        v.button_box("dropdown", "$current  $arrow", .Fill, .Hug, closed, Msg.ToggleVersionMenu)
+        if s.version_menu_open {
+            let menu = v.style(ui.Style {
+                bg: .Some(rgb(C_CARD)),
+                border: .Some(rgb(C_BORDER_STRONG)),
+                border_w: 1.0,
+                radius: 10.0,
+            })
+            if s.versions.is_empty() {
+                v.col("none", ui.Box { style: menu, gap: 0.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    label(mut v, "text", "No Paper versions loaded yet.", C_MUTED, 12.5)
+                }
+            } else {
+                v.scroll("menu", ui.Box { style: menu, h: .Fixed { pt: 200.0 }, gap: 4.0, pad: ui.Insets.all(6.0) }) { mut v =>
+                    for i in 0..s.versions.len() {
+                        let chosen = match s.selected_version {
+                            .Some(name) => name == s.versions[i]
+                            .None => false
+                        }
+                        v.row_ix(i, ui.Box {}) { mut v =>
+                            let style = if chosen { chip_selected(mut v) } else { item_button_idle(mut v) }
+                            v.button_box("pick", s.versions[i], .Fill, .Hug, style, Msg.PickVersion { version: s.versions[i].clone() })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn create_form(s: State, mut v: ui.View<Msg>) {
+    let inset = inset_style(mut v)
+    v.col("create", ui.Box { style: inset, gap: 14.0, pad: ui.Insets.all(18.0) }) { mut v =>
+        v.col("intro", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "Create a new Paper server", C_TEXT, 15.0)
+            para(
+                mut v,
+                "text",
+                "Downloads and verifies a Paper build into an empty folder, creates eula.txt with eula=false and registers the profile.",
+                C_MUTED,
+                12.5,
+                100,
+            )
+        }
+        field_group(mut v, "name", "SERVER NAME", "e.g. Survival", s.create_name, { move value => Msg.CreateName { value } })
+        folder_row(
+            mut v,
+            "target",
+            "TARGET FOLDER",
+            "C:\\Servers\\Survival",
+            s.create_directory,
+            { move value => Msg.CreateDirectory { value } },
+            Msg.ChooseCreate,
+        )
+        divider(mut v, "paper-divider")
+        v.row("load", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("lead", ui.Box { gap: 2.0 }) { mut v =>
+                eyebrow(mut v, "label", "PAPER BUILD")
+                label(mut v, "source", "Official version list from fill.papermc.io", C_MUTED, 12.0)
+            }
+            let secondary = btn_secondary(mut v)
+            v.button_styled(
+                "versions",
+                if s.paper_loading { "Loading Paper data..." } else { "Load Paper versions" },
+                secondary,
+                Msg.LoadVersions,
+            )
+        }
+        version_picker(s, mut v)
+        if !s.builds.is_empty() {
+            v.col("builds-wrap", ui.Box { gap: 6.0 }) { mut v =>
+                eyebrow(mut v, "label", "SELECT A PAPER BUILD")
+                let menu = v.style(ui.Style {
+                    bg: .Some(rgb(C_CARD)),
+                    border: .Some(rgb(C_BORDER_STRONG)),
+                    border_w: 1.0,
+                    radius: 10.0,
+                })
+                v.scroll("builds", ui.Box { style: menu, h: .Fixed { pt: 170.0 }, gap: 4.0, pad: ui.Insets.all(6.0) }) { mut v =>
+                    for i in 0..s.builds.len() {
+                        let id = s.builds[i].id
+                        let selected = match s.selected_build {
+                            .Some(build) => build == id
+                            .None => false
+                        }
+                        let stable = is_stable(s.builds[i])
+                        v.row_ix(i, ui.Box {}) { mut v =>
+                            let style = if selected { chip_selected(mut v) } else { item_button_idle(mut v) }
+                            let channel = if stable { "STABLE" } else { "EXPERIMENTAL" }
+                            v.button_box("pick", "Build $id  ·  $channel", .Fill, .Hug, style, Msg.PickBuild { build: id })
+                        }
+                    }
+                }
+            }
+        }
+        let chosen: str = match s.selected_version {
+            .Some(version) => match s.selected_build {
+                .Some(build) => "Selected: Paper $version · build $build"
+                .None => "Choose a Paper build for $version."
+            }
+            .None => "Select a Minecraft version to see its Paper builds."
+        }
+        let chosen_color = if s.selected_build.is_some() { C_TEXT_SOFT } else { C_MUTED }
+        label(mut v, "chosen", chosen, chosen_color, 12.5)
+        v.row("create-row", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            label(mut v, "eula-note", "New servers start with eula=false.", C_MUTED, 12.0)
+            let primary = btn_primary(mut v)
+            v.button_styled(
+                "create-server",
+                if s.paper_loading { "Creating server..." } else { "Create Paper server" },
+                primary,
+                Msg.Create,
+            )
+        }
+    }
+}
+
+priv fn import_form(s: State, mut v: ui.View<Msg>) {
+    let inset = inset_style(mut v)
+    v.col("import", ui.Box { style: inset, gap: 14.0, pad: ui.Insets.all(18.0) }) { mut v =>
+        v.col("intro", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "Import an existing server", C_TEXT, 15.0)
+            para(
+                mut v,
+                "text",
+                "Scans the folder for Paper, Spigot or vanilla metadata, plugins and worlds, then registers a profile without touching server files.",
+                C_MUTED,
+                12.5,
+                100,
+            )
+        }
+        field_group(mut v, "name", "SERVER NAME", "e.g. Survival", s.import_name, { move value => Msg.ImportName { value } })
+        folder_row(
+            mut v,
+            "existing",
+            "EXISTING SERVER FOLDER",
+            "C:\\Servers\\Survival",
+            s.import_directory,
+            { move value => Msg.ImportDirectory { value } },
+            Msg.ChooseImport,
+        )
+        v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let primary = btn_primary(mut v)
+            v.button_styled(
+                "scan-import",
+                if s.paper_loading { "Scanning..." } else { "Scan & import server" },
+                primary,
+                Msg.Import,
+            )
+            let secondary = btn_secondary(mut v)
+            v.button_styled("register", "Register profile only", secondary, Msg.Register)
+        }
+    }
+}
+
+/// Detected metadata plus Paper update actions for the currently inspected server.
+priv fn metadata_panel(mut v: ui.View<Msg>, found: ServerMetadata, loading: bool, confirmed: bool) {
+    let version: str = found.minecraft_version.clone() ?? "unknown"
+    let eula = if found.eula_accepted { "EULA accepted" } else { "EULA not accepted" }
+    let summary = "${found.server_type} · Minecraft $version · ${found.plugin_count} plugin(s) · $eula"
+    let box_st = v.style(ui.Style {
+        bg: .Some(rgb(C_SUCCESS_SOFT)),
+        border: .Some(rgb(C_SUCCESS_BORDER)),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: ui.Insets.all(14.0),
+    })
+    v.col("detected", ui.Box { style: box_st, gap: 8.0 }) { mut v =>
+        v.row("summary-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            badge(mut v, "badge", "Detected", C_SUCCESS, C_INSET, C_SUCCESS_BORDER)
+            label(mut v, "summary", summary, C_TEXT_SOFT, 12.5)
+        }
+        if found.server_type == "Paper" && found.minecraft_version.is_some() {
+            if found.paper_build is .Some(installed) {
+                divider(mut v, "paper-divider")
+                label_semi(mut v, "installed", "Installed Paper: $version · build $installed", C_TEXT, 13.5)
+                v.row("update-actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    let confirm = if confirmed { toggle_on(mut v) } else { btn_secondary(mut v) }
+                    v.button_styled(
+                        "confirm",
+                        if confirmed { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" },
+                        confirm,
+                        Msg.ConfirmUpdateStop,
+                    )
+                    let primary = btn_primary(mut v)
+                    v.button_styled(
+                        "update-build",
+                        if loading { "Updating Paper..." } else { "Update to latest stable build" },
+                        primary,
+                        Msg.UpdatePaper,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// IMP-20: inline server.properties editor with validation, atomic save and
+/// a backup copy. Secrets are never preloaded into the fields.
+priv fn properties_editor(s: State, directory: str, mut v: ui.View<Msg>) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(rgb(C_INSET)),
+        border: .Some(rgb(C_BORDER)),
+        border_w: 1.0,
+        radius: 10.0,
+    })
+    v.col("properties-editor", ui.Box { style: box_st, gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "server.properties", C_TEXT, 15.0)
+            para(
+                mut v,
+                "intro",
+                "Edit the most important server settings. Saving writes atomically and keeps a .bloodmc-properties-backup-* copy of the previous file. Restart the server for changes to apply.",
+                C_MUTED,
+                12.0,
+                100,
+            )
+        }
+        if s.properties_loading {
+            label(mut v, "loading", "Loading server.properties...", C_WARN, 12.5)
+        } else {
+            v.scroll("properties-fields", ui.Box { h: .Fixed { pt: 420.0 }, gap: 10.0 }) { mut v =>
+                for i in 0..s.properties_fields.len() {
+                    let key_i = s.properties_fields[i].key.clone()
+                    let label_i = s.properties_fields[i].label.clone()
+                    let value_i = s.properties_fields[i].value.clone()
+                    let hint_i = s.properties_fields[i].hint.clone()
+                    let secret_i = s.properties_fields[i].secret
+                    let error_i: Option<str> = if secret_i && value_i.is_empty() {
+                        Option<str>.None
+                    } else {
+                        validate_property(key_i.clone(), value_i.clone())
+                    }
+                    v.col_ix(i, ui.Box { gap: 4.0, w: .Fixed { pt: 540.0 } }) { mut v =>
+                        eyebrow(mut v, "label", "${label_i}  (${key_i})")
+                        let hint_text: str = if secret_i {
+                            "Leave blank to keep the current value".clone()
+                        } else {
+                            hint_i.clone()
+                        }
+                        input(
+                            mut v,
+                            "input",
+                            hint_text,
+                            value_i.clone(),
+                            { move value => Msg.PropertiesInput { key: key_i.clone(), value } },
+                        )
+                        if !hint_i.is_empty() {
+                            label(mut v, "hint", hint_i, C_FAINT, 11.5)
+                        }
+                        if secret_i && !value_i.is_empty() {
+                            label(
+                                mut v,
+                                "secret-warning",
+                                "Minecraft stores this value in plain text in server.properties; it is cleared from the editor after saving.",
+                                C_WARN,
+                                11.5,
+                            )
+                        }
+                        if error_i is .Some(problem) {
+                            label(mut v, "error", problem, C_DANGER, 11.5)
+                        }
+                    }
+                }
+            }
+            if !s.properties_error.is_empty() {
+                banner(
+                    mut v,
+                    "validation",
+                    "Validation",
+                    s.properties_error,
+                    C_DANGER,
+                    C_DANGER_SOFT,
+                    C_DANGER_BORDER,
+                    100,
+                )
+            }
+            if !s.properties_message.is_empty() {
+                label(mut v, "message", s.properties_message, C_MUTED, 12.0)
+            }
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let primary = btn_primary(mut v)
+                v.button_styled(
+                    "save-properties",
+                    if s.properties_saving { "Saving..." } else { "Save server.properties" },
+                    primary,
+                    Msg.SaveProperties,
+                )
+                let secondary = btn_secondary(mut v)
+                v.button_styled("reveal-properties", "Reveal file", secondary, Msg.RevealProperties)
+                if s.console_running && s.console_directory == directory {
+                    let restart = btn_secondary(mut v)
+                    v.button_styled("restart-console", "Restart via Console", restart, Msg.Nav { page: .Console })
+                }
+            }
+            label(mut v, "restart-note", "Restart the server for changes to apply.", C_WARN, 12.0)
+        }
+    }
+}
+
+priv fn servers_page(s: State, mut v: ui.View<Msg>) {
+    let panel = panel_style(mut v)
+    let item = item_style(mut v)
+    v.col("panel", ui.Box { style: panel, gap: 16.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "Set up a server", C_TEXT, 18.0)
+            label(mut v, "intro", "Start a new Paper server or bring in an existing folder.", C_MUTED, 13.0)
+        }
+        v.row("tabs", ui.Box { gap: 6.0 }) { mut v =>
+            let create_style = if s.setup_tab == .Create { chip_selected(mut v) } else { chip_idle(mut v) }
+            v.button_styled("tab-create", "Create new Paper server", create_style, Msg.SetupTab { tab: .Create })
+            let import_style = if s.setup_tab == .Import { chip_selected(mut v) } else { chip_idle(mut v) }
+            v.button_styled("tab-import", "Import existing server", import_style, Msg.SetupTab { tab: .Import })
+        }
+        if s.setup_tab == .Create {
+            create_form(s, mut v)
+        } else {
+            import_form(s, mut v)
+        }
+        if !s.paper_message.is_empty() {
+            let note = v.style(ui.Style {
+                bg: .Some(rgb(C_INSET)),
+                border: .Some(rgb(C_BORDER)),
+                border_w: 1.0,
+                radius: 8.0,
+                pad: ui.Insets.xy(12.0, 9.0),
+            })
+            v.row("message-row", ui.Box { style: note, gap: 8.0, align: .Center }) { mut v =>
+                let dot_st = ink(mut v, C_ACCENT_TEXT, 9.0)
+                v.text("dot", "●", dot_st)
+                para(mut v, "message", s.paper_message, C_TEXT_SOFT, 12.5, 100)
+            }
+        }
+        if eula_target(s).is_some() {
+            let eula_st = v.style(ui.Style {
+                bg: .Some(rgb(C_DANGER_SOFT)),
+                border: .Some(rgb(C_DANGER_BORDER)),
+                border_w: 1.0,
+                radius: 10.0,
+                pad: ui.Insets.all(16.0),
+            })
+            v.col("eula", ui.Box { style: eula_st, gap: 6.0 }) { mut v =>
+                label_semi(mut v, "title", "Minecraft EULA", C_ACCENT_TEXT, 14.0)
+                label(
+                    mut v,
+                    "text",
+                    "Accepting writes eula=true to eula.txt of the created or scanned server.",
+                    C_TEXT_SOFT,
+                    12.5,
+                )
+                v.row("action", ui.Box {}) { mut v =>
+                    let primary = btn_primary(mut v)
+                    v.button_styled("accept-eula", "I accept the Minecraft EULA", primary, Msg.AcceptEula)
+                }
+            }
+        }
+        divider(mut v, "profiles-divider")
+        v.row("profiles-head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            label_semi(mut v, "count", "Registered profiles", C_TEXT, 16.0)
+            badge(mut v, "badge", "${s.servers.len()}", C_MUTED, C_CARD_HEAD, C_BORDER)
+        }
+        if s.servers.is_empty() {
+            label(mut v, "none", "No profiles yet. Create a server or import an existing folder above.", C_MUTED, 13.0)
+        }
+        v.col("profiles", ui.Box { gap: 10.0 }) { mut v =>
+            for i in 0..s.servers.len() {
+                v.col_ix(i, ui.Box { style: item, gap: 8.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                        v.col("titles", ui.Box { gap: 2.0 }) { mut v =>
+                            label_med(mut v, "name", s.servers[i].name, C_TEXT, 14.0)
+                            label(mut v, "dir", s.servers[i].directory, C_MUTED, 12.0)
+                        }
+                        badge(mut v, "badge", "Registered", C_MUTED, C_INSET, C_BORDER)
+                    }
+                    v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+                        let scan_style = btn_secondary(mut v)
+                        v.button_styled(
+                            "scan-server",
+                            if s.paper_loading { "Scanning..." } else { "Scan & detect metadata" },
+                            scan_style,
+                            Msg.ScanServer { directory: s.servers[i].directory.clone() },
+                        )
+                        let properties_style = btn_subtle(mut v)
+                        let properties_open_here = s.properties_open && s.properties_directory == s.servers[i].directory
+                        v.button_styled(
+                            "server-properties",
+                            if properties_open_here { "server.properties (open)" } else { "server.properties" },
+                            properties_style,
+                            Msg.ToggleProperties { directory: s.servers[i].directory.clone() },
+                        )
+                        let rescan_style = btn_subtle(mut v)
+                        v.button_styled(
+                            "rescan-server",
+                            if s.paper_loading { "Scanning..." } else { "Rescan" },
+                            rescan_style,
+                            Msg.RescanServer { directory: s.servers[i].directory.clone() },
+                        )
+                        let rename_style = btn_subtle(mut v)
+                        v.button_styled("rename", "Rename", rename_style, Msg.BeginRenameServer { id: s.servers[i].id })
+                        let dup_style = btn_subtle(mut v)
+                        v.button_styled("duplicate", "Duplicate", dup_style, Msg.DuplicateServer { id: s.servers[i].id })
+                        let remove_style = btn_danger(mut v)
+                        v.button_styled("remove", "Remove…", remove_style, Msg.AskRemoveServer { id: s.servers[i].id })
+                    }
+                    let renaming_for_this: bool = match s.rename_server_id {
+                        .Some(renaming) => renaming == s.servers[i].id,
+                        .None => false,
+                    }
+                    if renaming_for_this {
+                        let rename_bg = inset_style(mut v)
+                        v.col("rename-panel", ui.Box { style: rename_bg, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                            v.col("rename-field", ui.Box { gap: 6.0, w: .Fixed { pt: 340.0 } }) { mut v =>
+                                eyebrow(mut v, "label", "NEW PROFILE NAME (FILES ARE NOT TOUCHED)")
+                                input(mut v, "input", "Profile name", s.rename_server_name, { move value => Msg.RenameInput { value } })
+                            }
+                            v.row("rename-buttons", ui.Box { gap: 8.0 }) { mut v =>
+                                let primary = btn_primary(mut v)
+                                v.button_styled(
+                                    "save-rename",
+                                    if s.profile_busy { "Working..." } else { "Save name" },
+                                    primary,
+                                    Msg.ConfirmRenameServer,
+                                )
+                                let secondary = btn_secondary(mut v)
+                                v.button_styled("cancel-rename", "Cancel", secondary, Msg.CancelRenameServer)
+                            }
+                        }
+                    }
+                    let remove_for_this: bool = match s.remove_confirm_id {
+                        .Some(removing) => removing == s.servers[i].id,
+                        .None => false,
+                    }
+                    if remove_for_this {
+                        let warn = v.style(ui.Style {
+                            bg: .Some(rgb(C_DANGER_SOFT)),
+                            border: .Some(rgb(C_DANGER_BORDER)),
+                            border_w: 1.0,
+                            radius: 10.0,
+                            pad: ui.Insets.all(14.0),
+                        })
+                        v.col("remove-confirm", ui.Box { style: warn, gap: 8.0 }) { mut v =>
+                            label_semi(mut v, "title", "Remove profile", C_DANGER, 14.0)
+                            if s.remove_delete_files {
+                                para(
+                                    mut v,
+                                    "text",
+                                    "This deletes the profile '${s.remove_confirm_name}' AND all files in ${s.remove_confirm_directory}. This cannot be undone. Type the exact profile name or folder name to confirm.",
+                                    C_TEXT_SOFT,
+                                    12.5,
+                                    100,
+                                )
+                            } else {
+                                para(
+                                    mut v,
+                                    "text",
+                                    "Remove the profile '${s.remove_confirm_name}'? Server files in ${s.remove_confirm_directory} stay untouched.",
+                                    C_TEXT_SOFT,
+                                    12.5,
+                                    100,
+                                )
+                            }
+                            let toggle_style = if s.remove_delete_files { btn_danger_solid(mut v) } else { btn_subtle(mut v) }
+                            v.button_styled(
+                                "toggle-files",
+                                if s.remove_delete_files { "✓ Also delete server files" } else { "Also delete server files" },
+                                toggle_style,
+                                Msg.RemoveToggleFiles,
+                            )
+                            if s.remove_delete_files {
+                                v.col("confirm-field", ui.Box { gap: 6.0, w: .Fixed { pt: 340.0 } }) { mut v =>
+                                    eyebrow(mut v, "label", "TYPE THE PROFILE OR FOLDER NAME TO CONFIRM")
+                                    input(
+                                        mut v,
+                                        "input",
+                                        "Profile or folder name",
+                                        s.remove_confirm_input,
+                                        { move value => Msg.RemoveInput { value } },
+                                    )
+                                }
+                            }
+                            v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                                if s.remove_delete_files {
+                                    let danger = btn_danger_solid(mut v)
+                                    v.button_styled(
+                                        "confirm-delete",
+                                        if s.profile_busy { "Working..." } else { "Delete profile and files" },
+                                        danger,
+                                        Msg.RemoveWithFiles,
+                                    )
+                                } else {
+                                    let danger = btn_danger(mut v)
+                                    v.button_styled(
+                                        "confirm-remove",
+                                        if s.profile_busy { "Working..." } else { "Remove profile (keep files)" },
+                                        danger,
+                                        Msg.RemoveKeepFiles,
+                                    )
+                                }
+                                let secondary = btn_secondary(mut v)
+                                v.button_styled("cancel", "Cancel", secondary, Msg.CancelRemoveServer)
+                            }
+                        }
+                    }
+                    let details_for_this: bool = match s.metadata_directory {
+                        .Some(directory) => directory == s.servers[i].directory,
+                        .None => false,
+                    }
+                    if details_for_this {
+                        if s.metadata is .Some(found) {
+                            metadata_panel(mut v, found.clone(), s.paper_loading, s.update_confirmed_stopped)
+                        }
+                    }
+                    let properties_for_this: bool = s.properties_open && s.properties_directory == s.servers[i].directory
+                    if properties_for_this {
+                        properties_editor(s, s.servers[i].directory.clone(), mut v)
+                    }
+                }
+            }
+        }
+        para(mut v, "detail", s.detail, C_MUTED, 12.0, 105)
+    }
+}
