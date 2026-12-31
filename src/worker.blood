@@ -133,8 +133,8 @@ priv fn loader_for(server_type: str) -> Option<str> {
     else { .None }
 }
 
-priv fn server_target(directory: str, action: str) -> ServerMetadata needs { std.sys.Fs } fails { Fail } {
-    let metadata = scan_server(directory)?
+priv fn server_target(directory: str, action: str, data_dir: str) -> ServerMetadata needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let metadata = scan_server_cached(directory, data_dir, false)?
     if metadata.minecraft_version.is_none() {
         fail failure("BloodMC could not detect the server's Minecraft version. $action")
     }
@@ -192,7 +192,7 @@ pub fn run_job(
 ) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
     match move job {
         .StartServer { directory } => try {
-            let metadata = scan_server(directory)?
+            let metadata = scan_server_cached(directory, dir, false)?
             let .Some(jar) = metadata.jar_name else {
                 fail failure("Could not detect the server JAR (version/JAR name). Scan/import it first.")
             }
@@ -268,6 +268,7 @@ pub fn run_job(
         .Create { name, directory, version, build } => {
             let failed = try {
                 let _ = create_server_files(version, build, directory)?
+                invalidate_meta_cache(dir, directory)
                 ""
             } catch { Fail { msg } => "$msg" }
             if !failed.is_empty() {
@@ -278,7 +279,9 @@ pub fn run_job(
             }
         }
         .Import { name, directory } => try {
-            let metadata = scan_server(directory)?
+            // Import is an explicit onboarding action: drop stale metadata and rescan.
+            invalidate_meta_cache(dir, directory)
+            let metadata = scan_server_cached(directory, dir, false)?
             let (servers, error) = register_in(dir, name, directory)
             .Imported { directory: directory.clone(), metadata: .Some(metadata), servers, error }
         } catch { Fail { msg } => .Imported { directory: directory.clone(), metadata: .None, servers: [], error: msg } }
@@ -313,6 +316,7 @@ pub fn run_job(
                 }
             }
             let updated = remove_server_at(registry_file(dir), id)?
+            invalidate_meta_cache(dir, removed_directory)
             .ServerRemoved {
                 id,
                 directory: removed_directory,
@@ -321,18 +325,21 @@ pub fn run_job(
                 error: "",
             }
         } catch { Fail { msg } => .ServerRemoved { id, directory: "", delete_files, servers: [], error: msg } }
-        .ScanServer { directory } => try {
-            let metadata = scan_server(directory)?
+        .ScanServer { directory, force } => try {
+            let metadata = scan_server_cached(directory, dir, force)?
             .ServerScanned { directory: directory.clone(), metadata: .Some(metadata), error: "" }
         } catch { Fail { msg } => .ServerScanned { directory: directory.clone(), metadata: .None, error: msg } }
         .UpdatePaper { directory, version, build, jar } => try {
             ensure_server_not_live(mut manager, directory)?
             let updated = update_server_jar(version, build, jar, directory)?
-            let metadata = try { Option<ServerMetadata>.Some(scan_server(directory)?) } catch { Fail { .. } => Option<ServerMetadata>.None }
+            let metadata = try { Option<ServerMetadata>.Some(scan_server_cached(directory, dir, true)?) } catch { Fail { .. } => Option<ServerMetadata>.None }
+            if metadata.is_none() { invalidate_meta_cache(dir, directory) }
             .PaperUpdated { build: updated.id, metadata, error: "" }
         } catch { Fail { msg } => .PaperUpdated { build: 0, metadata: .None, error: msg } }
         .AcceptEula { directory } => try {
             accept_eula(directory)?
+            // eula=false and eula=true have the same size on disk; never trust the old cache entry.
+            invalidate_meta_cache(dir, directory)
             .Eula { error: "" }
         } catch { Fail { msg } => .Eula { error: msg } }
         .Scan { directory } => try {
@@ -342,7 +349,7 @@ pub fn run_job(
             .Searched { projects: search_modrinth(query, kind)?, error: "" }
         } catch { Fail { msg } => .Searched { projects: [], error: msg } }
         .ListWorlds { directory } => try {
-            let metadata = scan_server(directory.clone())?
+            let metadata = scan_server_cached(directory.clone(), dir, false)?
             let props = read_optional(std.path.join(directory.clone(), "server.properties")) ?? ""
             let level = level_name(props) ?? ""
             .Worlds { directory: directory.clone(), level_name: level, worlds: metadata.worlds.clone(), error: "" }
@@ -351,9 +358,11 @@ pub fn run_job(
         }
         .Install { directory, project_id, kind, world } => try {
             ensure_server_not_live(mut manager, directory)?
-            let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.")?
+            let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.", dir)?
             let target: Option<str> = if kind == .Datapack { .Some(world.clone()) } else { .None }
             let report = install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target, cancel)?
+            // Installed plugins change the plugin count; drop the metadata cache entry.
+            invalidate_meta_cache(dir, directory)
             .Installed {
                 directory: directory.clone(),
                 items: inventory(directory)?,
@@ -373,13 +382,15 @@ pub fn run_job(
             }
         }
         .CheckUpdates { directory } => try {
-            let metadata = server_target(directory, "Identify it before checking updates.")?
+            let metadata = server_target(directory, "Identify it before checking updates.", dir)?
             .Checked { directory: directory.clone(), items: check_updates(directory, metadata.minecraft_version.clone(), loader_for(metadata.server_type), cancel)?, error: "" }
         } catch { Fail { msg } => .Checked { directory: directory.clone(), items: [], error: msg } }
         .UpdateContent { directory, ids } => try {
             ensure_server_not_live(mut manager, directory)?
-            let metadata = server_target(directory, "Identify it before updating.")?
+            let metadata = server_target(directory, "Identify it before updating.", dir)?
             let count = update_many(directory, ids.view_of(), metadata.minecraft_version.clone(), loader_for(metadata.server_type), cancel)?
+            // Replaced plugin JARs change the plugin fingerprint; drop the entry explicitly.
+            invalidate_meta_cache(dir, directory)
             .ContentUpdated { directory: directory.clone(), count, items: inventory(directory)?, error: "" }
         } catch { Fail { msg } => .ContentUpdated { directory: directory.clone(), count: 0, items: [], error: msg } }
         .CheckApp => try {
@@ -500,6 +511,7 @@ pub fn run_job(
                 // Gate 2: the archive must be the managed backup folder, not an arbitrary path.
                 ensure_backup_within_folder(folder, backup_path)?
                 restore_backup(directory, backup_path, cancel)?
+                invalidate_meta_cache(dir, directory)
                 let settings = load_settings(dir)
                 let _removed = rotate_backups(folder, settings.backup_keep)
                 ""

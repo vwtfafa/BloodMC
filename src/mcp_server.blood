@@ -398,8 +398,8 @@ priv fn mcp_tool_server_register(name: str, directory: str) -> str needs { std.s
     mcp_encode(result.finish())
 }
 
-priv fn mcp_tool_server_scan(directory: str) -> str needs { std.sys.Fs } fails { Fail } {
-    let metadata = scan_server(directory)?
+priv fn mcp_tool_server_scan(directory: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Fail } {
+    let metadata = scan_server_cached(directory, data_dir(), false)?
 
     let worlds: Vec<std.json.Value> = []
     for world in metadata.worlds {
@@ -507,7 +507,7 @@ priv fn mcp_tool_content_inventory(directory: str) -> str needs { std.sys.Fs } f
 // Fixed dispatch: tool name -> one safe action. No dynamic evaluation.
 // ---------------------------------------------------------------------------
 
-priv fn mcp_dispatch(name: str, arguments: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail } {
+priv fn mcp_dispatch(name: str, arguments: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Fail } {
     let canonical = mcp_canonical_name(name)
 
     if canonical == "server.list" {
@@ -551,7 +551,7 @@ priv fn mcp_dispatch(name: str, arguments: std.json.Value) -> str needs { std.sy
 }
 
 /// Runs a known tool and converts expected failures into an MCP isError result.
-priv fn mcp_handle_tool_call(name: str, arguments: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+priv fn mcp_handle_tool_call(name: str, arguments: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     try {
         let text = mcp_dispatch(name, arguments)?
         mcp_tool_result(text, false)
@@ -566,7 +566,7 @@ priv fn mcp_handle_tool_call(name: str, arguments: std.json.Value) -> std.json.V
 // failure is handled closer to the tool, so the stdio loop can never die on one message.
 // ---------------------------------------------------------------------------
 
-priv fn mcp_process_line(line: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail } {
+priv fn mcp_process_line(line: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Fail } {
     let request = try {
         std.json.Value.parse(line)?
     } catch {
@@ -633,7 +633,7 @@ priv fn mcp_process_line(line: str) -> Option<str> needs { std.sys.Fs, std.sys.P
 
 /// Last-resort guard: turns any failure escaping the router into a JSON-RPC internal error
 /// instead of killing the connection.
-priv fn mcp_process_line_guarded(line: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+priv fn mcp_process_line_guarded(line: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     try {
         mcp_process_line(line)?
     } catch {
@@ -665,7 +665,7 @@ pub fn mcp_stdio_requested() -> bool needs { std.sys.Env } {
 
 /// Runs the MCP stdio JSON-RPC loop until stdin closes or stdout breaks. Returns the process
 /// exit code. All filesystem/network access goes through the fixed bloodmc tool functions.
-pub fn run_stdio() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+pub fn run_stdio() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     std.sys.Stdio.eprintln("[bloodmc-mcp] stdio JSON-RPC server ready (protocol 2024-11-05)")
 
     let pending = std.bytes.Bytes.with_capacity(8192)
