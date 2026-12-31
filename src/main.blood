@@ -80,8 +80,19 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
         let dir = data.path.clone()
         // Prefer the OS temp directory (TEMP/TMP/TMPDIR/SystemRoot fallback) over ".".
         let temp: str = std.sys.temp_dir()
-        let java_home: str = std.sys.Env.var("JAVA_HOME") ?? ""
-        let java_exe = java_executable(java_home)
+        // The worker thread cannot read Env, so snapshot the Java-relevant
+        // variables on the UI thread at startup (IMP-10).
+        let java_env = JavaEnv {
+            java_home: std.sys.Env.var("JAVA_HOME") ?? "",
+            path_env: std.sys.Env.var("PATH") ?? "",
+            local_appdata: std.sys.Env.var("LOCALAPPDATA") ?? "",
+        }
+        let settings = load_settings(dir)
+        let initial_memory = "${settings.memory_mb}"
+        let initial_override: str = match settings.java_exe_override.clone() {
+            .Some(value) => value
+            .None => ""
+        }
 
         // Surface a left-behind registry from the program-local or CWD folder (no auto-copy).
         let exe_registry: Option<str> = match data.exe_data_dir.clone() {
@@ -120,12 +131,15 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
                 "Server registry loaded."
             },
             servers: servers,
+            settings: settings.clone(),
+            memory_input: initial_memory,
+            java_override_input: initial_override,
         }
         // Cooperative cancellation flag shared by the UI thread and the worker (IMP-09).
         let cancel = std.sync.Atomic.new<bool>(false)
         let code: u8 = 0
         scope {
-            let worker = fork { work(dir, temp, java_exe, jobs, results, cancel) }
+            let worker = fork { work(dir, temp, java_env, jobs, results, cancel) }
             code = ui.app.run(
                 "BloodMC",
                 1120.0,

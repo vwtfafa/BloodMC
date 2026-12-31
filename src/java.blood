@@ -1,0 +1,378 @@
+namespace bloodmc
+
+// IMP-10: Java runtime detection, Minecraft compatibility and JVM argument
+// construction. Everything in the first section is pure so it is VM-testable.
+
+@derive(Copy, Eq)
+pub enum Compat {
+    Ok
+    TooOld
+    Unknown
+}
+
+/// Where the Java candidates come from. `std.sys.Env` is read on the UI thread
+/// at startup because the worker thread cannot use it.
+pub struct JavaEnv {
+    pub java_home: str = ""
+    pub path_env: str = ""
+    pub local_appdata: str = ""
+}
+
+pub struct JavaRuntime {
+    pub path: str
+    pub major: u64
+    pub source: str
+}
+
+// ---------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------
+
+/// Parses the major version out of `java -version` output, e.g.
+/// `openjdk version "25.0.5" ...` -> 25, `java version "1.8.0_402"` -> 8.
+pub fn parse_java_version(text: str) -> Option<u64> {
+    let marker = "version \""
+    let at = try { text.find(marker)? } catch { std.NotFound { .. } => return .None }
+    let rest = "${text[(at + marker.len())..text.len()]}"
+    let end = try { rest.find("\"")? } catch { std.NotFound { .. } => rest.len() }
+    let token = "${rest[0..end]}"
+    let parts = token.split(".")
+    if parts.len() == 0 { return .None }
+    let first = match leading_number(parts[0]) {
+        .Some(value) => value
+        .None => return .None,
+    }
+    if first == 1 && parts.len() >= 2 {
+        let second = match leading_number(parts[1]) {
+            .Some(value) => value
+            .None => return .None,
+        }
+        if second > 0 { return .Some(second) }
+    }
+    if first > 0 { .Some(first) } else { .None }
+}
+
+priv fn leading_number(text: str) -> Option<u64> {
+    let digits: u64 = 0
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { break }
+        value = value * 10u64 + (c.to_u64() - 48u64)
+        digits += 1
+    }
+    if digits == 0 { .None } else { .Some(value) }
+}
+
+priv fn parse_mc_version(text: str) -> Option<(u64, u64, u64)> {
+    let cleaned = text.trim()
+    let parts = cleaned.split(".")
+    if parts.len() < 2 { return .None }
+    let major = match leading_number(parts[0]) {
+        .Some(value) => value
+        .None => return .None,
+    }
+    let minor = match leading_number(parts[1]) {
+        .Some(value) => value
+        .None => return .None,
+    }
+    if major == 0 { return .None }
+    let patch = if parts.len() >= 3 { leading_number(parts[2]) ?? 0u64 } else { 0u64 }
+    .Some((major, minor, patch))
+}
+
+/// Minimum Java major version required by Paper for a Minecraft version.
+/// Source table: https://docs.papermc.io/paper/admin/getting-started/getting-started/
+/// (checked 2026-12):
+///   1.7.10 to 1.11 -> Java 8
+///   1.12 to 1.16.4 -> Java 11
+///   1.16.5          -> Java 16
+///   1.17 to 1.19    -> Java 17
+///   1.20 to 1.21.11 -> Java 21
+///   26.1+           -> Java 25
+/// Returns 0 for an unknown format so the UI never blocks on a guess.
+pub fn required_java_for_mc(mc_version: str) -> u64 {
+    let parsed = parse_mc_version(mc_version)
+    let .Some(version) = parsed else { return 0 }
+    let (major, minor, patch) = version
+    if major >= 26 { return 25 }
+    if major != 1 { return 0 }
+    if minor >= 20 { return 21 }
+    if minor >= 17 { return 17 }
+    if minor == 16 {
+        if patch >= 5 { return 16 } else { return 11 }
+    }
+    if minor >= 12 { return 11 }
+    if minor >= 7 { return 8 }
+    0
+}
+
+pub fn java_compatibility(mc: Option<str>, major: u64) -> Compat {
+    if major == 0 { return Compat.Unknown }
+    match mc {
+        .Some(version) => {
+            let required = required_java_for_mc(version)
+            if required == 0 {
+                Compat.Unknown
+            } else if major < required {
+                Compat.TooOld
+            } else {
+                Compat.Ok
+            }
+        }
+        .None => Compat.Unknown,
+    }
+}
+
+/// Short user-facing explanation of a compatibility verdict.
+pub fn java_compat_message(mc: Option<str>, major: u64) -> str {
+    match mc {
+        .None => "Scan a server to check compatibility with its Minecraft version."
+        .Some(version) => {
+            let required = required_java_for_mc(version)
+            if major == 0 {
+                "No Java runtime detected yet."
+            } else if required == 0 {
+                "The Java requirement for Minecraft $version is unknown; check the Paper documentation."
+            } else if major < required {
+                "Java $major is too old for Minecraft $version. Java $required or newer is required."
+            } else {
+                "Compatible with Minecraft $version (requires Java $required)."
+            }
+        }
+    }
+}
+
+/// Validates the free-form extra JVM argument line. Only single arguments
+/// starting with `-D`, `-X` or `-XX:` are accepted; there is no shell or quote
+/// parsing, so every whitespace-separated token becomes exactly one argv entry.
+pub fn extra_args_problem(extra: str) -> Option<str> {
+    let normalized = extra.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    for raw in normalized.split(" ") {
+        let token = raw.trim()
+        if token.is_empty() { continue }
+        let allowed = token.starts_with("-D") || token.starts_with("-X") || token.starts_with("-XX:")
+        let too_short = token == "-D" || token == "-X" || token == "-XX:"
+        if !allowed || too_short {
+            return .Some("Invalid extra JVM argument '$token'. Only individual -D, -X and -XX: arguments are allowed (no shell quoting).".clone())
+        }
+    }
+    .None
+}
+
+/// Builds the complete argument list after the Java executable (including
+/// `-jar`, the JAR and `nogui`). `-Xms` is `min(512, memory/2)`.
+pub fn build_java_args(memory_mb: u64, extra: str, jar: str, aikar: bool) -> Vec<str> fails { Fail } {
+    if !valid_memory_mb(memory_mb) {
+        fail failure("Memory must be between $MEMORY_MIN_MB and $MEMORY_MAX_MB MB.")
+    }
+    if extra_args_problem(extra.clone()) is .Some(problem) {
+        fail failure(problem)
+    }
+    let args: Vec<str> = []
+    let half = memory_mb / 2u64
+    let xms = if half < 512u64 { half } else { 512u64 }
+    args.push("-Xms${xms}M")
+    args.push("-Xmx${memory_mb}M")
+    if aikar {
+        // Aikar's flags, Paper docs: https://docs.papermc.io/paper/admin/how-to/aikars-flags/
+        let flags = [
+            "-XX:+UseG1GC",
+            "-XX:+ParallelRefProcEnabled",
+            "-XX:MaxGCPauseMillis=200",
+            "-XX:+UnlockExperimentalVMOptions",
+            "-XX:+DisableExplicitGC",
+            "-XX:+AlwaysPreTouch",
+            "-XX:G1NewSizePercent=30",
+            "-XX:G1MaxNewSizePercent=40",
+            "-XX:G1HeapRegionSize=8M",
+            "-XX:G1ReservePercent=20",
+            "-XX:G1HeapWastePercent=5",
+            "-XX:G1MixedGCCountTarget=4",
+            "-XX:InitiatingHeapOccupancyPercent=15",
+            "-XX:G1MixedGCLiveThresholdPercent=90",
+            "-XX:G1RSetUpdatingPauseTimePercent=5",
+            "-XX:SurvivorRatio=32",
+            "-XX:+PerfDisableSharedMem",
+            "-XX:MaxTenuringThreshold=1",
+            "-Dusing.aikars.flags=https://mcflags.emc.gs",
+            "-Daikars.new.flags=true",
+        ]
+        for flag in flags { args.push(flag.clone()) }
+    }
+    let normalized = extra.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    for raw in normalized.split(" ") {
+        let token = raw.trim()
+        if !token.is_empty() { args.push(token.clone()) }
+    }
+    args.push("-jar")
+    args.push(jar.clone())
+    args.push("nogui")
+    args
+}
+
+// ---------------------------------------------------------------------------
+// Candidate discovery and probing
+// ---------------------------------------------------------------------------
+
+pub fn join_java_path(base: str, child: str) -> str {
+    let b = base.trim().replace("\\", "/")
+    let c = child.trim()
+    if b.is_empty() { return c.clone() }
+    if c.is_empty() { return b.clone() }
+    if b.ends_with("/") { "$b$c" } else { "$b/$c" }
+}
+
+priv fn strip_quotes(value: str) -> str {
+    let trimmed = value.trim()
+    if trimmed.len() >= 2 && trimmed.starts_with("\"") && trimmed.ends_with("\"") {
+        "${trimmed[1..(trimmed.len() - 1)]}"
+    } else {
+        trimmed.clone()
+    }
+}
+
+pub fn path_entries(path_env: str) -> Vec<str> {
+    let separator = if std.os.target() is .Windows { ";" } else { ":" }
+    let out: Vec<str> = []
+    for raw in path_env.split(separator) {
+        let entry = strip_quotes(raw)
+        if !entry.is_empty() { out.push(entry) }
+    }
+    out
+}
+
+pub struct JavaCandidate {
+    pub path: str
+    pub source: str
+}
+
+priv fn push_candidate(mut out: Vec<JavaCandidate>, path: str, source: str) {
+    let normalized = lower(path.replace("\\", "/"))
+    for i in 0..out.len() {
+        if lower(out[i].path.replace("\\", "/")) == normalized { return }
+    }
+    out.push(JavaCandidate { path: path.clone(), source: source.clone() })
+}
+
+/// Scans `<root>/*` for directories whose name contains `filter` and adds
+/// `<dir>/bin/java(.exe)` as a candidate. `depth` allows one nested level
+/// (for example `%LOCALAPPDATA%/Programs/Eclipse Adoptium/jdk-*`).
+priv fn scan_java_dirs(
+    root: str,
+    filter: str,
+    exe_name: str,
+    source: str,
+    depth: u64,
+    mut out: Vec<JavaCandidate>,
+) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(root)? } catch { _e => return }
+    for entry in entries {
+        if entry.kind != std.sys.FileKind.Dir { continue }
+        let name_lower = lower(entry.name.clone())
+        if !filter.is_empty() && !name_lower.contains(filter) { continue }
+        let home = join_java_path(root, entry.name.clone())
+        let candidate = join_java_path(join_java_path(home.clone(), "bin"), exe_name.clone())
+        push_candidate(mut out, candidate, source.clone())
+        if depth > 0 {
+            scan_java_dirs(home, "", exe_name.clone(), source.clone(), depth - 1u64, mut out)
+        }
+    }
+}
+
+/// Ordered candidate list: JAVA_HOME, PATH entries, then common install roots.
+pub fn collect_java_candidates(env: JavaEnv) -> Vec<JavaCandidate> needs { std.sys.Fs } {
+    let windows = std.os.target() is .Windows
+    let exe_name = if windows { "java.exe" } else { "java" }
+    let out: Vec<JavaCandidate> = []
+    let java_home = strip_quotes(env.java_home.clone())
+    if !java_home.is_empty() {
+        let home_bin = join_java_path(java_home, "bin")
+        push_candidate(mut out, join_java_path(home_bin, exe_name.clone()), "JAVA_HOME")
+    }
+    for entry in path_entries(env.path_env.clone()) {
+        push_candidate(mut out, join_java_path(entry, exe_name.clone()), "PATH")
+    }
+    // Last-resort lookup by bare name through the OS PATH resolution.
+    push_candidate(mut out, exe_name.clone(), "PATH")
+    if windows {
+        scan_java_dirs("C:/Program Files/Microsoft", "jdk-", exe_name.clone(), "Program Files", 0u64, mut out)
+        scan_java_dirs("C:/Program Files/Java", "jdk", exe_name.clone(), "Program Files", 0u64, mut out)
+        scan_java_dirs("C:/Program Files/Eclipse Adoptium", "", exe_name.clone(), "Program Files", 0u64, mut out)
+        let local = strip_quotes(env.local_appdata.clone())
+        if !local.is_empty() {
+            let programs = join_java_path(local, "Programs")
+            scan_java_dirs(programs, "", exe_name.clone(), "LocalAppData", 1u64, mut out)
+        }
+    } else {
+        scan_java_dirs("/usr/lib/jvm", "", exe_name.clone(), "system", 0u64, mut out)
+    }
+    out
+}
+
+/// Runs `<path> -version` with an 8 s budget and extracts the major version.
+pub fn probe_java(path: str) -> Option<u64> needs { std.sys.Fs, std.sys.Process } {
+    if (path.contains("/") || path.contains("\\")) && !is_file(path.clone()) { return .None }
+    let cmd = std.sys.command(path)
+    cmd.args.push("-version")
+    cmd.timeout_ns = 8_000_000_000u64
+    let output = try {
+        Option<std.sys.Output>.Some(std.sys.Process.run(cmd)?)
+    } catch {
+        std.sys.Nonzero { output } => Option<std.sys.Output>.Some(output)
+        std.sys.IoError { .. } => Option<std.sys.Output>.None
+    }
+    match output {
+        .Some(out) => parse_java_version("${out.stderr}\n${out.stdout}"),
+        .None => .None,
+    }
+}
+
+/// Probes all candidates and returns the highest Java major version.
+pub fn detect_java_auto(env: JavaEnv) -> (Option<JavaRuntime>, str) needs { std.sys.Fs, std.sys.Process } {
+    let candidates = collect_java_candidates(env)
+    let best: Option<JavaRuntime> = .None
+    let best_major: u64 = 0
+    for item in candidates {
+        let found = probe_java(item.path.clone())
+        let .Some(major) = found else { continue }
+        if major > best_major {
+            best_major = major
+            best = .Some(JavaRuntime { path: item.path.clone(), major, source: item.source.clone() })
+        }
+    }
+    match best {
+        .Some(runtime) => (Option<JavaRuntime>.Some(runtime), ""),
+        .None => (Option<JavaRuntime>.None, "No Java runtime was found. Install Java 21 or 25 or set the path under Settings."),
+    }
+}
+
+/// Resolves the runtime to use: an explicit Settings override wins (and is
+/// reported as an error when unusable instead of silently falling back).
+pub fn resolve_java(env: JavaEnv, override: Option<str>) -> (Option<JavaRuntime>, str) needs { std.sys.Fs, std.sys.Process } {
+    match override {
+        .Some(raw) => {
+            let trimmed = strip_quotes(raw)
+            if trimmed.is_empty() { return detect_java_auto(env) }
+            let candidate = if trimmed.contains("/") || trimmed.contains("\\") {
+                if is_file(trimmed.clone()) {
+                    trimmed.clone()
+                } else if is_dir(trimmed.clone()) {
+                    join_java_path(join_java_path(trimmed.clone(), "bin"), if std.os.target() is .Windows { "java.exe" } else { "java" })
+                } else {
+                    trimmed.clone()
+                }
+            } else {
+                trimmed.clone()
+            }
+            match probe_java(candidate.clone()) {
+                .Some(major) => {
+                    let path = if is_file(candidate.clone()) { candidate } else { trimmed.clone() }
+                    (Option<JavaRuntime>.Some(JavaRuntime { path, major, source: "Settings" }), "")
+                }
+                .None => (Option<JavaRuntime>.None, "Could not run Java at '$trimmed'. Check the path to java.exe or its home folder under Settings."),
+            }
+        }
+        .None => detect_java_auto(env),
+    }
+}

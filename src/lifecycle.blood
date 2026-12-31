@@ -104,14 +104,15 @@ pub fn exit_code_for(exits: [ExitRecord], directory: str) -> Option<u64> {
     .None
 }
 
-/// Starts the detected server JAR with safe default memory and appends both streams to
+/// Starts the detected server JAR with the prepared JVM arguments and appends both streams to
 /// `.bloodmc/console.log`. The child stdin pipe is kept for console commands.
+/// `java_args` is the full list after the executable (see `build_java_args`, IMP-10).
 pub fn start_server(
     mut m: ServerManager,
     directory: str,
     jar: str,
     java_exe: str,
-    memory_mb: u64,
+    java_args: [str],
 ) -> u32 needs { std.sys.Process, std.sys.Fs } fails { Fail } {
     // A leftover entry already flagged exited is reaped here so a crashed or
     // stopped server can be started again without restarting the app.
@@ -149,11 +150,7 @@ pub fn start_server(
 
     let cmd = std.sys.command(java_exe)
     cmd.cwd = directory.clone()
-    cmd.args.push("-Xms512M")
-    cmd.args.push("-Xmx${memory_mb}M")
-    cmd.args.push("-jar")
-    cmd.args.push(jar.clone())
-    cmd.args.push("nogui")
+    for arg in java_args { cmd.args.push(arg.clone()) }
 
     let options = std.sys.SpawnOptions {
         stdin: .Pipe,
@@ -164,7 +161,7 @@ pub fn start_server(
         detached: false,
     }
     let child = try { std.sys.spawn_io(cmd, options)? } catch {
-        std.sys.IoError { .. } => fail failure("Could not start Java. Is Java installed and on PATH (or JAVA_HOME set)?")
+        std.sys.IoError { .. } => fail failure("Could not start Java ($java_exe). Install Java 21 or 25 or choose a runtime under Settings.")
     }
     let pid = child.pid()
     std.Vec.push_linear(mut m.running, RunningServer {
@@ -223,8 +220,9 @@ pub fn send_command(mut m: ServerManager, directory: str, command: str) needs { 
     }
 }
 
-/// Graceful `stop` with a bounded wait, then force-kill; `force` skips the graceful attempt.
-pub fn stop_server(mut m: ServerManager, directory: str, force: bool) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+/// Graceful `stop` with a bounded wait (`timeout_s`, from AppSettings), then force-kill;
+/// `force` skips the graceful attempt.
+pub fn stop_server(mut m: ServerManager, directory: str, force: bool, timeout_s: u64) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
     let .Some(i) = manager_index(m, directory) else {
         // Already exited and reaped by the poller (or never started here): stopping is idempotent.
         return
@@ -239,7 +237,8 @@ pub fn stop_server(mut m: ServerManager, directory: str, force: bool) needs { st
     let payload = "stop\n"
     let data: [u8] = payload
     let _ = try { std.sys.IoChild.write_all(mut rs.child, data)? } catch { _e => {} }
-    let exited = try { std.sys.IoChild.wait_within(mut rs.child, 20_000_000_000)? } catch { _e => .None }
+    let wait_s = if timeout_s == 0 { 60u64 } else { timeout_s }
+    let exited = try { std.sys.IoChild.wait_within(mut rs.child, wait_s * 1_000_000_000u64)? } catch { _e => .None }
     if exited.is_none() {
         std.sys.IoChild.abort(move rs.child)
     } else {

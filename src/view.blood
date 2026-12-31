@@ -438,6 +438,79 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
 
 priv fn settings_page(s: State, mut v: ui.View<Msg>) {
     let panel = surface(mut v, 0x1d171b, 0x453039)
+    v.col("java", card(panel, 20.0, 8.0)) { mut v =>
+        label(mut v, "title", "Java runtime", 0xffffff, 18.0)
+        para(mut v, "intro", "BloodMC looks for Java in JAVA_HOME, PATH and common install folders, and checks the detected version against the last scanned server. Starting a server uses the memory and JVM settings below.", 0xa6a9ba, 13.0, 95)
+        if s.java_checking {
+            label(mut v, "checking", "Checking Java runtimes...", 0xe4c17a, 14.0)
+        } else if !s.java_path.is_empty() {
+            label(mut v, "detected", "Java ${s.java_major} at ${s.java_path} (${s.java_source})", 0x9be0ad, 14.0)
+            let mc = state_mc_version(s)
+            let compat = java_compatibility(mc.clone(), s.java_major)
+            let compat_color: u32 = match compat {
+                .Ok => 0x9be0ad
+                .TooOld => 0xffa8b5
+                .Unknown => 0xa6a9ba
+            }
+            label(mut v, "compat", java_compat_message(mc, s.java_major), compat_color, 13.0)
+        } else if !s.java_problem.is_empty() {
+            para(mut v, "problem", s.java_problem, 0xffa8b5, 13.0, 95)
+        } else {
+            label(mut v, "none", "No Java detection result yet. Press Check again.", 0xa6a9ba, 13.0)
+        }
+        match s.settings.java_exe_override.clone() {
+            .Some(path) => label(mut v, "override", "Saved override: $path", 0xe4c17a, 13.0)
+            .None => {}
+        }
+        v.col("override-field", ui.Box { gap: 4.0, w: .Fixed { pt: 520.0 } }) { mut v =>
+            label(mut v, "label", "MANUAL JAVA PATH (JAVA.EXE OR JAVA HOME)", 0xa6a9ba, 12.0)
+            input(mut v, "input", "Leave empty for automatic detection", s.java_override_input, { move value => Msg.JavaOverrideInput { value } })
+        }
+        v.row("java-actions", ui.Box { gap: 8.0 }) { mut v =>
+            let secondary = quiet(mut v)
+            v.button_styled("check-java", if s.java_checking { "Working..." } else { "Check again" }, secondary, Msg.DetectJava)
+            let primary = accent(mut v)
+            v.button_styled("apply-java", "Apply path", primary, Msg.ApplyJavaOverride)
+            let clear = quiet(mut v)
+            v.button_styled("clear-java", "Use automatic detection", clear, Msg.ClearJavaOverride)
+        }
+    }
+    v.col("runtime", card(panel, 20.0, 8.0)) { mut v =>
+        label(mut v, "title", "Memory & JVM arguments", 0xffffff, 18.0)
+        label(mut v, "current", "Current: -Xmx${s.settings.memory_mb}M (${memory_label(s.settings.memory_mb)}), Aikar flags ${if s.settings.aikar_flags { "on" } else { "off" }}", 0xa6a9ba, 13.0)
+        label(mut v, "presets-label", "MEMORY PRESET", 0xa6a9ba, 12.0)
+        v.row("presets", ui.Box { gap: 8.0 }) { mut v =>
+            let presets = [1024u64, 2048u64, 3072u64, 4096u64, 6144u64]
+            for i in 0..presets.len() {
+                let selected = s.settings.memory_mb == presets[i]
+                let style = button_style(mut v, if selected { 0xa8213a } else { 0x292b38 }, 0x49303a, 0xffffff)
+                v.row_ix(i, ui.Box {}) { mut v =>
+                    v.button_styled("preset", memory_label(presets[i]), style, Msg.PickMemory { mb: presets[i] })
+                }
+            }
+        }
+        v.row("custom-memory", ui.Box { gap: 8.0 }) { mut v =>
+            v.col("memory-field", ui.Box { gap: 4.0, w: .Fixed { pt: 240.0 } }) { mut v =>
+                label(mut v, "label", "CUSTOM MEMORY (MB OR E.G. 3G)", 0xa6a9ba, 12.0)
+                input(mut v, "input", "512 to 32768", s.memory_input, { move value => Msg.MemoryInput { value } })
+            }
+            let primary = accent(mut v)
+            v.button_styled("apply-memory", "Apply memory", primary, Msg.ApplyMemory)
+        }
+        v.row("aikar-row", ui.Box { gap: 8.0 }) { mut v =>
+            let style = if s.settings.aikar_flags { green(mut v) } else { quiet(mut v) }
+            v.button_styled("aikar", if s.settings.aikar_flags { "V Aikar flags enabled" } else { "Aikar flags disabled" }, style, Msg.ToggleAikar)
+        }
+        v.col("extra-field", ui.Box { gap: 4.0, w: .Fixed { pt: 520.0 } }) { mut v =>
+            label(mut v, "label", "EXTRA JVM ARGUMENTS (-D, -X OR -XX: ONLY)", 0xa6a9ba, 12.0)
+            input(mut v, "input", "e.g. -Duser.language=en -XX:+UseG1GC", s.settings.extra_jvm_args, { move value => Msg.ExtraArgsInput { value } })
+        }
+        v.row("extra-actions", ui.Box { gap: 8.0 }) { mut v =>
+            let primary = accent(mut v)
+            v.button_styled("apply-extra", "Apply extra arguments", primary, Msg.ApplyExtraArgs)
+        }
+        para(mut v, "message", s.settings_message, 0xa6a9ba, 13.0, 95)
+    }
     v.col("updater", card(panel, 20.0, 8.0)) { mut v =>
         label(mut v, "title", "BloodMC updates", 0xffffff, 18.0)
         label(mut v, "build", "Current build · $BUILD_COMMIT", 0x9296a8, 12.0)

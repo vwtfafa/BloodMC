@@ -1,0 +1,263 @@
+namespace bloodmc
+
+// IMP-10 tests: pure Java version/compatibility/argument logic plus settings
+// decoding. Filesystem persistence and override resolution use MemFs below.
+
+test "java version parser handles modern and legacy version strings" {
+    let modern = parse_java_version("openjdk version \"25.0.5\" 2025-10-21\nOpenJDK Runtime Environment (build 25.0.5+10-LTS)")
+    assert (modern ?? 0) == 25
+    let dotted = parse_java_version("openjdk version \"25.0.5.103\"")
+    assert (dotted ?? 0) == 25
+    let seventeen = parse_java_version("openjdk version \"17.0.12\" 2024-07-16")
+    assert (seventeen ?? 0) == 17
+    let legacy = parse_java_version("java version \"1.8.0_402\"\nJava(TM) SE Runtime Environment (build 1.8.0_402-b06)")
+    assert (legacy ?? 0) == 8
+    let single = parse_java_version("openjdk version \"21\" 2023-09-19")
+    assert (single ?? 0) == 21
+    assert parse_java_version("no version here").is_none()
+    assert parse_java_version("java version \"\" ").is_none()
+}
+
+test "paper java requirement table" {
+    // Table from https://docs.papermc.io/paper/admin/getting-started/getting-started/
+    assert required_java_for_mc("1.11.2") == 8
+    assert required_java_for_mc("1.12.2") == 11
+    assert required_java_for_mc("1.16.4") == 11
+    assert required_java_for_mc("1.16.5") == 16
+    assert required_java_for_mc("1.17.1") == 17
+    assert required_java_for_mc("1.19.4") == 17
+    assert required_java_for_mc("1.20") == 21
+    assert required_java_for_mc("1.20.6") == 21
+    assert required_java_for_mc("1.21.11") == 21
+    assert required_java_for_mc("26.1") == 25
+    assert required_java_for_mc("26.4.1") == 25
+    assert required_java_for_mc("26.4.1-pre1") == 25
+    assert required_java_for_mc("unknown") == 0
+    assert required_java_for_mc("1.6.4") == 0
+}
+
+test "java compatibility verdicts" {
+    assert java_compatibility(.Some("26.4.1"), 25) is .Ok
+    assert java_compatibility(.Some("26.4.1"), 21) is .TooOld
+    assert java_compatibility(.Some("1.21.4"), 21) is .Ok
+    assert java_compatibility(.Some("1.20.6"), 17) is .TooOld
+    assert java_compatibility(.Some("1.19.4"), 17) is .Ok
+    assert java_compatibility(.Some("1.16.5"), 11) is .TooOld
+    assert java_compatibility(.Some("26.4.1"), 0) is .Unknown
+    assert java_compatibility(.None, 25) is .Unknown
+    assert java_compatibility(.Some("weird"), 25) is .Unknown
+}
+
+test "build java args uses memory, aikar flags and whitelists extras" {
+    let plain = build_java_args(2048, "", "server.jar", false)?
+    assert plain.len() == 5
+    assert plain[0] == "-Xms512M"
+    assert plain[1] == "-Xmx2048M"
+    assert plain[2] == "-jar"
+    assert plain[3] == "server.jar"
+    assert plain[4] == "nogui"
+
+    let low = build_java_args(512, "", "paper.jar", false)?
+    assert low[0] == "-Xms256M"
+    assert low[1] == "-Xmx512M"
+
+    let aikar = build_java_args(4096, "", "paper.jar", true)?
+    let has_g1 = aikar.contains("-XX:+UseG1GC")
+    let has_aikar = aikar.contains("-Dusing.aikars.flags=https://mcflags.emc.gs")
+    assert has_g1
+    assert has_aikar
+    assert aikar[0] == "-Xms512M"
+    assert aikar[1] == "-Xmx4096M"
+
+    let extra = build_java_args(2048, "-Duser.language=en  -XX:+UseG1GC", "server.jar", false)?
+    let has_lang = extra.contains("-Duser.language=en")
+    let has_gc = extra.contains("-XX:+UseG1GC")
+    assert has_lang
+    assert has_gc
+    // Extra args come before -jar.
+    assert extra.contains("-jar")
+    assert extra.contains("server.jar")
+
+    let bad_jar = try {
+        let _ = build_java_args(2048, "-jar evil.jar", "server.jar", false)?
+        false
+    } catch { Fail { .. } => true }
+    assert bad_jar
+    let bad_word = try {
+        let _ = build_java_args(2048, "hello", "server.jar", false)?
+        false
+    } catch { Fail { .. } => true }
+    assert bad_word
+    let bad_memory = try {
+        let _ = build_java_args(100, "", "server.jar", false)?
+        false
+    } catch { Fail { .. } => true }
+    assert bad_memory
+    assert extra_args_problem("-Dfoo=bar -Xmx2G -XX:MaxGCPauseMillis=200").is_none()
+    assert extra_args_problem("-jar x").is_some()
+}
+
+test "memory input accepts MB and GB and enforces bounds" {
+    assert (parse_memory_input("3072") ?? 0) == 3072
+    assert (parse_memory_input("3G") ?? 0) == 3072
+    assert (parse_memory_input("3gb") ?? 0) == 3072
+    assert (parse_memory_input(" 4 GB ") ?? 0) == 4096
+    assert (parse_memory_input("512") ?? 0) == 512
+    assert parse_memory_input("256").is_none()
+    assert parse_memory_input("33000").is_none()
+    assert parse_memory_input("abc").is_none()
+    assert parse_memory_input("").is_none()
+    assert memory_label(3072) == "3 GB"
+    assert memory_label(1536) == "1536 MB"
+}
+
+test "settings decode keeps defaults for missing or invalid fields" {
+    let defaults = settings_from_text("{}")
+    assert defaults.memory_mb == 2048
+    assert defaults.aikar_flags
+    assert defaults.stop_timeout_s == 60
+    assert defaults.backup_keep == 10
+    assert defaults.extra_jvm_args == ""
+    assert defaults.java_exe_override.is_none()
+
+    let broken = settings_from_text("{not json")
+    assert broken.memory_mb == 2048
+
+    let partial = settings_from_text("{\"memory_mb\":4096,\"aikar_flags\":false,\"java_exe_override\":\"C:/jdk/bin/java.exe\",\"extra_jvm_args\":\"-Duser.language=en\"}")
+    assert partial.memory_mb == 4096
+    assert !partial.aikar_flags
+    assert partial.stop_timeout_s == 60
+    assert partial.extra_jvm_args == "-Duser.language=en"
+    match partial.java_exe_override {
+        .Some(path) => assert path == "C:/jdk/bin/java.exe"
+        .None => assert false
+    }
+
+    let clamped = settings_from_text("{\"memory_mb\":100,\"stop_timeout_s\":0,\"backup_keep\":0}")
+    assert clamped.memory_mb == 2048
+    assert clamped.stop_timeout_s == 60
+    assert clamped.backup_keep == 10
+}
+
+test "settings encode and decode round trip" {
+    let custom = AppSettings {
+        java_exe_override: .Some("C:/jdk-25/bin/java.exe"),
+        memory_mb: 6144,
+        aikar_flags: false,
+        stop_timeout_s: 45,
+        backup_keep: 5,
+        extra_jvm_args: "-Duser.language=en",
+    }
+    let text = encode_settings(custom)
+    let decoded = settings_from_text(text)
+    assert decoded.memory_mb == 6144
+    assert !decoded.aikar_flags
+    assert decoded.stop_timeout_s == 45
+    assert decoded.backup_keep == 5
+    assert decoded.extra_jvm_args == "-Duser.language=en"
+    match decoded.java_exe_override {
+        .Some(path) => assert path == "C:/jdk-25/bin/java.exe"
+        .None => assert false
+    }
+}
+
+test "settings persist atomically and corrupt files fall back" {
+    provide { std.sys.MemFs } {
+        let dir = "appdata"
+        let defaults = load_settings(dir)
+        assert defaults.memory_mb == 2048
+        let custom = AppSettings {
+            java_exe_override: .Some("C:/jdk/bin/java.exe"),
+            memory_mb: 4096,
+            aikar_flags: false,
+            stop_timeout_s: 30,
+            backup_keep: 7,
+            extra_jvm_args: "-Dfoo=bar",
+        }
+        save_settings(dir, custom)?
+        let loaded = load_settings(dir)
+        assert loaded.memory_mb == 4096
+        assert !loaded.aikar_flags
+        assert loaded.stop_timeout_s == 30
+        assert loaded.backup_keep == 7
+        assert loaded.extra_jvm_args == "-Dfoo=bar"
+
+        let bytes: [u8] = "not json"
+        std.sys.Fs.write_atomic(settings_path(dir), bytes)?
+        let fallback = load_settings(dir)
+        assert fallback.memory_mb == 2048
+        assert fallback.aikar_flags
+    }
+}
+
+test "settings handlers validate memory and extra args" {
+    let s = State {}
+    let nav = handle(mut s, Msg.Nav { page: Page.Settings })
+    match nav {
+        .Some(job) => match job {
+            .DetectJava => {}
+            _ => assert false,
+        }
+        .None => assert false,
+    }
+    assert s.java_checking
+
+    s.java_checking = false
+    s.memory_input = "100"
+    let too_small = handle(mut s, Msg.ApplyMemory)
+    assert too_small.is_none()
+    assert s.settings_message.contains("between")
+    assert s.settings.memory_mb == 2048
+
+    s.memory_input = "3G"
+    let saved = handle(mut s, Msg.ApplyMemory)
+    match saved {
+        .Some(job) => match job {
+            .SaveSettings { settings } => assert settings.memory_mb == 3072
+            _ => assert false,
+        }
+        .None => assert false,
+    }
+    assert s.settings.memory_mb == 3072
+
+    s.settings.extra_jvm_args = "-jar evil.jar"
+    let bad_extra = handle(mut s, Msg.ApplyExtraArgs)
+    assert bad_extra.is_none()
+    assert s.settings_message.contains("Invalid extra JVM argument")
+
+    s.settings.extra_jvm_args = "-Duser.language=en"
+    let good_extra = handle(mut s, Msg.ApplyExtraArgs)
+    match good_extra {
+        .Some(job) => match job {
+            .SaveSettings { .. } => {}
+            _ => assert false,
+        }
+        .None => assert false,
+    }
+}
+
+test "java candidates include JAVA_HOME and PATH entries" {
+    provide { std.sys.MemFs } {
+        let env = JavaEnv { java_home: "C:/jdk-25", path_env: "", local_appdata: "" }
+        let found = collect_java_candidates(env)
+        let has_home = false
+        for item in found {
+            if item.source == "JAVA_HOME" && item.path.starts_with("C:/jdk-25/bin/java") {
+                has_home = true
+            }
+        }
+        assert has_home
+    }
+}
+
+test "unusable java override is reported instead of silently ignored" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let env = JavaEnv { java_home: "", path_env: "", local_appdata: "" }
+        let (runtime, error) = resolve_java(env, .Some("C:/missing/bin/java.exe"))
+        match runtime {
+            .None => {}
+            .Some(_) => assert false
+        }
+        assert error.contains("Could not run Java")
+    }
+}
