@@ -12,6 +12,39 @@
 
 ---
 
+## Aktueller Stand (2026-12-31, Commit `be6bca7`)
+
+Dieser Abschnitt ergänzt das historische Audit vom 2026-12-30 (HEAD `14727dc`). Der komplette folgende Audit-Text bleibt unverändert als Historie erhalten; die Einordnung unten beruht auf einer Prüfung von `src/` und `.github/workflows/ci.yml` bei `be6bca7`.
+
+### Umgesetzte IMP-Tasks (im Code verifiziert)
+
+- **IMP-00 bis IMP-13:** vollständig umgesetzt. Belege: Exit-Historie/Reap/Neustart in `lifecycle.blood` (IMP-01); `done_is_auxiliary`/`job_is_auxiliary` und Poll-Pumpe in `state.blood`/`main.blood` (IMP-02); `ensure_server_not_live` + `ensure_backup_within_folder` + Restore-Checkbox (IMP-03); `atomic_write_text` + atomare EULA/Marker-Writes + `rollback_summary` (IMP-04); `curl_exit_hint`/`summarize_curl_stderr`/`curl_failure_message` und `--connect-timeout` in `net.blood` (IMP-05); `resolve_data_dir`/`probe_writable`/`choose_data_dir`, `std.sys.temp_dir()` und begrenzte Hilfsprozesse (IMP-06); `canonical_key`/`canonical_existing_key` in `registry.blood` (IMP-07); inkrementeller Log-Cursor/Ring in `lifecycle.blood` mit adaptivem Polling (IMP-08); Cancel-Flag, `ensure_not_cancelled`, Quit-Hinweis und begrenzter Worker-Shutdown (IMP-09); `java.blood` + `settings.blood` (IMP-10); Startup-Diagnose, Port-Preflight, konfigurierbarer Stop-Timeout und Restart-Flow (IMP-11); Console-Filter/Pause/Historie/Echo/Copy/Quick-Befehle (IMP-12); Profil-Rename/Duplikat/Remove inkl. sicherer Dateilöschung (IMP-13).
+- **IMP-15, 16, 18, 20, 24, 27, 28 (A+B), 32, 35:** umgesetzt. Belege: `choose_version_file`, `is_newer_release`, `check_error`/`compat_warning` (IMP-15); `ListWorlds`/`default_world` + Welt-Picker (IMP-16); Backup-Profile, Rotation, Delete, Verify, Größenwarnung (IMP-18); `properties.blood` mit Validierung, Backup und Inline-Editor (IMP-20); `metacache.blood` mit Fingerprints, Worker-Integration und Invalidierung (IMP-24); `logview.blood` mit Paper-Log-Quelle und Ordner-Aktionen (IMP-27); `monitor.blood` + `slp.blood` für RAM/Uptime und SLP (IMP-28 Teil A+B; TPS/MSPT als optionaler Teil C bewusst offen); `mcp_server.blood` mit festem stdio-Toolset inkl. Aliase (IMP-32); CI mit `blood pkg fetch`, Linux-Check/Test, advisory Lint, Windows-Native-Tests, Build-Artefakt und Release-Veröffentlichung (IMP-35).
+- **IMP-36 und 37:** teilweise umgesetzt. Die Testbasis umfasst inzwischen 11 Testdateien mit 114 Tests (u. a. MemFs-Szenarien für Backups, Profile, Properties und Metacache, Startup-/Monitor-/Hardening-Tests, Navigations-Render-Test); es fehlen weiterhin breite Render-Tests pro Seite mit gefülltem State (IMP-36). Das UI-Redesign hat Theme-Tokens und konsistente Karten/Hierarchie gebracht; Fokus/A11y, schmale Fenster und Feinschliff fehlen (IMP-37).
+- **IMP-40:** mit diesem Doku-Update abgeschlossen (README, ROADMAP, ARCHITECTURE und dieser Status an `be6bca7` angeglichen).
+
+### Teilweise umgesetzt
+
+- **IMP-14:** Streaming-Dateihashes in 1-MiB-Chunks (`hash_file_sha256`/`hash_file_sha512`) und dateibasierte `DownloadPlan.staged_download`-Pläne sind vorhanden; Live-Downloadfortschritt und Abbruch während eines laufenden curl-Downloads im UI fehlen weiterhin.
+- **IMP-17:** Required-Dependencies werden (nur erste Ebene, max. 8) aufgelöst, gegen installierte Plugins/JARs geprüft und transaktional im selben Batch installiert; eine Install-Vorschau mit Checkbox/Bestätigung und transitive Auflösung fehlen.
+
+### Weiterhin offen
+
+- **IMP-19** (geplante Backups), **IMP-21** (Spieler/Ops/Whitelist/Bans), **IMP-22** (Erststart-Assistent, `start.bat`-Import, automatisches Laden der Versionen), **IMP-23** (Home-Dashboard mit Attention-Items), **IMP-25** (Server-Detailansicht/IA-Rework), **IMP-26** (Befehlspalette/Kürzel), **IMP-29** (Port-/Firewall-/Geyser-/Online-Mode-Hinweise), **IMP-30** (Diagnose-/Support-Paket), **IMP-31** (Update-Signatur + Anti-Rollback + TEMP-Staging), **IMP-33** (MCP-Aktions-Tools + Runtime-Lock), **IMP-34** (MCP Streamable HTTP), **IMP-38** (Modrinth-Icon-Cache), **IMP-39** (i18n-Vorbereitung).
+
+### Verbleibende Verbesserungen mit hohem Wert
+
+1. **Backups streamen statt im RAM bauen:** `create_backup` liest jede Datei komplett (`Fs.read`), baut das gesamte `zip.Archive` im Speicher und schreibt erst am Ende `to_bytes` (`backups.blood:453-473`). Für große Server (>1 GB) ist das die größte verbleibende Speicher-/Stabilitätslast.
+2. **JAR-Metadaten begrenzt lesen:** `detect_jar_contents` (`metadata.blood:219-227`) liest das komplette Server-JAR und `zip_text` (`content.blood:327-329`) jedes Plugin-JAR vollständig, nur um Manifest/`plugin.yml` zu lesen. Bounded Reads bzw. ein Inventar-Cache würden Scan und Start deutlich entlasten.
+3. **Update-Vertrauenskette (IMP-31):** Ed25519-Signatur des Manifests plus Anti-Rollback/Sequenzprüfung in CI und Updater sowie ein `%TEMP%`-Staging-Fallback, wenn der EXE-Ordner nicht beschreibbar ist (`updater.blood:195-217` staged weiterhin neben der EXE).
+4. **Download-Fortschritt und Abbruch (IMP-14-Rest):** curl läuft blockierend über `Process.run` mit 600-s-Timeout; Fortschritt aus der Temp-Datei und ein Abbruch, der den laufenden Download beendet, fehlen.
+5. **Content-Vorschau (IMP-17-Rest):** Required-Dependencies vor der Installation mit Namen anzeigen und bestätigen lassen; optional transitive Auflösung.
+6. **Produktlücken:** Onboarding/`start.bat`-Import (IMP-22), Spieler-Verwaltung (IMP-21), Home-Dashboard (IMP-23), Server-Detailansicht (IMP-25), Befehlspalette (IMP-26), Backup-Zeitpläne (IMP-19), Hinweise (IMP-29), Diagnose-Paket (IMP-30), MCP-Aktionen/HTTP (IMP-33/34), Icon-Cache (IMP-38), i18n (IMP-39).
+7. **Modularisierung:** `view.blood` (~101 KB), `update.blood` (~74 KB), `content.blood` (~66 KB) und `worker.blood` (~31 KB) sind die Hotfiles mit den meisten Merge-Konflikten; eine Aufteilung (z. B. Seiten-Views, Content-Core/Dependencies/Updates, Update-Handler) würde parallele Arbeit erleichtern.
+8. **Tests/Barrierefreiheit:** Render-Tests pro Seite mit realistisch gefülltem State (IMP-36) und A11y-/Schmal-Fenster-Pass (IMP-37) ergänzen.
+
+---
+
 ## 1. Executive Summary
 
 BloodMC 0.2 ist ein erstaunlich sauberes, sicherheitsbewusstes Projekt: Pfad-Containment für Modrinth-Inhalte, SHA-256/SHA-512-Verifikation, atomare Registry-Writes, Zip-Slip-Schutz im neuen Backup-Modul, ein bewusst kleiner Prozess-Footprint (ein Worker-Thread, unbeschränkte Channels) und eine gute Testbasis für reine Logik. Die Architektur (State/Msg/Job/Done + ein Worker + `apply`) ist für die aktuelle Funktionsbreite tragfähig.
