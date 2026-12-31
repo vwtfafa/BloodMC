@@ -1,0 +1,113 @@
+namespace bloodmc
+
+test "IMP-29 EULA acceptance and clean default configuration" {
+    let props = "online-mode=true\nenable-rcon=false\nserver-port=25565\nview-distance=10\nsimulation-distance=10\nspawn-protection=16\nwhite-list=false\n"
+    let clean = analyze_server_hints(props, [], true)
+    assert count_hints_by_severity(clean.view_of(), .Warning) == 0
+    assert count_hints_by_severity(clean.view_of(), .Critical) == 0
+    assert count_hints_by_severity(clean.view_of(), .Info) == 1
+    assert clean[0].id == "server-port-firewall"
+    assert clean[0].detail.contains("TCP port 25565")
+
+    let unaccepted = analyze_server_hints("", [], false)
+    assert unaccepted.len() == 1
+    assert unaccepted[0].id == "eula-not-accepted"
+    assert unaccepted[0].severity == .Critical
+}
+
+test "IMP-29 offline mode warns and notes proxy plugin authentication" {
+    let plain = analyze_server_hints("online-mode=false\n", [], true)
+    assert plain.len() == 1
+    assert plain[0].severity == .Warning
+    assert plain[0].detail.contains("impersonate")
+
+    let proxy_names: Vec<str> = ["Velocity"]
+    let proxied = analyze_server_hints("online-mode=false\n", proxy_names.view_of(), true)
+    assert proxied.len() == 1
+    assert proxied[0].detail.contains("proxy plugin is present")
+    assert proxied[0].detail.contains("direct backend access")
+
+    let bungee_names: Vec<str> = ["BUNGEEGUARD"]
+    let bungee = analyze_server_hints("online-mode=false\n", bungee_names.view_of(), true)
+    assert bungee[0].detail.contains("proxy plugin is present")
+}
+
+test "IMP-29 RCON severity depends on password strength" {
+    let missing = analyze_server_hints("enable-rcon=true\n", [], true)
+    assert missing.len() == 1
+    assert missing[0].id == "rcon-weak-password"
+    assert missing[0].severity == .Critical
+
+    let short = analyze_server_hints("enable-rcon=true\nrcon.password=short\n", [], true)
+    assert short.len() == 1
+    assert short[0].severity == .Critical
+
+    let strong = analyze_server_hints("enable-rcon=true\nrcon.password=long-secret\n", [], true)
+    assert strong.len() == 1
+    assert strong[0].id == "rcon-private-binding"
+    assert strong[0].severity == .Info
+    assert strong[0].detail.contains("public internet")
+}
+
+test "IMP-29 reports the configured server port" {
+    let custom = analyze_server_hints("server-port=25570\n", [], true)
+    assert custom.len() == 1
+    assert custom[0].title.contains("25570")
+    assert custom[0].detail.contains("TCP port 25570")
+
+    let invalid = analyze_server_hints("server-port=70000\n", [], true)
+    assert invalid.len() == 0
+}
+
+test "IMP-29 detects Geyser and Floodgate names case-insensitively" {
+    let geyser_names: Vec<str> = ["Geyser-Spigot"]
+    let geyser = analyze_server_hints("", geyser_names.view_of(), true)
+    assert geyser.len() == 1
+    assert geyser[0].id == "geyser-udp-port"
+    assert geyser[0].detail.contains("UDP port 19132")
+
+    let floodgate_names: Vec<str> = ["FLOODGATE"]
+    let floodgate = analyze_server_hints("", floodgate_names.view_of(), true)
+    assert floodgate.len() == 1
+    assert floodgate[0].id == "geyser-udp-port"
+}
+
+test "IMP-29 warns for high distances and vulnerable offline access" {
+    let high_distance = analyze_server_hints(
+        "view-distance=17\nsimulation-distance=13\n",
+        [],
+        true,
+    )
+    assert high_distance.len() == 2
+    assert high_distance[0].id == "high-view-distance"
+    assert high_distance[0].severity == .Warning
+    assert high_distance[1].id == "high-simulation-distance"
+    assert high_distance[1].severity == .Warning
+
+    let offline_risks = analyze_server_hints(
+        "online-mode=false\nspawn-protection=0\nwhite-list=false\n",
+        [],
+        true,
+    )
+    assert offline_risks.len() == 3
+    assert offline_risks[1].id == "offline-zero-spawn-protection"
+    assert offline_risks[2].id == "offline-open-whitelist"
+
+    let protected = analyze_server_hints(
+        "online-mode=true\nspawn-protection=0\nwhite-list=false\n",
+        [],
+        true,
+    )
+    assert protected.len() == 0
+}
+
+test "IMP-29 severity counts include only the selected severity" {
+    let hints = analyze_server_hints(
+        "online-mode=false\nenable-rcon=true\nserver-port=25570\nview-distance=17\n",
+        [],
+        false,
+    )
+    assert count_hints_by_severity(hints.view_of(), .Critical) == 2
+    assert count_hints_by_severity(hints.view_of(), .Warning) == 2
+    assert count_hints_by_severity(hints.view_of(), .Info) == 1
+}

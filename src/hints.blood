@@ -1,0 +1,164 @@
+namespace bloodmc
+
+@derive(Copy, Eq)
+pub enum HintSeverity {
+    Info
+    Warning
+    Critical
+}
+
+pub struct ServerHint {
+    pub id: str
+    pub severity: HintSeverity
+    pub title: str
+    pub detail: str
+}
+
+/// Derives actionable configuration and network reminders without side effects.
+pub fn analyze_server_hints(props_text: str, plugin_names: [str], eula_accepted: bool) -> Vec<ServerHint> {
+    let hints: Vec<ServerHint> = []
+
+    if !eula_accepted {
+        hints.push(ServerHint {
+            id: "eula-not-accepted"
+            severity: .Critical
+            title: "Accept the Minecraft EULA"
+            detail: "The server will not start until you review and accept the Minecraft EULA."
+        })
+    }
+
+    let has_proxy = false
+    let has_geyser = false
+    for plugin in plugin_names {
+        let name = lower(plugin)
+        if name.contains("velocity") || name.contains("bungee") {
+            has_proxy = true
+        }
+        if name.contains("geyser") || name.contains("floodgate") {
+            has_geyser = true
+        }
+    }
+
+    let online_mode = properties_value(props_text, "online-mode")
+    let offline_mode = match online_mode {
+        .Some(value) => lower(value) == "false",
+        .None => false,
+    }
+    if offline_mode {
+        let detail = if has_proxy {
+            "Offline mode allows unauthenticated players to impersonate names; a proxy plugin is present, so verify the proxy authenticates players and protects direct backend access."
+        } else {
+            "Offline mode allows unauthenticated players to impersonate names. Use authenticated online mode unless a securely configured proxy handles authentication."
+        }
+        hints.push(ServerHint {
+            id: "online-mode-disabled"
+            severity: .Warning
+            title: "Online authentication is disabled"
+            detail: detail
+        })
+
+        let spawn_protection = properties_value(props_text, "spawn-protection")
+        if spawn_protection is .Some(value) && value == "0" {
+            hints.push(ServerHint {
+                id: "offline-zero-spawn-protection"
+                severity: .Warning
+                title: "Spawn protection is disabled"
+                detail: "With online-mode=false, anyone able to join can modify the unprotected spawn area."
+            })
+        }
+        let whitelist = properties_value(props_text, "white-list")
+        if whitelist is .Some(value) && lower(value) == "false" {
+            hints.push(ServerHint {
+                id: "offline-open-whitelist"
+                severity: .Warning
+                title: "The offline-mode server is not whitelisted"
+                detail: "With online-mode=false and white-list=false, unauthenticated players can join without an allowlist."
+            })
+        }
+    }
+
+    let rcon_enabled = match properties_value(props_text, "enable-rcon") {
+        .Some(value) => lower(value) == "true",
+        .None => false,
+    }
+    if rcon_enabled {
+        let password = properties_value(props_text, "rcon.password")
+        let weak_password = match password {
+            .Some(value) => value.len() < 8,
+            .None => true,
+        }
+        if weak_password {
+            hints.push(ServerHint {
+                id: "rcon-weak-password"
+                severity: .Critical
+                title: "RCON password is missing or too short"
+                detail: "RCON is enabled with an empty or shorter-than-8-character password; set a strong unique secret before exposing it."
+            })
+        } else {
+            hints.push(ServerHint {
+                id: "rcon-private-binding"
+                severity: .Info
+                title: "Keep RCON bound to a private network"
+                detail: "RCON is enabled; restrict its port to trusted hosts and do not forward it to the public internet."
+            })
+        }
+    }
+
+    let port = server_port(props_text)
+    if port is .Some(value) {
+        hints.push(ServerHint {
+            id: "server-port-firewall"
+            severity: .Info
+            title: "Check firewall and port forwarding for ${value}"
+            detail: "Minecraft Java connections use TCP port ${value}; allow or forward this actual server port only if remote players need access."
+        })
+    }
+
+    if has_geyser {
+        hints.push(ServerHint {
+            id: "geyser-udp-port"
+            severity: .Info
+            title: "Geyser/Floodgate may need UDP 19132"
+            detail: "For Bedrock clients, allow or forward UDP port 19132 (or the UDP port configured for Geyser)."
+        })
+    }
+
+    let view_distance = properties_value(props_text, "view-distance")
+    let view_distance_number = match view_distance {
+        .Some(value) => try { std.num.parse_u64(value)? } catch { _e => 0 },
+        .None => 0,
+    }
+    if view_distance_number > 16 {
+        hints.push(ServerHint {
+            id: "high-view-distance"
+            severity: .Warning
+            title: "View distance is unusually high"
+            detail: "A view-distance above 16 can increase chunk generation, memory use, and server load."
+        })
+    }
+
+    let simulation_distance = properties_value(props_text, "simulation-distance")
+    let simulation_distance_number = match simulation_distance {
+        .Some(value) => try { std.num.parse_u64(value)? } catch { _e => 0 },
+        .None => 0,
+    }
+    if simulation_distance_number > 12 {
+        hints.push(ServerHint {
+            id: "high-simulation-distance"
+            severity: .Warning
+            title: "Simulation distance is unusually high"
+            detail: "A simulation-distance above 12 can substantially increase ticking-entity and server workload."
+        })
+    }
+
+    hints
+}
+
+/// Counts hints of one severity.
+pub fn count_hints_by_severity(hints: [ServerHint], severity: HintSeverity) -> u64 {
+    let count: u64 = 0
+    for hint in hints {
+        if hint.severity == severity { count += 1 }
+    }
+    count
+}
