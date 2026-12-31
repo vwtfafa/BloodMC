@@ -1,0 +1,177 @@
+namespace bloodmc
+
+/// One Minecraft server process launched by BloodMC. The linear child handle is owned here and
+/// must be consumed by stop/shutdown (abort/close_exit).
+pub struct RunningServer {
+    pub directory: str
+    pub child: std.sys.IoChild
+    pub pid: u32
+    pub exited: bool
+    pub exit_code: u64
+}
+
+/// All server processes this BloodMC session launched. Lives on the worker thread.
+pub struct ServerManager {
+    pub running: Vec<RunningServer>
+}
+
+pub fn manager_new() -> ServerManager {
+    ServerManager { running: std.Vec.new_linear<RunningServer>() }
+}
+
+pub fn console_log_path(directory: str) -> str {
+    std.path.join(std.path.join(directory, ".bloodmc"), "console.log")
+}
+
+/// `JAVA_HOME\bin\java(.exe)` when set, otherwise `java` from PATH.
+pub fn java_executable(java_home: str) -> str {
+    let exe = if std.os.target() is .Windows { "java.exe" } else { "java" }
+    if java_home.is_empty() { return exe }
+    std.path.join(std.path.join(java_home, "bin"), exe)
+}
+
+fn manager_index(m: ServerManager, directory: str) -> Option<u64> {
+    for i in 0..m.running.len() {
+        if same_directory(m.running[i].directory, directory) { return .Some(i) }
+    }
+    .None
+}
+
+/// Starts the detected server JAR with safe default memory and appends both streams to
+/// `.bloodmc/console.log`. The child stdin pipe is kept for console commands.
+pub fn start_server(
+    mut m: ServerManager,
+    directory: str,
+    jar: str,
+    java_exe: str,
+    memory_mb: u64,
+) -> u32 needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+    if manager_index(m, directory).is_some() {
+        fail failure("This server is already running under BloodMC.")
+    }
+    if !safe_jar_name(jar) { fail failure("The detected server JAR name is unsafe.") }
+    let jar_path = std.path.join(directory, jar)
+    if !is_file(jar_path) { fail failure("The detected server JAR is missing: $jar") }
+
+    let data_dir = std.path.join(directory, ".bloodmc")
+    try { std.sys.Fs.make_dir_all(data_dir)? } catch { _e => {} }
+
+    // Keep a single console log bounded: move the previous session's log aside before appending.
+    let log_path = console_log_path(directory)
+    if is_file(log_path) {
+        let size = try { std.sys.Fs.stat(log_path)?.len } catch { _e => 0 }
+        if size > 262144 {
+            let previous = std.path.join(data_dir, "console.prev.log")
+            discard_file(previous)
+            try { std.sys.Fs.rename(log_path, previous)? } catch { _e => {} }
+        }
+    }
+
+    let cmd = std.sys.command(java_exe)
+    cmd.cwd = directory.clone()
+    cmd.args.push("-Xms512M")
+    cmd.args.push("-Xmx${memory_mb}M")
+    cmd.args.push("-jar")
+    cmd.args.push(jar.clone())
+    cmd.args.push("nogui")
+
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .File { path: log_path.clone(), append: true },
+        stderr: .MergeStdout,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch {
+        std.sys.IoError { .. } => fail failure("Could not start Java. Is Java installed and on PATH (or JAVA_HOME set)?")
+    }
+    let pid = child.pid()
+    std.Vec.push_linear(mut m.running, RunningServer {
+        directory: directory.clone(),
+        child,
+        pid,
+        exited: false,
+        exit_code: 0,
+    })
+    pid
+}
+
+/// Polls process state. Returns (running, exit_code). Never throws to the caller.
+pub fn refresh_server(mut m: ServerManager, directory: str) -> (bool, u64) needs { std.sys.Process } {
+    let .Some(i) = manager_index(m, directory) else { return (false, 0) }
+    if !m.running[i].exited {
+        let status = try { std.sys.IoChild.try_wait(mut m.running[i].child)? } catch { _e => .None }
+        if status is .Some(exit) {
+            m.running[i].exited = true
+            m.running[i].exit_code = match exit {
+                .Code { code } => code.to_u64(),
+                _ => 0,
+            }
+        }
+    }
+    (!m.running[i].exited, m.running[i].exit_code)
+}
+
+/// Writes one console command to the server stdin.
+pub fn send_command(mut m: ServerManager, directory: str, command: str) needs { std.sys.Process } fails { Fail } {
+    let .Some(i) = manager_index(m, directory) else {
+        fail failure("This server is not running under BloodMC. Start it from the Console page.")
+    }
+    if m.running[i].exited { fail failure("The server process has stopped.") }
+    let payload = "${command}\n"
+    let data: [u8] = payload
+    try { std.sys.IoChild.write_all(mut m.running[i].child, data)? } catch {
+        _e => fail failure("Could not write to the server console (the process may have exited).")
+    }
+}
+
+/// Graceful `stop` with a bounded wait, then force-kill; `force` skips the graceful attempt.
+pub fn stop_server(mut m: ServerManager, directory: str, force: bool) needs { std.sys.Process } fails { Fail } {
+    let .Some(i) = manager_index(m, directory) else {
+        fail failure("This server is not running under BloodMC.")
+    }
+    if i >= m.running.len() { fail failure("Server entry vanished.") }
+    let rs = try { std.Vec.remove(mut m.running, i)? } catch { _e => fail failure("Could not detach the server process.") }
+
+    if force || rs.exited {
+        std.sys.IoChild.abort(move rs.child)
+        return
+    }
+    let payload = "stop\n"
+    let data: [u8] = payload
+    let _ = try { std.sys.IoChild.write_all(mut rs.child, data)? } catch { _e => {} }
+    let exited = try { std.sys.IoChild.wait_within(mut rs.child, 20_000_000_000)? } catch { _e => .None }
+    if exited.is_none() {
+        std.sys.IoChild.abort(move rs.child)
+    } else {
+        let _ = try { std.sys.IoChild.close_exit(move rs.child)? } catch { _e => std.sys.Exit.Unknown }
+    }
+}
+
+/// Best-effort cleanup when the worker thread shuts down with the application.
+/// Consumes the manager (and every linear child handle).
+pub fn shutdown_all(move m: ServerManager) needs { std.sys.Process } {
+    let ServerManager { running } = m
+    std.Vec.drain_with(move running) { move rs =>
+        if !rs.exited {
+            let payload = "stop\n"
+            let data: [u8] = payload
+            let _ = try { std.sys.IoChild.write_all(mut rs.child, data)? } catch { _e => {} }
+            let _ = try { let _ = std.sys.IoChild.wait_within(mut rs.child, 3_000_000_000)? } catch { _e => {} }
+        }
+        std.sys.IoChild.abort(move rs.child)
+    }
+}
+
+/// Last console lines from the appended log file (bounded for the UI).
+pub fn console_log_tail(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let lines: Vec<str> = []
+    let text = read_optional(path) ?? ""
+    for raw in text.lines() { lines.push(raw.clone()) }
+    let max_lines: u64 = 200
+    let start = if lines.len() > max_lines { lines.len() - max_lines } else { 0 }
+    let out: Vec<str> = []
+    for i in start..lines.len() { out.push(lines[i].clone()) }
+    out
+}

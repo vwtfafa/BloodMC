@@ -1,0 +1,698 @@
+namespace bloodmc
+
+// Backup and restore for registered Minecraft server directories.
+//
+// Archives are plain ZIP files written and read through the pure-Blood `zip`
+// package, so this module works without PowerShell and keeps full control over
+// which entries are stored and where extracted entries may land.
+//
+// Layout chosen by the UI/worker layer:
+// `<data_dir>/backups/<server-folder>/<slug>-<label>-<nanos>.zip`.
+// `restore_backup` derives the folder that holds an archive from the archive
+// path itself and writes its mandatory pre-restore safety backup next to it.
+
+/// The zip reader ships with small default caps (256 MiB archive, 64 MiB per
+/// entry). Server archives routinely exceed those, so backups use generous
+/// bounds. The archive is still read fully into memory by the zip package.
+const ZIP_ENTRY_LIMIT: u64 = 1_000_000
+const ZIP_BYTE_LIMIT: u64 = 8_000_000_000_000
+
+/// One backup archive as shown in the Backups page.
+pub struct BackupInfo {
+    pub file_name: str
+    pub path: str
+    pub size: u64
+    /// Unix epoch seconds (from the file modification time when listing).
+    pub created_unix: i64
+}
+
+/// `<data_dir>/backups`, the shared root of every server's backup folder.
+pub fn backups_root(data_dir: str) -> str {
+    std.path.join(data_dir, "backups")
+}
+
+// ---------------------------------------------------------------------------
+// Safe names and path helpers (both `/` and `\` are treated as separators)
+// ---------------------------------------------------------------------------
+
+priv fn sep_at(path: str, i: u64) -> bool {
+    let c = path.byte(i)
+    c == '/' || c == '\\'
+}
+
+/// Lower-cased, slash-normalized key used only for path comparisons.
+priv fn path_cmp_key(path: str) -> str {
+    lower(path.replace("\\", "/"))
+}
+
+/// Slash-normalized path used for the stable slug signature (case preserved).
+priv fn path_sig_key(path: str) -> str {
+    path.replace("\\", "/")
+}
+
+/// Final path component, accepting both separator styles and trailing ones.
+priv fn leaf_name(path: str) -> str {
+    let end: u64 = path.len()
+    while end > 0 && sep_at(path, end - 1) {
+        end -= 1
+    }
+    let start: u64 = 0
+    for i in 0..end {
+        if sep_at(path, i) {
+            start = i + 1
+        }
+    }
+    "${path[start..end]}"
+}
+
+/// Parent folder accepting both separator styles. Returns `""` for a path
+/// without a separator. Keeps the root separator of Windows drive paths.
+priv fn parent_of(path: str) -> str {
+    let end: u64 = path.len()
+    let last: u64 = 0
+    let found = false
+    for i in 0..end {
+        if sep_at(path, i) {
+            last = i
+            found = true
+        }
+    }
+    if !found {
+        return ""
+    }
+    let cut: u64 = last
+    if last == 0 {
+        return "${path[0..1]}"
+    }
+    if last > 0 && path.byte(last - 1) == ':' {
+        return "${path[0..last + 1]}"
+    }
+    "${path[0..cut]}"
+}
+
+/// Replaces every character outside `[A-Za-z0-9-_]` with `-`, collapses runs
+/// of dashes and trims leading/trailing dashes. Returns `""` when nothing is
+/// left; callers choose their own fallback.
+priv fn ascii_slug(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let last_dash = false
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        let keep = (c >= '0' && c <= '9')
+            || (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || c == '-'
+            || c == '_'
+        if keep {
+            out.push_byte(c)
+            last_dash = false
+        } else if !last_dash {
+            out.push_byte('-')
+            last_dash = true
+        }
+    }
+    let built = std.text.from_utf8_lossy(out.view_of())
+    let start: u64 = 0
+    let end: u64 = built.len()
+    while start < end && built.byte(start) == '-' {
+        start += 1
+    }
+    while end > start && built.byte(end - 1) == '-' {
+        end -= 1
+    }
+    "${built[start..end]}"
+}
+
+/// Cuts an ASCII slug to at most `max` bytes. Slugs are ASCII by construction.
+priv fn clip_ascii(slug: str, max: u64) -> str {
+    if slug.len() <= max {
+        return "$slug"
+    }
+    "${slug[0..max]}"
+}
+
+/// Stable, file-system-safe prefix for backup file names.
+///
+/// The readable part comes from `name` when given, otherwise from the server
+/// directory's final component. A short SHA-256 signature of the normalized
+/// directory path keeps two equally named servers (or two folders named
+/// `server`) from producing identical file prefixes.
+pub fn backup_slug(name: str, directory: str) -> str {
+    let wanted = "${name.trim()}"
+    let raw = if wanted.is_empty() { leaf_name(directory) } else { wanted }
+    let cleaned = ascii_slug(raw)
+    let base = if cleaned.is_empty() { "server" } else { clip_ascii(cleaned, 48) }
+    let key = path_sig_key(directory)
+    let key_bytes: [u8] = key
+    let digest = sha256_hex(key_bytes)
+    let signature = "${digest[0..12]}"
+    "$base-$signature"
+}
+
+/// Stable per-server backup folder name for the UI/worker layer:
+/// `<safe-name>-<profile id>`. The registry id already disambiguates servers,
+/// so no path signature is needed here.
+pub fn backup_folder_name(id: u64, name: str) -> str {
+    let cleaned = ascii_slug("${name.trim()}")
+    let base = if cleaned.is_empty() { "server" } else { clip_ascii(cleaned, 40) }
+    "$base-$id"
+}
+
+/// Sanitizes a user supplied backup label; `""` means "no label segment".
+priv fn clean_label(label: str) -> str {
+    let trimmed = "${label.trim()}"
+    if trimmed.is_empty() {
+        return ""
+    }
+    clip_ascii(ascii_slug(trimmed), 24)
+}
+
+// ---------------------------------------------------------------------------
+// File system walking and exclusion rules
+// ---------------------------------------------------------------------------
+
+priv struct BackupFile {
+    abs: str
+    rel: str
+}
+
+/// Top-level folders BloodMC owns or that belong to an interrupted restore.
+priv fn excluded_top_dir(name: str) -> bool {
+    name == ".bloodmc"
+        || name.starts_with(".bloodmc-restore-")
+        || name.contains(".bloodmc-backup-")
+}
+
+/// Temporary download/update/backup artifacts that must never be archived.
+priv fn excluded_backup_file(name: str) -> bool {
+    let n = lower(name)
+    n.ends_with(".bloodmc-download")
+        || n.ends_with(".bloodmc-update")
+        || n.contains(".bloodmc-backup-")
+        || n.starts_with(".bloodmc-restore-")
+}
+
+/// True when `child` is exactly `dir` or below it (slash-normalized,
+/// case-insensitive comparison for Windows paths).
+priv fn path_within(dir: str, child: str) -> bool {
+    let d = path_cmp_key(dir)
+    let c = path_cmp_key(child)
+    if c == d {
+        return true
+    }
+    c.starts_with("$d/")
+}
+
+priv fn backup_stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.stat(path)?)
+    } catch {
+        _e => .None
+    }
+}
+
+/// Recursively collects the files to archive.
+///
+/// `backup_key` names the folder the resulting ZIP is written to. When that
+/// folder lives inside the server directory (unusual, but possible), it is
+/// skipped as a whole so backups never nest. The destination file itself is
+/// always skipped by exact path as a second line of defense.
+priv fn collect_backup_files(
+    dir: str,
+    rel_prefix: str,
+    root_key: str,
+    backup_key: str,
+    target_key: str,
+    mut files: Vec<BackupFile>,
+) needs { std.sys.Fs } fails { Fail } {
+    let entries = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        e => fail failure("Could not read folder '$dir' while preparing the backup: $e")
+    }
+    for entry in entries {
+        let name = entry.name.clone()
+        let abs = std.path.join(dir, name)
+        let rel = if rel_prefix.is_empty() {
+            name.clone()
+        } else {
+            "$rel_prefix/$name"
+        }
+        let child_key = path_cmp_key(abs)
+        if child_key == target_key {
+            continue
+        }
+        if entry.kind == std.sys.FileKind.Dir {
+            if rel_prefix.is_empty() && excluded_top_dir(name) {
+                continue
+            }
+            if name.contains(".bloodmc-backup-") {
+                continue
+            }
+            if backup_key != root_key && child_key == backup_key {
+                continue
+            }
+            collect_backup_files(abs, rel, root_key, backup_key, target_key, mut files)?
+        } else if entry.kind == std.sys.FileKind.File {
+            if excluded_backup_file(name) {
+                continue
+            }
+            files.push(BackupFile { abs, rel })
+        }
+        // Symlinks and other special entries are deliberately not followed.
+    }
+}
+
+/// Picks stored (uncompressed) entries for formats that are already compressed.
+priv fn zip_method_for(rel: str) -> zip.Method {
+    let n = lower(rel)
+    if n.ends_with(".zip")
+        || n.ends_with(".jar")
+        || n.ends_with(".war")
+        || n.ends_with(".gz")
+        || n.ends_with(".tgz")
+        || n.ends_with(".xz")
+        || n.ends_with(".png")
+        || n.ends_with(".jpg")
+        || n.ends_with(".jpeg")
+        || n.ends_with(".webp")
+        || n.ends_with(".ico")
+        || n.ends_with(".ogg")
+        || n.ends_with(".mp3")
+        || n.ends_with(".mp4")
+        || n.ends_with(".webm")
+        || n.ends_with(".mcworld")
+        || n.ends_with(".mcpack")
+    {
+        zip.Method.Stored
+    } else {
+        zip.Method.Deflated
+    }
+}
+
+/// `<directory>/<stem>.zip`, adding a counter before the extension on collision.
+priv fn unique_zip_path(directory: str, stem: str) -> str needs { std.sys.Fs } {
+    let first = std.path.join(directory, "$stem.zip")
+    if !path_exists(first) {
+        return first
+    }
+    let n: u64 = 1
+    let candidate = std.path.join(directory, "$stem-$n.zip")
+    while path_exists(candidate) {
+        n += 1
+        candidate = std.path.join(directory, "$stem-$n.zip")
+    }
+    candidate
+}
+
+/// Appends `-1`, `-2`, ... to a path until it does not exist yet.
+priv fn unique_existing_path(base: str) -> str needs { std.sys.Fs } {
+    if !path_exists(base) {
+        return base.clone()
+    }
+    let n: u64 = 1
+    let candidate = "$base-$n"
+    while path_exists(candidate) {
+        n += 1
+        candidate = "$base-$n"
+    }
+    candidate
+}
+
+// ---------------------------------------------------------------------------
+// Create
+// ---------------------------------------------------------------------------
+
+/// Creates a timestamped ZIP backup of `server_dir` inside `backup_root`.
+///
+/// `label` is an optional short marker (for example `"pre-restore"` or
+/// `"manual"`) embedded in the file name. Returns the metadata of the new
+/// archive. On failure no destination ZIP is left behind.
+pub fn create_backup(
+    server_dir: str,
+    backup_root: str,
+    label: str,
+) -> BackupInfo needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Fail } {
+    let root = open_root(server_dir)?
+
+    try {
+        std.sys.Fs.make_dir_all(backup_root)?
+    } catch {
+        e => fail failure("Could not create the backup folder '$backup_root': $e")
+    }
+    let backup_resolved = try {
+        std.path.resolve(backup_root)?
+    } catch {
+        _e => backup_root.clone()
+    }
+
+    let root_key = path_cmp_key(root)
+    let backup_key = path_cmp_key(backup_resolved)
+
+    let slug = backup_slug("", root)
+    let stamp = unix_nanos()
+    let label_part = clean_label(label)
+    let stem = if label_part.is_empty() {
+        "$slug-$stamp"
+    } else {
+        "$slug-$label_part-$stamp"
+    }
+    let target = unique_zip_path(backup_resolved, stem)
+    let target_key = path_cmp_key(target)
+
+    let files: Vec<BackupFile> = []
+    collect_backup_files(root, "", root_key, backup_key, target_key, mut files)?
+
+    let archive = zip.Archive.new()
+    for item in files {
+        let data = try {
+            std.sys.Fs.read(item.abs)?
+        } catch {
+            e => fail failure("Could not read '${item.rel}' while preparing the backup: $e")
+        }
+        let method = zip_method_for(item.rel)
+        try {
+            archive.put(item.rel, data.view_of(), method)?
+        } catch {
+            e => fail failure("Could not compress '${item.rel}' into the backup: $e")
+        }
+    }
+
+    let blob = zip.Archive.to_bytes(archive)
+    try {
+        std.sys.Fs.write(target, blob)?
+    } catch {
+        e => {
+            discard_file(target)
+            fail failure("Could not write the backup ZIP '$target': $e")
+        }
+    }
+
+    let size = match backup_stat(target) {
+        .Some(st) => st.len,
+        .None => 0u64,
+    }
+    BackupInfo {
+        file_name: leaf_name(target),
+        path: target,
+        size,
+        created_unix: stamp / 1_000_000_000,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// List
+// ---------------------------------------------------------------------------
+
+priv fn compare_backups(a: BackupInfo, b: BackupInfo) -> Ordering {
+    if a.created_unix > b.created_unix {
+        return Ordering.Less
+    }
+    if a.created_unix < b.created_unix {
+        return Ordering.Greater
+    }
+    // Equal timestamps: the nanosecond stamp in the file name breaks ties.
+    if a.file_name > b.file_name {
+        return Ordering.Less
+    }
+    if a.file_name < b.file_name {
+        return Ordering.Greater
+    }
+    Ordering.Equal
+}
+
+/// Lists `*.zip` files in `backup_root`, newest first. A missing or unreadable
+/// folder yields an empty list rather than failing the UI.
+pub fn list_backups(backup_root: str) -> Vec<BackupInfo> needs { std.sys.Fs } {
+    let out: Vec<BackupInfo> = []
+    if !path_exists(backup_root) {
+        return out
+    }
+    let entries = try {
+        std.sys.Fs.list(backup_root)?
+    } catch {
+        _e => {
+            return out
+        }
+    }
+    for entry in entries {
+        if entry.kind != std.sys.FileKind.File {
+            continue
+        }
+        let name = entry.name
+        if !lower(name).ends_with(".zip") {
+            continue
+        }
+        let full = std.path.join(backup_root, name)
+        match backup_stat(full) {
+            .Some(st) => out.push(BackupInfo {
+                file_name: name.clone(),
+                path: full,
+                size: st.len,
+                created_unix: st.modified.ns / 1_000_000_000,
+            }),
+            .None => {}
+        }
+    }
+    out.sort_by { a, b => compare_backups(a, b) }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Restore: validate, safety backup, extract safely, merge
+// ---------------------------------------------------------------------------
+
+priv fn relaxed_zip_options() -> zip.Options {
+    zip.Options {
+        max_entries: ZIP_ENTRY_LIMIT,
+        max_archive_bytes: ZIP_BYTE_LIMIT,
+        max_entry_bytes: ZIP_BYTE_LIMIT,
+        max_inflated_bytes: ZIP_BYTE_LIMIT,
+        max_inflate_bytes: ZIP_BYTE_LIMIT,
+    }
+}
+
+/// Validates one ZIP entry name and returns its clean `/`-separated relative
+/// path. Absolute names, drive prefixes and `..` components are rejected
+/// (Zip-Slip protection).
+priv fn safe_entry_rel(raw: str) -> str fails { Fail } {
+    let n = raw.replace("\\", "/")
+    if n.is_empty() {
+        fail failure("The backup contains an entry with an empty name.")
+    }
+    if n.starts_with("/") {
+        fail failure("The backup contains an absolute path entry ('$raw'); restore aborted.")
+    }
+    if n.contains(":") {
+        fail failure("The backup contains a drive/alternate-data entry ('$raw'); restore aborted.")
+    }
+    let parts = n.split("/")
+    let kept: Vec<str> = []
+    for part in parts {
+        if part == ".." {
+            fail failure("The backup contains a path traversal entry ('$raw'); restore aborted before writing it.")
+        }
+        if part.is_empty() || part == "." {
+            continue
+        }
+        kept.push("$part")
+    }
+    if kept.is_empty() {
+        return ""
+    }
+    std.text.join(kept, "/")
+}
+
+/// Extracts every file of `archive_path` into `staging`, validating every path.
+/// Returns the number of file entries written.
+priv fn extract_archive(archive_path: str, staging: str) -> u64 needs { std.sys.Fs } fails { Fail } {
+    let blob = try {
+        std.sys.Fs.read(archive_path)?
+    } catch {
+        e => fail failure("Could not read the backup archive: $e")
+    }
+    let options = relaxed_zip_options()
+    let archive = try {
+        zip.Archive.from_bytes_with(blob.view_of(), options)?
+    } catch {
+        e => fail failure("The backup is not a readable ZIP archive: $e")
+    }
+
+    let entries = archive.entries()
+    let written: u64 = 0
+    for i in 0..entries.len() {
+        let raw_name = entries[i].path.clone()
+        let directory_entry = raw_name.replace("\\", "/").ends_with("/")
+        let rel = safe_entry_rel(raw_name)?
+        if rel.is_empty() {
+            continue
+        }
+        let target = std.path.join(staging, rel)
+        if !path_within(staging, target) {
+            fail failure("The backup entry '$raw_name' resolves outside the restore folder; restore aborted.")
+        }
+        if directory_entry {
+            try {
+                std.sys.Fs.make_dir_all(target)?
+            } catch {
+                e => fail failure("Could not create restored folder '$rel': $e")
+            }
+            continue
+        }
+        let data = try {
+            zip.Archive.bytes_at(archive, i, options)?
+        } catch {
+            e => fail failure("Could not decode '$rel' from the backup: $e")
+        }
+        let parent = parent_of(target)
+        if !parent.is_empty() {
+            try {
+                std.sys.Fs.make_dir_all(parent)?
+            } catch {
+                e => fail failure("Could not create folder for '$rel': $e")
+            }
+        }
+        try {
+            std.sys.Fs.write(target, data)?
+        } catch {
+            e => fail failure("Could not write restored file '$rel': $e")
+        }
+        written += 1
+    }
+    written
+}
+
+/// When the staging folder contains exactly one top-level directory and no
+/// top-level files, that directory is the real archive root (the shape
+/// produced by compressing a folder). Otherwise the staging root itself is.
+priv fn single_top_folder(staging: str) -> Option<str> needs { std.sys.Fs } {
+    let entries = try {
+        std.sys.Fs.list(staging)?
+    } catch {
+        _e => return .None
+    }
+    let dir_count: u64 = 0
+    let only: Option<str> = .None
+    for entry in entries {
+        if entry.kind == std.sys.FileKind.Dir {
+            dir_count += 1
+            only = .Some(std.path.join(staging, entry.name))
+        } else {
+            return .None
+        }
+    }
+    if dir_count == 1 {
+        only
+    } else {
+        .None
+    }
+}
+
+/// Recursively copies `src` over `dst`, replacing files and merging folders.
+/// At the top level, BloodMC state (`.bloodmc`) and restore staging folders
+/// are never overwritten from an archive.
+priv fn merge_tree(src: str, dst: str, top: bool) needs { std.sys.Fs } fails { Fail } {
+    try {
+        std.sys.Fs.make_dir_all(dst)?
+    } catch {
+        e => fail failure("Could not create restore destination '$dst': $e")
+    }
+    let entries = try {
+        std.sys.Fs.list(src)?
+    } catch {
+        e => fail failure("Could not read extracted folder '$src': $e")
+    }
+    for entry in entries {
+        let name = entry.name.clone()
+        if top && (name == ".bloodmc" || name.starts_with(".bloodmc-restore-")) {
+            continue
+        }
+        let from = std.path.join(src, name)
+        let to = std.path.join(dst, name)
+        if entry.kind == std.sys.FileKind.Dir {
+            // A file standing where the archive wants a directory is replaced.
+            if is_file(to) {
+                discard_file(to)
+            }
+            merge_tree(from, to, false)?
+        } else if entry.kind == std.sys.FileKind.File {
+            // A directory standing where the archive wants a file is removed.
+            if is_dir(to) {
+                discard_tree(to)
+            }
+            try {
+                std.sys.Fs.copy_file(from, to)?
+            } catch {
+                e => fail failure("Could not replace '$name' while restoring: $e")
+            }
+        }
+    }
+}
+
+/// Restores `backup_file` into the registered server directory.
+///
+/// Before any server file is changed, a `"pre-restore"` safety backup is
+/// created in the folder that contains `backup_file`. The archive is extracted
+/// into a temporary `.bloodmc-restore-<nanos>` folder inside the server
+/// directory, checked for path traversal, optionally unwrapped from a single
+/// top-level folder, and only then merged over the server files. BloodMC's own
+/// `.bloodmc` folder is never overwritten.
+pub fn restore_backup(
+    server_dir: str,
+    backup_file: str,
+) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Fail } {
+    let root = open_root(server_dir)?
+
+    let archive_path = "${backup_file.trim()}"
+    if archive_path.is_empty() {
+        fail failure("Choose a backup ZIP to restore.")
+    }
+    let leaf = leaf_name(archive_path)
+    if leaf.is_empty() || leaf == "." || leaf == ".." {
+        fail failure("The backup file name is invalid.")
+    }
+    if !lower(leaf).ends_with(".zip") {
+        fail failure("The selected backup is not a .zip file.")
+    }
+    if !is_file(archive_path) {
+        fail failure("The backup file does not exist or is not a regular file: $archive_path")
+    }
+    let backup_folder = parent_of(archive_path)
+    if backup_folder.is_empty() {
+        fail failure("The full path to the backup ZIP is required (its containing folder could not be determined).")
+    }
+
+    // Mandatory undo point, created before the server directory is touched.
+    let pre = create_backup(root, backup_folder, "pre-restore")?
+
+    let stamp = unix_nanos()
+    let wanted_staging = std.path.join(root, ".bloodmc-restore-$stamp")
+    let staging = unique_existing_path(wanted_staging)
+    try {
+        std.sys.Fs.make_dir_all(staging)?
+    } catch {
+        e => fail failure("Could not create the restore staging folder: $e")
+    }
+
+    let problem = try {
+        let count = extract_archive(archive_path, staging)?
+        if count == 0 {
+            fail failure("The backup archive contains no files.")
+        }
+        let source = match single_top_folder(staging) {
+            .Some(wrapped) => wrapped,
+            .None => staging.clone(),
+        }
+        merge_tree(source, root, true)?
+        ""
+    } catch {
+        Fail { msg } => msg
+    }
+
+    if !problem.is_empty() {
+        discard_tree(staging)
+        fail failure("Restore failed: $problem The server was not fully restored. The pre-restore safety backup was kept at ${pre.path}; restore that ZIP to return to the previous state.")
+    }
+
+    discard_tree(staging)
+}

@@ -8,7 +8,12 @@ priv fn submit(mut s: State, move job: Job, jobs: std.sync.Channel<Job>, mut cmd
     }
 }
 
-priv fn collect(mut s: State, results: std.sync.Channel<Done>, mut cmds: ui.Cmds<Msg>) {
+priv fn collect(
+    mut s: State,
+    jobs: std.sync.Channel<Job>,
+    results: std.sync.Channel<Done>,
+    mut cmds: ui.Cmds<Msg>,
+) {
     while true {
         match results.try_recv() {
             .Ok(done) => {
@@ -18,19 +23,34 @@ priv fn collect(mut s: State, results: std.sync.Channel<Done>, mut cmds: ui.Cmds
             .Err(_) => break
         }
     }
+    // While the Console page is open, keep tailing the log even with no request job pending.
+    let console_active = s.page == Page.Console && !s.console_directory.is_empty()
+    if console_active && !s.console_poll_inflight {
+        s.console_poll_inflight = true
+        let _ = jobs.try_send(Job.ConsolePoll { directory: s.console_directory.clone() })
+    }
     if s.quit {
         cmds.quit()
     } else if s.pending > 0 {
         cmds.after(std.time.millis(60), Msg.Poll)
+    } else if console_active {
+        s.polling = true
+        cmds.after(std.time.millis(350), Msg.Poll)
     } else {
         s.polling = false
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    // `BloodMC.exe mcp` runs the fixed-tool MCP server over stdio (BMC-008) instead of the window.
+    if mcp_stdio_requested() {
+        return run_stdio()
+    }
     provide { std.tasks.PoolTasks, ui.WindowHost } {
         let dir = data_dir()
         let temp: str = std.sys.Env.var("TEMP") ?? "."
+        let java_home: str = std.sys.Env.var("JAVA_HOME") ?? ""
+        let java_exe = java_executable(java_home)
         let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
         let results: std.sync.Channel<Done> = std.sync.Channel.new(0)
         // The registry is one tiny local JSON file: load it before the window opens so the
@@ -47,7 +67,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
         }
         let code: u8 = 0
         scope {
-            let worker = fork { work(dir, temp, jobs, results) }
+            let worker = fork { work(dir, temp, java_exe, jobs, results) }
             code = ui.app.run(
                 "BloodMC",
                 1120.0,
@@ -56,7 +76,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
                 draw,
                 { mut s, move msg, mut cmds =>
                     match move msg {
-                        .Poll => collect(mut s, results, mut cmds)
+                        .Poll => collect(mut s, jobs, results, mut cmds)
                         other => {
                             if handle(mut s, move other) is .Some(job) { submit(mut s, move job, jobs, mut cmds) }
                         }

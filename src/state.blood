@@ -27,7 +27,7 @@ pub fn page_description(page: Page) -> str {
         .Servers => "Register and manage local Paper server profiles."
         .Content => "Discover plugins and datapacks, and manage what is installed on your servers."
         .Console => "Live process output will arrive with Minecraft Core."
-        .Backups => "Backup management is planned for BMC-007."
+        .Backups => "ZIP snapshots, safe restore and automatic pre-restore copies."
         .Settings => "Application and backend configuration."
     }
 }
@@ -42,6 +42,10 @@ pub enum Job {
     Import { name: str, directory: str },
     Register { name: str, directory: str },
     ScanServer { directory: str },
+    StartServer { directory: str },
+    StopServer { directory: str, force: bool },
+    ConsoleCommand { directory: str, command: str },
+    ConsolePoll { directory: str },
     UpdatePaper { directory: str, version: str, build: u64, jar: str },
     AcceptEula { directory: str },
     Scan { directory: str },
@@ -51,6 +55,9 @@ pub enum Job {
     UpdateContent { directory: str, ids: Vec<str> },
     CheckApp,
     InstallApp { update: UpdateInfo },
+    ListBackups { server_id: u64, server_name: str },
+    CreateBackup { server_id: u64, server_name: str, directory: str, label: str },
+    RestoreBackup { server_id: u64, server_name: str, directory: str, backup_path: str },
 }
 
 /// The answer to one [[Job]].
@@ -63,6 +70,10 @@ pub enum Done {
     Imported { directory: str, metadata: Option<ServerMetadata>, servers: Vec<ServerProfile>, error: str },
     Registered { servers: Vec<ServerProfile>, error: str },
     ServerScanned { directory: str, metadata: Option<ServerMetadata>, error: str },
+    ServerStarted { directory: str, pid: u32, error: str },
+    ServerStopped { directory: str, error: str },
+    ConsoleCommandSent { directory: str, error: str },
+    ConsoleLines { directory: str, lines: Vec<str>, running: bool, exit_code: u64, error: str },
     PaperUpdated { build: u64, metadata: Option<ServerMetadata>, error: str },
     Eula { error: str },
     Scanned { directory: str, items: Vec<InstalledContent>, error: str },
@@ -72,6 +83,9 @@ pub enum Done {
     ContentUpdated { directory: str, count: u64, items: Vec<InstalledContent>, error: str },
     AppChecked { update: Option<UpdateInfo>, error: str },
     AppLaunched { error: str },
+    BackupsListed { server_id: u64, folder: str, backups: Vec<BackupInfo>, error: str },
+    BackupCreated { server_id: u64, backups: Vec<BackupInfo>, backup_path: str, error: str },
+    BackupRestored { server_id: u64, backups: Vec<BackupInfo>, error: str },
 }
 
 pub enum Msg {
@@ -97,6 +111,11 @@ pub enum Msg {
     AcceptEula,
     SelectServer { directory: str },
     ScanServer { directory: str },
+    ConsoleSelect { directory: str },
+    ConsoleInput { value: str },
+    ConsoleStart,
+    ConsoleStop { force: bool },
+    ConsoleSend,
     ConfirmContentStop,
     Scan,
     Kind { kind: ContentKind },
@@ -107,6 +126,13 @@ pub enum Msg {
     UpdateSelected,
     CheckApp,
     InstallApp,
+    SelectBackupServer { server_id: u64, name: str, directory: str },
+    RefreshBackups,
+    BackupLabel { value: str },
+    CreateBackup,
+    AskRestore { path: str, file_name: str },
+    CancelRestore,
+    ConfirmRestore,
     Poll,
 }
 
@@ -144,6 +170,25 @@ pub struct State {
     pub app_loading: bool = false
     pub app_message: str = "Check GitHub for the newest BloodMC build."
     pub update: Option<UpdateInfo> = .None
+    /// Live console (BMC-004).
+    pub console_directory: str = ""
+    pub console_lines: Vec<str> = []
+    pub console_input: str = ""
+    pub console_running: bool = false
+    pub console_exit_code: u64 = 0
+    pub console_busy: bool = false
+    pub console_poll_inflight: bool = false
+    pub console_message: str = "Start a server to see its live console."
+    /// Backups page (BMC-007).
+    pub backups: Vec<BackupInfo> = []
+    pub backups_server_id: Option<u64> = .None
+    pub backups_server_name: str = ""
+    pub backups_directory: str = ""
+    pub backups_loading: bool = false
+    pub backups_message: str = "Select a server to list its backups."
+    pub backup_label: str = "manual"
+    pub restore_path: str = ""
+    pub restore_name: str = ""
     /// Jobs sent to the worker that have not answered yet.
     pub pending: u64 = 0
     pub polling: bool = false

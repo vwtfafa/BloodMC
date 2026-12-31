@@ -1,0 +1,247 @@
+namespace bloodmc
+
+// BMC-007 tests. The pure tests run anywhere; the MemFs scenarios need a
+// native test host (CI installs clang) and are refused by the local VM engine.
+
+fn backup_write(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, text)?
+}
+
+test "backup slugs, folder names and path helpers are safe and stable" {
+    assert backup_folder_name(7, "My Server!") == "My-Server-7"
+    assert backup_folder_name(1, "   ") == "server-1"
+    assert backup_folder_name(12, "Unsafe/Name:X") == "Unsafe-Name-X-12"
+
+    let a = backup_slug("Survival", "G:/mc/survival")
+    let b = backup_slug("Survival", "G:/mc/survival")
+    assert a == b
+    assert a.starts_with("Survival-")
+    assert a.len() <= 64
+
+    let c = backup_slug("", "G:/mc/survival")
+    assert c.starts_with("survival-")
+    let d = backup_slug("", "D:/other/survival")
+    assert c != d
+
+    // Note: `backups_root` is a one-line `std.path.join` wrapper; the local VM
+    // test engine classifies path joins in the full app package as host effects,
+    // so its assertion lives in the MemFs scenario below (native CI host).
+
+    assert leaf_name("C:\\srv\\world") == "world"
+    assert leaf_name("/opt/srv/") == "srv"
+    assert parent_of("C:\\srv\\world\\level.dat") == "C:\\srv\\world"
+    assert parent_of("/opt/srv/a.zip") == "/opt/srv"
+    assert parent_of("C:\\a.zip") == "C:\\"
+
+    assert safe_entry_rel("a/b/c.txt")? == "a/b/c.txt"
+    assert safe_entry_rel("./a/./b")? == "a/b"
+    let slip = try {
+        let _ = safe_entry_rel("../evil")?
+        false
+    } catch {
+        Fail { .. } => true
+    }
+    assert slip
+    let absolute = try {
+        let _ = safe_entry_rel("/etc/passwd")?
+        false
+    } catch {
+        Fail { .. } => true
+    }
+    assert absolute
+    let drive = try {
+        let _ = safe_entry_rel("C:/x")?
+        false
+    } catch {
+        Fail { .. } => true
+    }
+    assert drive
+}
+
+test "pure zip writer/reader round trip matches the backup implementation" {
+    let archive = zip.Archive.new()
+    archive.put("server.properties", b"level-name=world\n", zip.Method.Deflated)?
+    archive.put("plugins/P.jar", b"JARBYTES", zip.Method.Stored)?
+    archive.put("world/region/r.0.0.mca", b"REGION", zip.Method.Deflated)?
+    let blob = zip.Archive.to_bytes(archive)
+    assert blob.len() > 0
+
+    let options = relaxed_zip_options()
+    let parsed = zip.Archive.from_bytes_with(blob.view_of(), options)?
+    let entries = parsed.entries()
+    assert entries.len() == 3
+
+    let got_names: Vec<str> = []
+    for i in 0..entries.len() {
+        let name = entries[i].path.clone()
+        got_names.push(name.clone())
+        let rel = safe_entry_rel(name)?
+        let data = zip.Archive.bytes_at(parsed, i, options)?
+        if rel == "server.properties" {
+            assert std.text.from_utf8_lossy(data.view_of()) == "level-name=world\n"
+        } else if rel == "plugins/P.jar" {
+            assert data.len() == 8
+        }
+    }
+    assert got_names.contains("world/region/r.0.0.mca")
+
+    // Sorting: newest first, ties broken by file name descending.
+    let a = BackupInfo { file_name: "a-1.zip", path: "a-1.zip", size: 1, created_unix: 100 }
+    let b = BackupInfo { file_name: "b-2.zip", path: "b-2.zip", size: 2, created_unix: 200 }
+    let c = BackupInfo { file_name: "c-3.zip", path: "c-3.zip", size: 3, created_unix: 200 }
+    let list: Vec<BackupInfo> = []
+    list.push(a)
+    list.push(b)
+    list.push(c)
+    list.sort_by { x, y => compare_backups(x, y) }
+    assert list[0].file_name == "c-3.zip"
+    assert list[1].file_name == "b-2.zip"
+    assert list[2].file_name == "a-1.zip"
+}
+
+test "backup create, list and restore round trip on disk" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test } {
+        let base = "e2e"
+        discard_tree(base)
+        let srv = std.path.join(base, "srv")
+        let broot = std.path.join(base, "backups")
+        assert backups_root(base) == broot
+        let folder = std.path.join(broot, backup_folder_name(3, "Test Srv"))
+
+        std.sys.Fs.make_dir_all(std.path.join(srv, "plugins"))?
+        std.sys.Fs.make_dir_all(std.path.join(srv, "world/region"))?
+        std.sys.Fs.make_dir_all(std.path.join(srv, ".bloodmc"))?
+        std.sys.Fs.make_dir_all(std.path.join(srv, ".bloodmc-restore-old"))?
+
+        backup_write(std.path.join(srv, "server.properties"), "level-name=world\n")?
+        backup_write(std.path.join(srv, "server.jar"), "FAKEJAR")?
+        backup_write(std.path.join(srv, "plugins/P.jar"), "JARBYTES")?
+        backup_write(std.path.join(srv, "world/level.dat"), "LEVEL")?
+        backup_write(std.path.join(srv, "world/region/r.0.0.mca"), "REGION")?
+        backup_write(std.path.join(srv, ".bloodmc/managed-content.json"), "{}")?
+        backup_write(std.path.join(srv, "paper.build.bloodmc-backup-1-0"), "OLDJAR")?
+        backup_write(std.path.join(srv, "x.bloodmc-download"), "DL")?
+        backup_write(std.path.join(srv, ".bloodmc-restore-old/stale"), "STALE")?
+
+        assert list_backups(folder).len() == 0
+
+        let info = create_backup(srv, folder, "manual")?
+        assert is_file(info.path)
+        assert info.file_name.contains("-manual-")
+        assert info.file_name.ends_with(".zip")
+        assert info.size > 0
+
+        let listed = list_backups(folder)
+        assert listed.len() == 1
+        assert listed[0].file_name == info.file_name
+        assert listed[0].size == info.size
+
+        let blob = std.sys.Fs.read(info.path)?
+        let arch = zip.Archive.from_bytes(blob.view_of())?
+        let names: Vec<str> = []
+        for entry in arch.entries() {
+            names.push(entry.path.clone())
+        }
+        assert names.contains("server.properties")
+        assert names.contains("server.jar")
+        assert names.contains("plugins/P.jar")
+        assert names.contains("world/level.dat")
+        assert names.contains("world/region/r.0.0.mca")
+        assert !names.contains(".bloodmc/managed-content.json")
+        assert !names.contains("x.bloodmc-download")
+        assert !names.contains("paper.build.bloodmc-backup-1-0")
+        assert !names.contains(".bloodmc-restore-old/stale")
+
+        // Mutate, delete and add after the backup.
+        backup_write(std.path.join(srv, "server.properties"), "changed")?
+        backup_write(std.path.join(srv, "added-after.txt"), "new")?
+        discard_file(std.path.join(srv, "world/level.dat"))
+
+        restore_backup(srv, info.path)?
+
+        assert std.sys.Fs.read_text(std.path.join(srv, "server.properties"))? == "level-name=world\n"
+        assert std.sys.Fs.read_text(std.path.join(srv, "world/level.dat"))? == "LEVEL"
+        assert std.sys.Fs.read_text(std.path.join(srv, "added-after.txt"))? == "new"
+        assert std.sys.Fs.read_text(std.path.join(srv, ".bloodmc/managed-content.json"))? == "{}"
+
+        let after = list_backups(folder)
+        assert after.len() == 2
+        let has_pre = false
+        for b in after {
+            if b.file_name.contains("pre-restore") {
+                has_pre = true
+            }
+        }
+        assert has_pre
+
+        let leftovers = list_names(srv)?
+        for n in leftovers {
+            if n.starts_with(".bloodmc-restore-") {
+                assert n == ".bloodmc-restore-old"
+            }
+        }
+    }
+}
+
+test "restore unwraps a single top level archive folder" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test } {
+        let base = "wrap"
+        discard_tree(base)
+        let srv = std.path.join(base, "server")
+        std.sys.Fs.make_dir_all(srv)?
+        let zpath = std.path.join(base, "wrapped.zip")
+
+        let pack = zip.Archive.new()
+        pack.put("PaperServer/server.properties", b"level-name=world", zip.Method.Deflated)?
+        pack.put("PaperServer/plugins/P.jar", b"JAR", zip.Method.Stored)?
+        let bytes = zip.Archive.to_bytes(pack)
+        std.sys.Fs.write(zpath, bytes)?
+
+        restore_backup(srv, zpath)?
+
+        assert is_file(std.path.join(srv, "server.properties"))
+        assert is_file(std.path.join(srv, "plugins/P.jar"))
+        assert !is_dir(std.path.join(srv, "PaperServer"))
+    }
+}
+
+test "restore rejects zip slip entries and keeps the safety backup" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test } {
+        let base = "slip"
+        discard_tree(base)
+        let srv = std.path.join(base, "server")
+        std.sys.Fs.make_dir_all(srv)?
+        backup_write(std.path.join(srv, "keep.txt"), "keep")?
+        let zpath = std.path.join(base, "evil.zip")
+
+        let pack = zip.Archive.new()
+        pack.put("../evil.txt", b"x", zip.Method.Stored)?
+        let bytes = zip.Archive.to_bytes(pack)
+        std.sys.Fs.write(zpath, bytes)?
+
+        let problem = try {
+            restore_backup(srv, zpath)?
+            ""
+        } catch {
+            Fail { msg } => msg
+        }
+        assert problem.contains("traversal")
+        assert !path_exists(std.path.join(srv, "evil.txt"))
+        assert !path_exists(std.path.join(base, "evil.txt"))
+        assert std.sys.Fs.read_text(std.path.join(srv, "keep.txt"))? == "keep"
+
+        let backups = list_backups(base)
+        let has_pre = false
+        for b in backups {
+            if b.file_name.contains("pre-restore") {
+                has_pre = true
+            }
+        }
+        assert has_pre
+
+        let leftovers = list_names(srv)?
+        for n in leftovers {
+            assert !n.starts_with(".bloodmc-restore-")
+        }
+    }
+}

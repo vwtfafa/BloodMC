@@ -25,5 +25,12 @@ blood build bloodmc.main -o BloodMC.exe
 On Linux the window additionally needs clang 19+, wgpu-native v29 and the Wayland/XCB, FreeType,
 HarfBuzz and Fontconfig development packages; see the `ui` package README.
 
-See [Architecture](docs/ARCHITECTURE.md), [MCP tool policy](docs/MCP_TOOLS.md) and [Roadmap](docs/ROADMAP.md)
-(the last two are unchanged plans from 0.1).
+### MCP (stdio)
+
+`BloodMC.exe mcp` runs a fixed-tool [Model Context Protocol](https://modelcontextprotocol.io/)
+JSON-RPC server over stdin/stdout (server list/register/scan, Paper versions/builds, Modrinth
+search). stdout is reserved for JSON-RPC; diagnostics go to stderr. The authenticated localhost
+HTTP transport and the full tool set in [MCP_TOOLS.md](docs/MCP_TOOLS.md) remain planned.
+
+See [Architecture](docs/ARCHITECTURE.md), [MCP tool policy](docs/MCP_TOOLS.md),
+[the improvement plan](docs/IMPROVEMENT_PLAN.md) and [Roadmap](docs/ROADMAP.md).
