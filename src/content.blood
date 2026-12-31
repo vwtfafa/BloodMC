@@ -324,13 +324,16 @@ pub fn save_content_registry(root: str, records: [ContentRecord]) needs { std.sy
     } catch { e => fail failure("Could not atomically save registry: $e") }
 }
 
-priv fn zip_text(path: str, names: [str]) -> Option<str> needs { std.sys.Fs } {
-    let data = try { std.sys.Fs.read(path)? } catch { _e => return .None }
-    let archive = try { zip.Archive.from_bytes(data.view_of())? } catch { _e => return .None }
+priv fn zip_text(path: str, names: [str], max_bytes: u64) -> Option<str> needs { std.sys.Fs } {
+    let data = try { std.sys.Fs.read_regular_bounded(path, max_bytes)? } catch { _e => return .None }
+    let archive = try {
+        zip.Archive.from_bytes_with(data.view_of(), metadata_archive_zip_options(max_bytes))?
+    } catch { _e => return .None }
+    let entry_opts = metadata_entry_zip_options(max_bytes)
     for name in names {
         if archive.find(name).is_none() { continue }
         try {
-            let raw = zip.Archive.bytes(archive, name, zip.Options.default())?
+            let raw = zip.Archive.bytes(archive, name, entry_opts)?
             return .Some(std.text.from_utf8_lossy(raw.view_of()))
         } catch { _e => return .None }
     }
@@ -357,7 +360,7 @@ priv fn yaml_field(content: str, key: str) -> Option<str> {
 
 /// Plugin name and version from `paper-plugin.yml` or `plugin.yml`.
 priv fn read_plugin_metadata(path: str) -> (Option<str>, Option<str>) needs { std.sys.Fs } {
-    match zip_text(path, ["paper-plugin.yml", "plugin.yml"]) {
+    match zip_text(path, ["paper-plugin.yml", "plugin.yml"], MAX_CONTENT_JAR_METADATA_BYTES) {
         .Some(content) => (yaml_field(content, "name"), yaml_field(content, "version"))
         .None => (Option<str>.None, Option<str>.None)
     }
@@ -366,7 +369,7 @@ priv fn read_plugin_metadata(path: str) -> (Option<str>, Option<str>) needs { st
 /// Description and pack format from `pack.mcmeta`.
 priv fn read_datapack_metadata(path: str) -> (Option<str>, Option<u64>) needs { std.sys.Fs } {
     let none = (Option<str>.None, Option<u64>.None)
-    let found: Option<str> = if is_dir(path) { read_optional(std.path.join(path, "pack.mcmeta")) } else { zip_text(path, ["pack.mcmeta"]) }
+    let found: Option<str> = if is_dir(path) { read_optional(std.path.join(path, "pack.mcmeta")) } else { zip_text(path, ["pack.mcmeta"], MAX_CONTENT_JAR_METADATA_BYTES) }
     let .Some(text) = found else { return none }
     let value = try { parse_json(text, "pack.mcmeta")? } catch { _e => return none }
     let .Some(pack) = value.get_view("pack") else { return none }

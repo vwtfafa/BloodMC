@@ -4,6 +4,29 @@ namespace bloodmc
 // cases execute under `blood test --engine vm`; Fs/Process scenarios stay in
 // the native test files / CI.
 
+test "JAR metadata reads enforce explicit size and zip bounds" {
+    // Caps accept realistic Paper server JARs (~120 MiB) and big plugins (~80 MiB).
+    assert jar_metadata_within_cap(120 * 1024 * 1024, MAX_SERVER_JAR_METADATA_BYTES)
+    assert jar_metadata_within_cap(80 * 1024 * 1024, MAX_CONTENT_JAR_METADATA_BYTES)
+    assert jar_metadata_within_cap(MAX_SERVER_JAR_METADATA_BYTES, MAX_SERVER_JAR_METADATA_BYTES)
+    assert !jar_metadata_within_cap(MAX_SERVER_JAR_METADATA_BYTES + 1, MAX_SERVER_JAR_METADATA_BYTES)
+    assert !jar_metadata_within_cap(MAX_CONTENT_JAR_METADATA_BYTES + 1, MAX_CONTENT_JAR_METADATA_BYTES)
+    assert jar_metadata_within_cap(0, MAX_CONTENT_JAR_METADATA_BYTES)
+
+    let archive_opts = metadata_archive_zip_options(MAX_CONTENT_JAR_METADATA_BYTES)
+    assert archive_opts.max_entries == 16_384
+    assert archive_opts.max_archive_bytes == MAX_CONTENT_JAR_METADATA_BYTES
+    assert archive_opts.max_entry_bytes == MAX_CONTENT_JAR_METADATA_BYTES
+    assert archive_opts.max_inflated_bytes == MAX_CONTENT_JAR_METADATA_BYTES * 4
+
+    let entry_opts = metadata_entry_zip_options(MAX_CONTENT_JAR_METADATA_BYTES)
+    assert entry_opts.max_entries == 16_384
+    assert entry_opts.max_archive_bytes == MAX_CONTENT_JAR_METADATA_BYTES
+    assert entry_opts.max_entry_bytes == MAX_METADATA_ENTRY_BYTES
+    assert entry_opts.max_inflated_bytes == MAX_METADATA_ENTRY_BYTES
+    assert entry_opts.max_inflate_bytes == MAX_METADATA_ENTRY_BYTES
+}
+
 test "IMP-07 canonical key folds windows case slashes dots and parent refs" {
     let base = canonical_key("G:\\mc")
     assert canonical_key("G:/mc/") == base

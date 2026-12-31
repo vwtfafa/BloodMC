@@ -20,6 +20,46 @@ pub struct JarInfo {
     pub build: Option<u64>
 }
 
+/// Bounds for whole-JAR reads used only to inspect metadata (manifest/YAML).
+/// Realistic Paper server JARs are ~55-120 MiB; big plugins can reach ~80 MiB.
+pub const MAX_SERVER_JAR_METADATA_BYTES: u64 = 256 * 1024 * 1024
+pub const MAX_CONTENT_JAR_METADATA_BYTES: u64 = 128 * 1024 * 1024
+/// Metadata entries (`plugin.yml`, `paper-plugin.yml`, `pack.mcmeta`, manifest)
+/// are tiny text files; cap both their declared size and inflated output.
+pub const MAX_METADATA_ENTRY_BYTES: u64 = 4 * 1024 * 1024
+const METADATA_ZIP_MAX_ENTRIES: u64 = 16_384
+
+/// True when a file of `size` bytes may be read under the metadata `cap`.
+pub fn jar_metadata_within_cap(size: u64, cap: u64) -> bool {
+    size <= cap
+}
+
+/// Safe ZIP parser bounds for a metadata-only read of a JAR capped at
+/// `max_archive_bytes`. Entry metadata limits are deliberately looser here;
+/// individual metadata entries are decoded with [[metadata_entry_zip_options]].
+pub fn metadata_archive_zip_options(max_archive_bytes: u64) -> zip.Options {
+    zip.Options {
+        max_entries: METADATA_ZIP_MAX_ENTRIES,
+        max_archive_bytes: max_archive_bytes,
+        max_entry_bytes: max_archive_bytes,
+        max_inflated_bytes: max_archive_bytes * 4,
+        max_inflate_bytes: max_archive_bytes,
+    }
+}
+
+/// Safe ZIP decode bounds for a single metadata entry (`plugin.yml`,
+/// `paper-plugin.yml`, `pack.mcmeta`, manifest) inside an archive capped at
+/// `max_archive_bytes`.
+pub fn metadata_entry_zip_options(max_archive_bytes: u64) -> zip.Options {
+    zip.Options {
+        max_entries: METADATA_ZIP_MAX_ENTRIES,
+        max_archive_bytes: max_archive_bytes,
+        max_entry_bytes: MAX_METADATA_ENTRY_BYTES,
+        max_inflated_bytes: MAX_METADATA_ENTRY_BYTES,
+        max_inflate_bytes: MAX_METADATA_ENTRY_BYTES,
+    }
+}
+
 priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
 /// A run of digits and dots, without outer dots, that is a dotted version such as `1.21.4`.
@@ -219,11 +259,13 @@ pub fn detect_log_banner(text: str) -> Option<JarInfo> {
 priv fn detect_jar_contents(path: str, name: str) -> JarInfo needs { std.sys.Fs } {
     let named = detect_jar(name)
     if named.server_type != "Unknown" { return named }
-    let data = try { std.sys.Fs.read(path)? } catch { _e => return named }
-    let archive = try { zip.Archive.from_bytes(data.view_of())? } catch { _e => return named }
+    let data = try { std.sys.Fs.read_regular_bounded(path, MAX_SERVER_JAR_METADATA_BYTES)? } catch { _e => return named }
+    let archive = try {
+        zip.Archive.from_bytes_with(data.view_of(), metadata_archive_zip_options(MAX_SERVER_JAR_METADATA_BYTES))?
+    } catch { _e => return named }
     let manifest: str = ""
     try {
-        let raw = zip.Archive.bytes(archive, "META-INF/MANIFEST.MF", zip.Options.default())?
+        let raw = zip.Archive.bytes(archive, "META-INF/MANIFEST.MF", metadata_entry_zip_options(MAX_SERVER_JAR_METADATA_BYTES))?
         manifest = std.text.from_utf8_lossy(raw.view_of())
     } catch { _e => {} }
     let folded = lower(manifest)
