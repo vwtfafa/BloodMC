@@ -142,20 +142,31 @@ pub fn parse_status_packet(bytes: [u8]) -> Option<str> {
 }
 
 /// Removes legacy `§x` formatting codes (UTF-8 U+00A7 followed by one byte).
+/// Bytes are copied verbatim so multi-byte UTF-8 (umlauts, emoji) survives.
 pub fn strip_minecraft_formatting(text: str) -> str {
-    let out = ""
+    let out = std.bytes.Bytes.new()
     let i = 0
-    while i < text.len() {
+    let end = text.len()
+    while i < end {
         let b = text.byte(i)
-        if b == 194 && i + 1 < text.len() && text.byte(i + 1) == 167 {
+        if b == 194 && i + 1 < end && text.byte(i + 1) == 167 {
             i += 2
-            if i < text.len() { i += 1 }
+            // The format code itself is a single byte; skip it completely and,
+            // when it is the lead byte of a multi-byte UTF-8 sequence, skip the
+            // whole sequence so no broken code point is left behind.
+            if i < end {
+                let code = text.byte(i)
+                let extra: u64 = if code >= 240 { 3 } else if code >= 224 { 2 } else { 0 }
+                i += 1
+                let skip_end = i + extra
+                while i < skip_end && i < end { i += 1 }
+            }
             continue
         }
-        out = "${out}${text[i..(i + 1)]}"
+        out.push_byte(b)
         i += 1
     }
-    out
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Flattens a chat component (string, object with `text`/`extra`, or list) to

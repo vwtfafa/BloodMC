@@ -467,6 +467,15 @@ test "IMP-27 console source selection toggles the poll source and filters stale 
     assert !s.console_poll_inflight
     assert !s.console_running
 
+    // Switching the log source clears diagnosis/warning banners from the old source.
+    s.console_diagnosis = "old diagnosis"
+    s.console_warning = "old warning"
+    let back = handle(mut s, Msg.ConsoleSource { source: .BloodMc })
+    assert back is .Some(_)
+    assert s.console_source == .BloodMc
+    assert s.console_diagnosis.is_empty()
+    assert s.console_warning.is_empty()
+
     let folder = handle(mut s, Msg.OpenConsoleFolder { logs: true })
     let opened = match folder {
         .Some(.OpenConsoleFolder { directory, logs }) => directory == "G:/srv" && logs,

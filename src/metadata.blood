@@ -102,7 +102,9 @@ pub fn level_name(properties: str) -> Option<str> {
     for raw in properties.lines() {
         let line = raw.trim()
         if line.starts_with("#") { continue }
-        let at = line.find("=") ?? line.len()
+        let eq = line.find("=") ?? line.len()
+        let colon = line.find(":") ?? line.len()
+        let at = if colon < eq { colon } else { eq }
         if at == line.len() { continue }
         let key = "${line[0..at]}"
         if key.trim() != "level-name" { continue }

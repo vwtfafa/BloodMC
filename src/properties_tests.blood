@@ -184,6 +184,11 @@ test "IMP-20 properties editor loads validates and saves state" {
     assert handle(mut s, Msg.SaveProperties).is_none()
     assert s.properties_message.contains("No changes")
 
+    apply(mut s, Done.PropertiesSaved { directory: "G:/srv".clone(), backup_path: "".clone(), error: "disk full".clone() })
+    assert !s.properties_saving
+    assert s.properties_error == "disk full"
+    assert s.properties_message.contains("disk full")
+
     let reveal = handle(mut s, Msg.RevealProperties)
     let reveal_ok = match reveal {
         .Some(.RevealProperties { directory }) => directory == "G:/srv",

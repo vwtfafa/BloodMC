@@ -359,6 +359,8 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             s.console_paused = false
             s.console_poll_inflight = false
             s.console_idle_polls = 0
+            s.console_diagnosis = ""
+            s.console_warning = ""
             s.console_restart_pending = false
             s.console_restart_ready = false
             s.console_message = match source {
@@ -977,6 +979,7 @@ priv fn clear_removed_selections(mut s: State, id: u64, directory: str, remainin
     if s.console_directory == directory && !dir_still {
         s.console_directory = ""
         s.console_lines = []
+        s.console_shown_lines = []
         s.console_running = false
         s.console_exit_code = 0
         s.console_busy = false
@@ -997,7 +1000,24 @@ priv fn clear_removed_selections(mut s: State, id: u64, directory: str, remainin
         s.selected_ids = []
         s.content_confirmed_stopped = false
         s.content_compat_warning = ""
+        s.content_worlds = []
+        s.content_level_name = ""
+        s.world = "world"
+        s.world_menu_open = false
+        s.world_custom = false
         s.content_message = "Select a server, then scan its installed content."
+    }
+    if s.properties_directory == directory && !dir_still {
+        s.properties_directory = ""
+        s.properties_open = false
+        s.properties_loading = false
+        s.properties_saving = false
+        s.properties_exists = false
+        s.properties_text = ""
+        s.properties_pending_text = ""
+        s.properties_fields = []
+        s.properties_message = ""
+        s.properties_error = ""
     }
     let backups_match: bool = match s.backups_server_id {
         .Some(server_id) => server_id == id,
@@ -1631,6 +1651,7 @@ pub fn apply(mut s: State, move done: Done) {
                 }
             } else {
                 s.properties_pending_text = ""
+                s.properties_error = error.clone()
                 s.properties_message = "Could not save server.properties: $error"
             }
         }
