@@ -338,6 +338,8 @@ priv fn servers_page(s: State, mut v: ui.View<Msg>) {
                 v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
                     let scan_style = quiet(mut v)
                     v.button_styled("scan-server", if s.paper_loading { "Scanning..." } else { "Scan & detect metadata" }, scan_style, Msg.ScanServer { directory: s.servers[i].directory.clone() })
+                    let rescan_style = quiet(mut v)
+                    v.button_styled("rescan-server", if s.paper_loading { "Scanning..." } else { "Rescan" }, rescan_style, Msg.RescanServer { directory: s.servers[i].directory.clone() })
                     let rename_style = quiet(mut v)
                     v.button_styled("rename", "Rename", rename_style, Msg.BeginRenameServer { id: s.servers[i].id })
                     let dup_style = quiet(mut v)

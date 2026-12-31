@@ -398,7 +398,17 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             }
             s.paper_loading = true
             s.paper_message = "Scanning server directory..."
-            return .Some(.ScanServer { directory })
+            return .Some(.ScanServer { directory, force: false })
+        }
+        .RescanServer { directory } => {
+            if s.paper_loading { return .None }
+            if directory.trim().is_empty() {
+                s.paper_message = "This server profile has no directory set."
+                return .None
+            }
+            s.paper_loading = true
+            s.paper_message = "Rescanning server directory..."
+            return .Some(.ScanServer { directory, force: true })
         }
         .ConfirmContentStop => s.content_confirmed_stopped = !s.content_confirmed_stopped
         .Scan => {
