@@ -105,7 +105,7 @@ priv fn pick_folder() -> str needs { std.sys.Process } fails { Fail } {
 pub fn run_job(
     dir: str,
     temp: str,
-    java_exe: str,
+    java_env: JavaEnv,
     mut manager: ServerManager,
     move job: Job,
     cancel: std.sync.Atomic<bool>,
@@ -116,11 +116,27 @@ pub fn run_job(
             let .Some(jar) = metadata.jar_name else {
                 fail failure("Could not detect the server JAR (version/JAR name). Scan/import it first.")
             }
-            let pid = start_server(mut manager, directory, jar, java_exe, 2048)?
+            let settings = load_settings(dir)
+            let (runtime, java_error) = resolve_java(java_env, settings.java_exe_override.clone())
+            let .Some(runtime) = runtime else {
+                fail failure(if java_error.is_empty() {
+                    "No Java runtime found. Install Java 21 or 25 or set the path under Settings."
+                } else {
+                    java_error
+                })
+            }
+            if java_compatibility(metadata.minecraft_version.clone(), runtime.major) is .TooOld {
+                let mc: str = metadata.minecraft_version.clone() ?? "this Minecraft version"
+                let needed = required_java_for_mc(mc)
+                fail failure("Java ${runtime.major} (${runtime.path}) is too old for Minecraft $mc; Java $needed or newer is required. Choose a newer runtime under Settings.")
+            }
+            let args = build_java_args(settings.memory_mb, settings.extra_jvm_args.clone(), jar.clone(), settings.aikar_flags)?
+            let pid = start_server(mut manager, directory, jar, runtime.path.clone(), args.view_of())?
             .ServerStarted { directory, pid, error: "" }
         } catch { Fail { msg } => .ServerStarted { directory, pid: 0, error: msg } }
         .StopServer { directory, force } => try {
-            stop_server(mut manager, directory, force)?
+            let settings = load_settings(dir)
+            stop_server(mut manager, directory, force, settings.stop_timeout_s)?
             .ServerStopped { directory, error: "" }
         } catch { Fail { msg } => .ServerStopped { directory, error: msg } }
         .ConsoleCommand { directory, command } => try {
@@ -206,6 +222,22 @@ pub fn run_job(
             download_and_launch(update, temp)?
             .AppLaunched { error: "" }
         } catch { Fail { msg } => .AppLaunched { error: msg } }
+        .DetectJava => {
+            let settings = load_settings(dir)
+            let (runtime, error) = resolve_java(java_env, settings.java_exe_override.clone())
+            match runtime {
+                .Some(found) => .JavaDetected { path: found.path, major: found.major, source: found.source, error: "" }
+                .None => .JavaDetected { path: "", major: 0, source: "", error }
+            }
+        }
+        .SaveSettings { settings } => try {
+            save_settings(dir, settings.clone())?
+            let (runtime, java_error) = resolve_java(java_env, settings.java_exe_override.clone())
+            match runtime {
+                .Some(found) => .SettingsSaved { path: found.path, major: found.major, source: found.source, java_error, error: "" }
+                .None => .SettingsSaved { path: "", major: 0, source: "", java_error, error: "" }
+            }
+        } catch { Fail { msg } => .SettingsSaved { path: "", major: 0, source: "", java_error: "", error: msg } }
         .ListBackups { server_id, server_name } => {
             let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
             .BackupsListed { server_id, folder: folder.clone(), backups: list_backups(folder), error: "" }
@@ -235,11 +267,12 @@ pub fn run_job(
 }
 
 /// The background thread: runs jobs one after another until the window closes.
-/// `std.sys.Env` cannot be used on this thread, so `temp`/`java_exe` are read by the caller.
+/// `std.sys.Env` cannot be used on this thread, so `temp` and the Java environment
+/// snapshot are read by the caller.
 pub fn work(
     dir: str,
     temp: str,
-    java_exe: str,
+    java_env: JavaEnv,
     jobs: std.sync.Channel<Job>,
     results: std.sync.Channel<Done>,
     cancel: std.sync.Atomic<bool>,
@@ -247,7 +280,7 @@ pub fn work(
     let manager = manager_new()
     while !cancelled(cancel) {
         let job = try { jobs.recv()? } catch { _e => break }
-        let done = run_job(dir, temp, java_exe.clone(), mut manager, move job, cancel)
+        let done = run_job(dir, temp, java_env.clone(), mut manager, move job, cancel)
         let _ = results.try_send(done)
     }
     shutdown_all(move manager)

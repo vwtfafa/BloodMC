@@ -1,0 +1,158 @@
+namespace bloodmc
+
+// IMP-10: persistent application settings in `<data>/settings.json`.
+// Loading is deliberately lenient: a missing file, an unreadable file or a
+// field with the wrong type falls back to defaults instead of blocking startup.
+
+pub const MEMORY_MIN_MB: u64 = 512
+pub const MEMORY_MAX_MB: u64 = 32768
+pub const DEFAULT_MEMORY_MB: u64 = 2048
+pub const DEFAULT_STOP_TIMEOUT_S: u64 = 60
+pub const DEFAULT_BACKUP_KEEP: u64 = 10
+
+pub struct AppSettings {
+    pub java_exe_override: Option<str> = .None
+    pub memory_mb: u64 = DEFAULT_MEMORY_MB
+    pub aikar_flags: bool = true
+    pub stop_timeout_s: u64 = DEFAULT_STOP_TIMEOUT_S
+    pub backup_keep: u64 = DEFAULT_BACKUP_KEEP
+    pub extra_jvm_args: str = ""
+}
+
+/// Mirrors [[AppSettings]] for JSON output (all fields required in the file).
+@derive(std.Json)
+priv struct SettingsFile {
+    pub schema_version: u64
+    pub java_exe_override: Option<str>
+    pub memory_mb: u64
+    pub aikar_flags: bool
+    pub stop_timeout_s: u64
+    pub backup_keep: u64
+    pub extra_jvm_args: str
+}
+
+pub fn settings_path(dir: str) -> str {
+    join_data_path(dir, "settings.json")
+}
+
+pub fn valid_memory_mb(value: u64) -> bool {
+    value >= MEMORY_MIN_MB && value <= MEMORY_MAX_MB
+}
+
+/// Accepts plain MB (`3072`) as well as `3G` / `3GB` / `3 GB`.
+pub fn parse_memory_input(text: str) -> Option<u64> {
+    let cleaned = text.trim()
+    if cleaned.is_empty() { return .None }
+    let lower_text = lower(cleaned.clone())
+    let (digits, multiplier) = if lower_text.ends_with("gb") {
+        ("${cleaned[0..cleaned.len() - 2]}", 1024u64)
+    } else if lower_text.ends_with("g") {
+        ("${cleaned[0..cleaned.len() - 1]}", 1024u64)
+    } else if lower_text.ends_with("mb") {
+        ("${cleaned[0..cleaned.len() - 2]}", 1u64)
+    } else {
+        (cleaned.clone(), 1u64)
+    };
+    let trimmed_digits = digits.trim()
+    if trimmed_digits.is_empty() { return .None }
+    for i in 0..trimmed_digits.len() {
+        let c = trimmed_digits.byte(i)
+        if c < '0' || c > '9' { return .None }
+    }
+    let number = try { Option<u64>.Some(std.num.parse_u64(trimmed_digits)?) } catch { _e => Option<u64>.None }
+    let .Some(value) = number else { return .None }
+    let mb = value * multiplier
+    if valid_memory_mb(mb) { .Some(mb) } else { .None }
+}
+
+pub fn memory_label(mb: u64) -> str {
+    if mb >= 1024 && mb % 1024 == 0 {
+        "${mb / 1024} GB"
+    } else {
+        "$mb MB"
+    }
+}
+
+/// Lenient decode: unknown/missing/invalid members keep their defaults.
+pub fn parse_settings(value: std.json.Value) -> AppSettings {
+    let memory = json_u64(value, "memory_mb") ?? DEFAULT_MEMORY_MB
+    let memory_mb = if valid_memory_mb(memory) { memory } else { DEFAULT_MEMORY_MB }
+
+    let aikar = match value.get_view("aikar_flags") {
+        .Some(flag) => flag.as_bool() ?? true
+        .None => true,
+    }
+
+    let stop_raw = json_u64(value, "stop_timeout_s") ?? DEFAULT_STOP_TIMEOUT_S
+    let stop_timeout_s = if stop_raw == 0 { DEFAULT_STOP_TIMEOUT_S } else if stop_raw > 3600 { 3600 } else { stop_raw }
+
+    let keep_raw = json_u64(value, "backup_keep") ?? DEFAULT_BACKUP_KEEP
+    let backup_keep = if keep_raw == 0 { DEFAULT_BACKUP_KEEP } else { keep_raw }
+
+    let java_exe_override = match json_str(value, "java_exe_override") {
+        .Some(raw) => {
+            let trimmed = raw.trim()
+            if trimmed.is_empty() {
+                Option<str>.None
+            } else {
+                Option<str>.Some(trimmed.clone())
+            }
+        }
+        .None => Option<str>.None,
+    }
+
+    let extra_jvm_args = json_str(value, "extra_jvm_args") ?? ""
+
+    AppSettings {
+        java_exe_override,
+        memory_mb,
+        aikar_flags: aikar,
+        stop_timeout_s,
+        backup_keep,
+        extra_jvm_args,
+    }
+}
+
+pub fn settings_from_text(text: str) -> AppSettings {
+    let parsed = try {
+        Option<std.json.Value>.Some(std.json.Value.parse(text)?)
+    } catch {
+        _e => Option<std.json.Value>.None
+    }
+    match parsed {
+        .Some(value) => parse_settings(value),
+        .None => AppSettings {},
+    }
+}
+
+pub fn encode_settings(settings: AppSettings) -> str {
+    let memory_mb = if valid_memory_mb(settings.memory_mb) { settings.memory_mb } else { DEFAULT_MEMORY_MB }
+    let stop_timeout_s = if settings.stop_timeout_s == 0 { DEFAULT_STOP_TIMEOUT_S } else { settings.stop_timeout_s }
+    let backup_keep = if settings.backup_keep == 0 { DEFAULT_BACKUP_KEEP } else { settings.backup_keep }
+    let file = SettingsFile {
+        schema_version: 1,
+        java_exe_override: settings.java_exe_override.clone(),
+        memory_mb,
+        aikar_flags: settings.aikar_flags,
+        stop_timeout_s,
+        backup_keep,
+        extra_jvm_args: settings.extra_jvm_args.clone(),
+    }
+    std.json.encode_pretty<SettingsFile>(file)
+}
+
+pub fn load_settings(dir: str) -> AppSettings needs { std.sys.Fs } {
+    match read_optional(settings_path(dir)) {
+        .Some(text) => settings_from_text(text),
+        .None => AppSettings {},
+    }
+}
+
+pub fn save_settings(dir: str, settings: AppSettings) needs { std.sys.Fs } fails { Fail } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+    } catch {
+        e => fail failure("Could not create the data folder: $e")
+    }
+    atomic_write_text(settings_path(dir), encode_settings(settings))?
+}

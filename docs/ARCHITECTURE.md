@@ -14,3 +14,5 @@ BloodMC is one program written entirely in Blood. There is no separate backend p
 | `src/content.blood` | Modrinth plugins and datapacks |
 | `src/updater.blood` | self-update from GitHub releases |
 | `src/net.blood` | HTTPS through the system `curl` (Blood's own TLS is not audited) |
+| `src/java.blood` | Java runtime detection, Minecraft compatibility, JVM arguments (IMP-10) |
+| `src/settings.blood` | `.bloodmc/settings.json` load/save with defaults (IMP-10) |

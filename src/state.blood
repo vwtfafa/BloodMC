@@ -55,6 +55,8 @@ pub enum Job {
     UpdateContent { directory: str, ids: Vec<str> },
     CheckApp,
     InstallApp { update: UpdateInfo },
+    DetectJava,
+    SaveSettings { settings: AppSettings },
     ListBackups { server_id: u64, server_name: str },
     CreateBackup { server_id: u64, server_name: str, directory: str, label: str },
     RestoreBackup { server_id: u64, server_name: str, directory: str, backup_path: str },
@@ -83,6 +85,8 @@ pub enum Done {
     ContentUpdated { directory: str, count: u64, items: Vec<InstalledContent>, error: str },
     AppChecked { update: Option<UpdateInfo>, error: str },
     AppLaunched { error: str },
+    JavaDetected { path: str, major: u64, source: str, error: str },
+    SettingsSaved { path: str, major: u64, source: str, java_error: str, error: str },
     BackupsListed { server_id: u64, folder: str, backups: Vec<BackupInfo>, error: str },
     BackupCreated { server_id: u64, backups: Vec<BackupInfo>, backup_path: str, error: str },
     BackupRestored { server_id: u64, backups: Vec<BackupInfo>, error: str },
@@ -126,6 +130,16 @@ pub enum Msg {
     UpdateSelected,
     CheckApp,
     InstallApp,
+    DetectJava,
+    JavaOverrideInput { value: str },
+    ApplyJavaOverride,
+    ClearJavaOverride,
+    PickMemory { mb: u64 },
+    MemoryInput { value: str },
+    ApplyMemory,
+    ToggleAikar,
+    ExtraArgsInput { value: str },
+    ApplyExtraArgs,
     SelectBackupServer { server_id: u64, name: str, directory: str },
     RefreshBackups,
     BackupLabel { value: str },
@@ -173,6 +187,18 @@ pub struct State {
     pub app_loading: bool = false
     pub app_message: str = "Check GitHub for the newest BloodMC build."
     pub update: Option<UpdateInfo> = .None
+    /// Settings page (IMP-10): persisted runtime/memory configuration plus the
+    /// last Java detection result.
+    pub settings: AppSettings = AppSettings {}
+    pub memory_input: str = "2048"
+    pub java_override_input: str = ""
+    pub java_checked: bool = false
+    pub java_checking: bool = false
+    pub java_path: str = ""
+    pub java_major: u64 = 0
+    pub java_source: str = ""
+    pub java_problem: str = ""
+    pub settings_message: str = "Checking the Java runtime and loading runtime settings..."
     /// Live console (BMC-004).
     pub console_directory: str = ""
     pub console_lines: Vec<str> = []
@@ -230,6 +256,14 @@ pub fn console_output_changed(old: [str], next: [str]) -> bool {
         if old[i] != next[i] { return true }
     }
     false
+}
+
+/// Minecraft version of the last scanned server, if any (used for Java compatibility).
+pub fn state_mc_version(s: State) -> Option<str> {
+    match s.metadata.clone() {
+        .Some(metadata) => metadata.minecraft_version
+        .None => Option<str>.None,
+    }
 }
 
 /// The server the EULA card acts on, if any.

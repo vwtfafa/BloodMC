@@ -51,6 +51,11 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
                     return .Some(.ConsolePoll { directory: s.console_directory.clone() })
                 }
             }
+            if page == Page.Settings && !s.java_checked && !s.java_checking {
+                s.java_checking = true
+                s.settings_message = "Checking the Java runtime..."
+                return .Some(.DetectJava)
+            }
         }
         .CreateName { value } => s.create_name = value
         .CreateDirectory { value } => s.create_directory = value
@@ -302,6 +307,81 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             s.content_confirmed_stopped = false
             s.content_message = "Preparing ${s.selected_ids.len()} update(s); downloads are verified before replacement..."
             return .Some(.UpdateContent { directory: s.content_directory.clone(), ids: s.selected_ids.clone() })
+        }
+        .DetectJava => {
+            if s.java_checking { return .None }
+            s.java_checking = true
+            s.settings_message = "Checking the Java runtime..."
+            return .Some(.DetectJava)
+        }
+        .JavaOverrideInput { value } => s.java_override_input = value
+        .ApplyJavaOverride => {
+            let trimmed = s.java_override_input.trim().clone()
+            s.settings.java_exe_override = if trimmed.is_empty() {
+                Option<str>.None
+            } else {
+                Option<str>.Some(trimmed.clone())
+            }
+            s.java_checking = true
+            s.settings_message = if trimmed.is_empty() {
+                "Saving settings and detecting Java runtimes..."
+            } else {
+                "Saving settings and checking Java at $trimmed..."
+            }
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .ClearJavaOverride => {
+            s.java_override_input = ""
+            s.settings.java_exe_override = Option<str>.None
+            s.java_checking = true
+            s.settings_message = "Clearing the Java override and detecting runtimes..."
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .PickMemory { mb } => {
+            if !valid_memory_mb(mb) {
+                s.settings_message = "Memory must be between $MEMORY_MIN_MB and $MEMORY_MAX_MB MB."
+                return .None
+            }
+            s.settings.memory_mb = mb
+            s.memory_input = "$mb"
+            s.settings_message = "Saving memory setting (${memory_label(mb)})..."
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .MemoryInput { value } => s.memory_input = value
+        .ApplyMemory => {
+            let parsed = parse_memory_input(s.memory_input.clone())
+            let .Some(mb) = parsed else {
+                s.settings_message = "Memory must be between $MEMORY_MIN_MB and $MEMORY_MAX_MB MB (for example 2048 or 3G)."
+                return .None
+            }
+            s.settings.memory_mb = mb
+            s.memory_input = "$mb"
+            s.settings_message = "Saving memory setting (${memory_label(mb)})..."
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .ToggleAikar => {
+            s.settings.aikar_flags = !s.settings.aikar_flags
+            s.settings_message = if s.settings.aikar_flags {
+                "Saving: Aikar flags enabled..."
+            } else {
+                "Saving: Aikar flags disabled..."
+            }
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .ExtraArgsInput { value } => s.settings.extra_jvm_args = value
+        .ApplyExtraArgs => {
+            if extra_args_problem(s.settings.extra_jvm_args.clone()) is .Some(problem) {
+                s.settings_message = problem
+                return .None
+            }
+            s.settings_message = "Saving extra JVM arguments..."
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
         }
         .CheckApp => {
             if s.app_loading { return .None }
@@ -683,6 +763,48 @@ pub fn apply(mut s: State, move done: Done) {
                 s.quit = true
             } else {
                 s.app_message = "Update failed safely: $error"
+            }
+        }
+        .JavaDetected { path, major, source, error } => {
+            s.java_checking = false
+            s.java_checked = true
+            if error.is_empty() {
+                let mc = state_mc_version(s)
+                let message = "Detected Java $major at $path ($source). ${java_compat_message(mc, major)}"
+                s.java_path = path
+                s.java_major = major
+                s.java_source = source
+                s.java_problem = ""
+                s.settings_message = message
+            } else {
+                s.java_path = ""
+                s.java_major = 0
+                s.java_source = ""
+                s.settings_message = error.clone()
+                s.java_problem = error
+            }
+        }
+        .SettingsSaved { path, major, source, java_error, error } => {
+            s.java_checking = false
+            if !error.is_empty() {
+                s.settings_message = "Could not save settings: $error"
+                return
+            }
+            s.java_checked = true
+            if path.is_empty() {
+                s.java_path = ""
+                s.java_major = 0
+                s.java_source = ""
+                s.settings_message = "Settings saved, but no usable Java runtime was found. $java_error"
+                s.java_problem = java_error
+            } else {
+                let mc = state_mc_version(s)
+                let message = "Settings saved. Java $major at $path ($source). ${java_compat_message(mc, major)}"
+                s.java_path = path
+                s.java_major = major
+                s.java_source = source
+                s.settings_message = message
+                s.java_problem = java_error
             }
         }
         .BackupsListed { server_id, folder, backups, error } => {
