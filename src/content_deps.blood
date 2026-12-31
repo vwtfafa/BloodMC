@@ -1,0 +1,250 @@
+namespace bloodmc
+
+// ---------------------------------------------------------------------------
+// M-6: required plugin dependency selection and first-level resolution
+// ---------------------------------------------------------------------------
+
+/// Parses every dependency entry of a chosen Modrinth version.
+pub fn parse_dependency_refs(version: std.json.Value) -> Vec<DependencyRef> {
+    let refs: Vec<DependencyRef> = []
+    if version.get_view("dependencies") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(entry) = list.at_view(i) else { continue }
+            let dependency_type: str = json_str(entry, "dependency_type") ?? ""
+            refs.push(DependencyRef {
+                project_id: json_str(entry, "project_id"),
+                version_id: json_str(entry, "version_id"),
+                dependency_type,
+            })
+        }
+    }
+    refs
+}
+
+/// Keeps only `required` dependencies that carry an identity, de-duplicated by
+/// project/version id and capped at `MAX_DEPENDENCY_PLANS`. This is the first
+/// dependency level only; transitive dependencies are not walked.
+pub fn required_dependency_refs(all: Vec<DependencyRef>) -> Vec<DependencyRef> {
+    let required: Vec<DependencyRef> = []
+    let seen: Vec<str> = []
+    for dependency in all {
+        if lower(dependency.dependency_type) != "required" { continue }
+        let project: str = dependency.project_id.clone() ?? ""
+        let version: str = dependency.version_id.clone() ?? ""
+        let key: str = if !project.is_empty() {
+            "p:$project"
+        } else if !version.is_empty() {
+            "v:$version"
+        } else {
+            ""
+        }
+        if key.is_empty() { continue }
+        if seen.contains(key) { continue }
+        seen.push(key)
+        required.push(dependency.clone())
+        if required.len() >= MAX_DEPENDENCY_PLANS { break }
+    }
+    required
+}
+
+/// Flattens managed records and the JAR file names present in `plugins/` into
+/// the simple facts used for dependency skip matching. File names already
+/// represented by a managed record are not added twice.
+pub fn build_installed_plugins(records: [ContentRecord], plugin_files: [str]) -> Vec<InstalledPlugin> {
+    let installed: Vec<InstalledPlugin> = []
+    let known_files: Vec<str> = []
+    for record in records {
+        installed.push(InstalledPlugin {
+            project_id: record.project_id.clone(),
+            slug: record.project_slug.clone(),
+            filename: record.filename.clone(),
+            title: record.project_title.clone(),
+        })
+        known_files.push(record.filename.clone())
+    }
+    for file in plugin_files {
+        if known_files.contains(file) { continue }
+        // Without plugin.yml parsing the file name is both the file and the
+        // best available title; dependency_name_matches strips the .jar suffix.
+        installed.push(InstalledPlugin {
+            project_id: .None,
+            slug: .None,
+            filename: file.clone(),
+            title: file.clone(),
+        })
+    }
+    installed
+}
+
+/// True when a managed record already carries this Modrinth project id.
+pub fn project_id_installed(project_id: str, installed: [InstalledPlugin]) -> bool {
+    for plugin in installed {
+        let id: str = plugin.project_id.clone() ?? ""
+        if !id.is_empty() && id == project_id { return true }
+    }
+    false
+}
+
+/// Lowercased alphanumeric-only form, so `Vault-Unlocked` and `vaultunlocked`
+/// compare equal.
+pub fn compact_dependency_name(text: str) -> str {
+    let folded = lower(text)
+    let bytes: Vec<u8> = []
+    for i in 0..folded.len() {
+        let c = folded.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { bytes.push(c) }
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// Best-effort match of a Modrinth slug against a detected plugin name/JAR.
+/// The managed project id is the reliable signal; this additionally recognises
+/// pre-existing JARs such as `Vault-1.7.3.jar` and plugin.yml names.
+pub fn dependency_name_matches(slug: str, title: str, filename: str) -> bool {
+    let wanted = compact_dependency_name(slug)
+    if wanted.is_empty() { return false }
+    if compact_dependency_name(title) == wanted { return true }
+    let folded_file = lower(filename)
+    let stem: str = if folded_file.ends_with(".jar") {
+        let cut = folded_file.len() - 4
+        "${folded_file[0..cut]}"
+    } else {
+        folded_file.clone()
+    }
+    let compact_stem = compact_dependency_name(stem)
+    if compact_stem == wanted { return true }
+    // Versioned file names compact to `<slug><version digits>`; require a digit
+    // boundary right after the slug so prefix collisions (vault vs vaultapi)
+    // do not count as the same plugin.
+    if compact_stem.len() > wanted.len() && compact_stem.starts_with(wanted) {
+        let next_byte = compact_stem.byte(wanted.len())
+        if next_byte >= '0' && next_byte <= '9' { return true }
+    }
+    false
+}
+
+/// Pure skip policy: a dependency is covered by a matching project id, slug,
+/// plugin name or JAR file name.
+pub fn dependency_covered(need: DependencyNeed, installed: [InstalledPlugin]) -> bool {
+    let wanted_pid = need.project_id
+    let wanted_slug = need.slug
+    for plugin in installed {
+        let pid: str = plugin.project_id.clone() ?? ""
+        if !wanted_pid.is_empty() && !pid.is_empty() && pid == wanted_pid { return true }
+        if !wanted_slug.is_empty() {
+            let slug: str = plugin.slug.clone() ?? ""
+            if !slug.is_empty() && lower(slug) == lower(wanted_slug) { return true }
+            if dependency_name_matches(wanted_slug.clone(), plugin.title.clone(), plugin.filename.clone()) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Selects the missing required needs, de-duplicated by project id and capped
+/// at `limit`. This is the exact selection/skip policy the network resolution
+/// uses, extracted so it can be tested without network or file system effects.
+pub fn select_missing_needs(needs: Vec<DependencyNeed>, installed: [InstalledPlugin], limit: u64) -> Vec<DependencyNeed> {
+    let missing: Vec<DependencyNeed> = []
+    let seen: Vec<str> = []
+    for need in needs {
+        if missing.len() >= limit { break }
+        let key = need.project_id.clone()
+        if !key.is_empty() && seen.contains(key) { continue }
+        if dependency_covered(need.clone(), installed) { continue }
+        if !key.is_empty() { seen.push(key) }
+        missing.push(need.clone())
+    }
+    missing
+}
+
+/// Resolves the first level of required plugin dependencies into download
+/// plans. Already-installed dependencies are skipped; every remaining plan is
+/// returned for the caller's single `apply_batch`. All resolution happens
+/// before any commit, so an unresolvable dependency fails the whole install.
+priv fn resolve_dependency_plans(
+    root: str,
+    refs: Vec<DependencyRef>,
+    mut batch: Vec<DownloadPlan>,
+    installed: [InstalledPlugin],
+    records: [ContentRecord],
+    minecraft_version: Option<str>,
+    loader: Option<str>,
+    cancel: std.sync.Atomic<bool>,
+) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let needs: Vec<DependencyNeed> = []
+    for dependency in refs {
+        ensure_not_cancelled(cancel)?
+        let project_id: str = dependency.project_id.clone() ?? ""
+        // A version-only reference is resolved to its project via /version/{id}.
+        if project_id.is_empty() {
+            let version: str = dependency.version_id.clone() ?? ""
+            if version.is_empty() { continue }
+            let version_json = try {
+                modrinth_json("$MODRINTH_API/version/$version", "Could not resolve a dependency version")?
+            } catch { Fail { msg } =>
+                fail failure("A required dependency version ($version) could not be resolved: $msg")
+            }
+            let resolved_project: str = json_str(version_json, "project_id") ?? ""
+            if resolved_project.is_empty() {
+                fail failure("A required dependency version ($version) does not identify a Modrinth project.")
+            }
+            project_id = resolved_project
+        }
+        if !is_alphanumeric(project_id) {
+            fail failure("A required dependency has an invalid Modrinth project ID.")
+        }
+        // Managed records are the reliable, network-free skip signal; name/JAR
+        // matching happens in select_missing_needs once the slug is known.
+        if project_id_installed(project_id.clone(), installed) { continue }
+        let project_json = try {
+            modrinth_json("$MODRINTH_API/project/$project_id", "Could not load a required dependency project")?
+        } catch { Fail { msg } =>
+            fail failure("Required dependency '$project_id' could not be loaded: $msg")
+        }
+        let slug: str = json_str(project_json, "slug") ?? project_id.clone()
+        let title: str = json_str(project_json, "title") ?? slug.clone()
+        needs.push(DependencyNeed { project_id, slug, title })
+    }
+
+    let missing = select_missing_needs(needs, installed, MAX_DEPENDENCY_PLANS)
+    let names: Vec<str> = []
+    for need in missing {
+        ensure_not_cancelled(cancel)?
+        let existing_dependency: Option<ContentRecord> = .None
+        for record in records {
+            let same_project = match record.project_id.clone() {
+                .Some(id) => id == need.project_id,
+                .None => false,
+            }
+            if record.managed && record.kind == "plugin" && same_project {
+                existing_dependency = .Some(record.clone())
+                break
+            }
+        }
+        let display = need.title.clone()
+        let resolved = try {
+            resolve_download(
+                root,
+                need.project_id.clone(),
+                .Plugin,
+                minecraft_version.clone(),
+                loader.clone(),
+                .None,
+                existing_dependency,
+                cancel,
+            )?
+        } catch { Fail { msg } =>
+            fail failure("Required dependency '$display' could not be downloaded: $msg")
+        }
+        match resolved {
+            .None => continue,
+            .Some(found) => {
+                names.push(found.plan.project_title.clone())
+                batch.push(found.plan)
+            }
+        }
+    }
+    names
+}
