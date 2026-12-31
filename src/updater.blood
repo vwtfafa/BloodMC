@@ -4,6 +4,23 @@ const RELEASE_API: str = "https://api.github.com/repos/vwtfafa/BloodMC/releases/
 const RELEASE_PREFIX: str = "https://github.com/vwtfafa/BloodMC/releases/download/"
 const MAX_UPDATE_BYTES: u64 = 314_572_800
 
+/// Ed25519 public key (64 hex characters) used to verify signed update
+/// manifests. Empty while CI publishes unsigned manifests, which stay accepted
+/// for backwards compatibility. To enable signing:
+/// 1. Add `"signature"` (128 hex characters) to `BloodMC-update.json` in
+///    `.github/workflows/ci.yml` — an Ed25519 signature over the canonical
+///    message from [[manifest_signature_message]] for the manifest's final
+///    `commit`, `sha256`, `size` and optional `seq` values.
+/// 2. Set this constant to the matching 32-byte Ed25519 public key as hex.
+/// Once both are present, an invalid signature rejects the update.
+pub const UPDATE_SIGNING_PUBLIC_KEY_HEX: str = ""
+
+/// Monotonic build sequence of the running executable. `None` while releases do
+/// not publish `seq`; CI can stamp this together with `BUILD_COMMIT` once
+/// sequence numbers are rolled out. Downgrades are only rejected when both the
+/// running build and the offered manifest carry a sequence.
+pub const BUILD_SEQ: Option<u64> = Option<u64>.None
+
 pub struct UpdateInfo {
     pub tag: str
     pub commit: str
@@ -17,6 +34,76 @@ pub struct Manifest {
     pub commit: str
     pub sha256: str
     pub size: u64
+    /// Optional monotonic build sequence (`seq` or `build_number`).
+    pub seq: Option<u64>
+    /// Optional hex-encoded Ed25519 signature over [[manifest_signature_message]].
+    pub signature: str
+}
+
+/// Canonical byte string signed by `signature` in `BloodMC-update.json`.
+/// The same string is produced by CI before adding the `signature` field:
+/// `bloodmc-update-v1\ncommit=<commit>\nsha256=<lowercase sha256>\nsize=<size>\nseq=<seq or empty>\n`.
+pub fn manifest_signature_message(commit: str, sha256: str, size: u64, seq: Option<u64>) -> str {
+    let seq_value = match seq {
+        .Some(n) => "$n",
+        .None => "",
+    }
+    "bloodmc-update-v1\ncommit=$commit\nsha256=$sha256\nsize=$size\nseq=$seq_value\n"
+}
+
+/// True only when both builds carry a monotonic sequence and the offered
+/// manifest is older than the running build. Missing metadata is never treated
+/// as a downgrade, so current manifests without `seq` keep working.
+pub fn is_downgrade(current_seq: Option<u64>, offered_seq: Option<u64>) -> bool {
+    match current_seq {
+        .Some(current) => match offered_seq {
+            .Some(offered) => offered < current,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// Verifies a hex-encoded Ed25519 signature over a UTF-8 message. Malformed
+/// key, message, or signature input simply returns `false`.
+pub fn verify_ed25519_hex(public_key_hex: str, message: str, signature_hex: str) -> bool {
+    if public_key_hex.len() != 64 || signature_hex.len() != 128 { return false }
+    let key: [u8; 32] = [0u8; 32]
+    let signature: [u8; 64] = [0u8; 64]
+    let key_ok = try {
+        let _ = std.enc.hex_decode(public_key_hex, mut key)?
+        true
+    } catch { _e => false }
+    if !key_ok { return false }
+    let sig_ok = try {
+        let _ = std.enc.hex_decode(signature_hex, mut signature)?
+        true
+    } catch { _e => false }
+    if !sig_ok { return false }
+    let message_bytes: [u8] = message
+    match std.crypto.ed25519_verify_bytes(key, message_bytes, signature) {
+        .Valid => true,
+        .Invalid => false,
+    }
+}
+
+/// Verifies the optional Ed25519 `signature` of a manifest entry.
+///
+/// Returns `true` when either the public key or the signature is absent, so
+/// unsigned CI releases remain installable. When both are present, the
+/// signature must match [[manifest_signature_message]] or the result is `false`.
+pub fn verify_manifest_signature(
+    commit: str,
+    sha256: str,
+    size: u64,
+    seq: Option<u64>,
+    signature_hex: str,
+    public_key_hex: str,
+) -> bool {
+    let key = public_key_hex.trim()
+    let signature = signature_hex.trim()
+    if key.is_empty() || signature.is_empty() { return true }
+    verify_ed25519_hex(key, manifest_signature_message(commit, sha256, size, seq), signature)
 }
 
 /// Validates the update manifest and combines it with the release metadata.
@@ -34,7 +121,13 @@ pub fn parse_manifest(manifest: std.json.Value, fallback_commit: str, fallback_s
         fail failure("The update manifest has no executable size.")
     }
     if size == 0 || size > MAX_UPDATE_BYTES { fail failure("The update executable has an invalid or unsafe size.") }
-    Manifest { commit, sha256, size }
+    let seq = match json_u64(manifest, "seq") {
+        .Some(n) => Option<u64>.Some(n),
+        .None => json_u64(manifest, "build_number"),
+    }
+    let raw_signature: str = json_str(manifest, "signature") ?? ""
+    let signature = "${raw_signature.trim()}"
+    Manifest { commit, sha256, size, seq, signature }
 }
 
 /// Path of the running executable.
@@ -62,6 +155,34 @@ pub fn staged_update_path(executable: str) -> str {
     let parent = parent_of(executable)
     if parent.trim().is_empty() { return "" }
     join_windows_path(parent, "BloodMC.exe.bloodmc-update")
+}
+
+/// Staged update path inside the temporary directory, used when the executable
+/// folder (for example `Program Files`) is not writable. Empty when `temp` is.
+pub fn staged_update_temp_path(temp: str) -> str {
+    let trimmed = "${temp.trim()}"
+    if trimmed.is_empty() { return "" }
+    join_windows_path(trimmed, "BloodMC.exe.bloodmc-update")
+}
+
+/// Ordered staging candidates: next to the executable first, then the temp
+/// folder as fallback. Duplicates are removed; paths that cannot be derived are
+/// skipped.
+pub fn staged_update_candidates(executable: str, temp: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let primary = staged_update_path(executable)
+    if !primary.is_empty() { out.push(primary) }
+    let fallback = staged_update_temp_path(temp)
+    if !fallback.is_empty() {
+        let duplicate = false
+        for candidate in out {
+            if canonical_key(candidate.clone()) == canonical_key(fallback.clone()) {
+                duplicate = true
+            }
+        }
+        if !duplicate { out.push(fallback) }
+    }
+    out
 }
 
 priv fn find_asset(assets: std.json.Value, name: str) -> Option<u64> {
@@ -93,6 +214,19 @@ pub fn check_latest() -> Option<UpdateInfo> needs { std.sys.Process, std.sys.Fs 
     let manifest_text = try { http_get(manifest_url, [])? } catch { Fail { msg } => fail failure("Could not download update manifest: $msg") }
     let manifest = parse_json(manifest_text, "The update manifest")?
     let info = parse_manifest(manifest, commit, json_u64(asset, "size"))?
+    if !verify_manifest_signature(
+        info.commit.clone(),
+        info.sha256.clone(),
+        info.size,
+        info.seq,
+        info.signature.clone(),
+        UPDATE_SIGNING_PUBLIC_KEY_HEX,
+    ) {
+        fail failure("The update manifest signature is invalid. The update was rejected.")
+    }
+    if is_downgrade(BUILD_SEQ, info.seq) {
+        fail failure("The latest release is older than the installed BloodMC build; downgrades are blocked.")
+    }
 
     if info.commit == BUILD_COMMIT { return .None }
     let current: str = try {
@@ -191,12 +325,40 @@ priv fn launch_swap(executable: str, staged: str, temp: str) needs { std.sys.Pro
     }
 }
 
+/// Probes whether a file can be created next to `staged_path` without leaving
+/// a trace, catching read-only program folders such as `Program Files`.
+priv fn can_stage_update(staged_path: str) -> bool needs { std.sys.Fs } {
+    let probe = "$staged_path.probe"
+    let empty: [u8] = []
+    let ok = try {
+        std.sys.Fs.write_atomic(probe.clone(), empty)?
+        true
+    } catch { _e => false }
+    if ok { discard_file(probe) }
+    ok
+}
+
 /// Downloads, verifies and stages the update, then starts the swap helper.
 pub fn download_and_launch(update: UpdateInfo, temp: str) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
     if !(std.os.target() is .Windows) { fail failure("Self-updating is only supported on Windows.") }
     let executable = current_exe()?
-    let staged = staged_update_path(executable.clone())
-    if staged.is_empty() { fail failure("The executable has no parent directory.") }
+    let candidates = staged_update_candidates(executable.clone(), temp.clone())
+    if candidates.is_empty() {
+        fail failure("The executable has no parent directory and no temporary folder is available for staging the update.")
+    }
+    let staged = ""
+    let tried = ""
+    for candidate in candidates {
+        if !tried.is_empty() { tried = "$tried, " }
+        tried = "$tried$candidate"
+        if can_stage_update(candidate.clone()) {
+            staged = candidate
+            break
+        }
+    }
+    if staged.is_empty() {
+        fail failure("No writable folder was found to stage the update (tried: $tried). Choose a writable BloodMC location or check folder permissions.")
+    }
     try { http_download(update.download_url, staged, MAX_UPDATE_BYTES)? } catch { Fail { msg } => fail failure("Download failed: $msg") }
     let size = try { std.sys.Fs.stat(staged.clone())?.len } catch { e => {
         discard_file(staged)

@@ -239,8 +239,10 @@ fn manager_index(m: ServerManager, directory: str) -> Option<u64> needs { std.sy
 /// Restore guard (IMP-03): a server BloodMC still has a live child for must be
 /// stopped before its files are overwritten by a restore.
 pub fn ensure_server_stopped(m: ServerManager, directory: str) needs { std.sys.Fs } fails { Fail } {
-    if manager_index(m, directory).is_some() {
-        fail failure("Stop the server from the Console page before restoring a backup.")
+    if manager_index(m, directory) is .Some(i) {
+        if !m.running[i].exited {
+            fail failure("Stop the server from the Console page before restoring a backup.")
+        }
     }
 }
 

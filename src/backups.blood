@@ -12,10 +12,13 @@ namespace bloodmc
 // path itself and writes its mandatory pre-restore safety backup next to it.
 
 /// The zip reader ships with small default caps (256 MiB archive, 64 MiB per
-/// entry). Server archives routinely exceed those, so backups use generous
-/// bounds. The archive is still read fully into memory by the zip package.
-const ZIP_ENTRY_LIMIT: u64 = 1_000_000
-const ZIP_BYTE_LIMIT: u64 = 8_000_000_000_000
+/// entry). Server archives routinely exceed those, so backups use larger but
+/// still bounded limits. The zip package keeps the whole archive in memory, so
+/// 16 GB uncompressed is the practical ceiling on 64-bit machines; 200,000
+/// entries covers large plugin/world layouts without allowing an archive to
+/// exhaust memory just by declaring millions of entries.
+const ZIP_ENTRY_LIMIT: u64 = 200_000
+const ZIP_BYTE_LIMIT: u64 = 16_000_000_000
 
 /// Warn before starting a very large archive (the zip package keeps the
 /// uncompressed input and output in memory, so peak use is roughly 2x).
@@ -825,6 +828,40 @@ priv fn merge_tree(src: str, dst: str, top: bool, cancel: std.sync.Atomic<bool>)
     copied
 }
 
+/// Validates a backup archive path before any file system access: it must be
+/// non-empty, must not end in a separator, must not contain traversal segments
+/// (`.` or `..`, with either slash style) and must name a `.zip` file. Returns
+/// the trimmed path. The caller still checks that it is a regular existing file.
+pub fn validate_restore_path(raw: str) -> str fails { Fail } {
+    let path = "${raw.trim()}"
+    if path.is_empty() {
+        fail failure("Choose a backup ZIP to restore.")
+    }
+    let last_byte = path.byte(path.len() - 1)
+    if last_byte == '/' || last_byte == '\\' {
+        fail failure("The backup file path is invalid.")
+    }
+    let segment_start: u64 = 0
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c == '/' || c == '\\' {
+            let segment = "${path[segment_start..i]}"
+            if segment == ".." || segment == "." {
+                fail failure("The backup path contains an unsafe traversal segment.")
+            }
+            segment_start = i + 1
+        }
+    }
+    let leaf = "${path[segment_start..path.len()]}"
+    if leaf.is_empty() || leaf == "." || leaf == ".." {
+        fail failure("The backup file name is invalid.")
+    }
+    if !lower(leaf.clone()).ends_with(".zip") || leaf == ".zip" {
+        fail failure("The selected backup is not a .zip file.")
+    }
+    path
+}
+
 /// Restores `backup_file` into the registered server directory.
 ///
 /// Before any server file is changed, a `"pre-restore"` safety backup is
@@ -841,17 +878,7 @@ pub fn restore_backup(
     ensure_not_cancelled(cancel)?
     let root = open_root(server_dir)?
 
-    let archive_path = "${backup_file.trim()}"
-    if archive_path.is_empty() {
-        fail failure("Choose a backup ZIP to restore.")
-    }
-    let leaf = leaf_name(archive_path)
-    if leaf.is_empty() || leaf == "." || leaf == ".." {
-        fail failure("The backup file name is invalid.")
-    }
-    if !lower(leaf).ends_with(".zip") {
-        fail failure("The selected backup is not a .zip file.")
-    }
+    let archive_path = validate_restore_path(backup_file)?
     if !is_file(archive_path) {
         fail failure("The backup file does not exist or is not a regular file: $archive_path")
     }
