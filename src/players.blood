@@ -1,0 +1,428 @@
+namespace bloodmc
+
+// IMP-21 foundation: pure helpers for the Minecraft/Paper player access lists
+// (`ops.json`, `whitelist.json`, `banned-players.json`). Parsing is tolerant of
+// missing optional fields and malformed individual entries, while invalid JSON
+// or a non-array document fails cleanly with `Fail`. The file loaders use
+// `read_optional` (missing file = empty list) and `atomic_write_text` so a
+// crash never leaves half-written JSON behind.
+
+pub const OP_LEVEL_MIN: u64 = 1
+pub const OP_LEVEL_MAX: u64 = 4
+
+pub const OPS_FILE_NAME: str = "ops.json"
+pub const WHITELIST_FILE_NAME: str = "whitelist.json"
+pub const BANNED_PLAYERS_FILE_NAME: str = "banned-players.json"
+
+// ---------------------------------------------------------------------------
+// Validation helpers
+// ---------------------------------------------------------------------------
+
+/// Minecraft user name: 1-16 ASCII letters, digits or `_`.
+pub fn is_valid_mc_name(name: str) -> bool {
+    let len = name.len()
+    if len == 0 || len > 16 { return false }
+    for i in 0..len {
+        let c = name.byte(i)
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        let digit = c >= '0' && c <= '9'
+        if !letter && !digit && c != '_' { return false }
+    }
+    true
+}
+
+priv fn is_hex_digit(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+/// Canonical Minecraft UUID: 8-4-4-4-12 hexadecimal digits, hyphens at 8/13/18/23.
+pub fn is_valid_uuid(uuid: str) -> bool {
+    if uuid.len() != 36 { return false }
+    for i in 0..36 {
+        let c = uuid.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else if !is_hex_digit(c) {
+            return false
+        }
+    }
+    true
+}
+
+/// Lowercase form used to compare UUIDs independent of how a file spells them.
+pub fn normalize_uuid(uuid: str) -> str { lower(uuid.clone()) }
+
+/// Op permission level clamped to the vanilla range 1..=4.
+pub fn clamp_op_level(level: u64) -> u64 {
+    if level < OP_LEVEL_MIN { OP_LEVEL_MIN }
+    else if level > OP_LEVEL_MAX { OP_LEVEL_MAX }
+    else { level }
+}
+
+pub fn is_valid_op_level(level: u64) -> bool {
+    level >= OP_LEVEL_MIN && level <= OP_LEVEL_MAX
+}
+
+// ---------------------------------------------------------------------------
+// Entry types
+// ---------------------------------------------------------------------------
+
+@derive(Eq)
+pub struct OpEntry {
+    pub uuid: str
+    pub name: str
+    pub level: u64
+    pub bypasses_player_limit: bool
+}
+
+@derive(Eq)
+pub struct WhitelistEntry {
+    pub uuid: str
+    pub name: str
+}
+
+@derive(Eq)
+pub struct BannedPlayerEntry {
+    pub uuid: str
+    pub name: str
+    pub created: Option<str>
+    pub source: Option<str>
+    pub expires: Option<str>
+    pub reason: Option<str>
+}
+
+// JSON shapes mirroring Paper's field names exactly. `bypassesPlayerLimit` is
+// camelCase on disk even though the Blood field is snake_case.
+@derive(std.Json)
+priv struct OpJson {
+    uuid: str
+    name: str
+    level: u64
+    bypassesPlayerLimit: bool
+}
+
+@derive(std.Json)
+priv struct WhitelistJson {
+    uuid: str
+    name: str
+}
+
+@derive(std.Json)
+priv struct BanJson {
+    uuid: str
+    name: str
+    created: str
+    source: str
+    expires: str
+    reason: str
+}
+
+// ---------------------------------------------------------------------------
+// Paths
+// ---------------------------------------------------------------------------
+
+pub fn ops_path(root: str) -> str { join_data_path(root, OPS_FILE_NAME) }
+pub fn whitelist_path(root: str) -> str { join_data_path(root, WHITELIST_FILE_NAME) }
+pub fn banned_players_path(root: str) -> str { join_data_path(root, BANNED_PLAYERS_FILE_NAME) }
+
+// ---------------------------------------------------------------------------
+// JSON helpers
+// ---------------------------------------------------------------------------
+
+priv fn json_bool(value: std.json.Value, key: str) -> Option<bool> {
+    match value.get_view(key) {
+        .Some(member) => member.as_bool(),
+        .None => .None,
+    }
+}
+
+priv fn optional_str_or(value: Option<str>, fallback: str) -> str {
+    match value {
+        .Some(text) => text.clone(),
+        .None => fallback.clone(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ops
+// ---------------------------------------------------------------------------
+
+pub fn parse_ops(text: str) -> Vec<OpEntry> fails { Fail } {
+    let out: Vec<OpEntry> = []
+    if text.trim().is_empty() { return out }
+    let value = parse_json(text, "ops.json")?
+    if !value.is_array() { fail failure("ops.json must contain a JSON array.") }
+    for i in 0..value.len() {
+        let .Some(item) = value.at_view(i) else { continue }
+        if !item.is_object() { continue }
+        let .Some(uuid) = json_str(item, "uuid") else { continue }
+        let .Some(name) = json_str(item, "name") else { continue }
+        if uuid.trim().is_empty() || name.trim().is_empty() { continue }
+        let raw_level = json_u64(item, "level") ?? OP_LEVEL_MIN
+        let bypass = json_bool(item, "bypassesPlayerLimit") ?? json_bool(item, "bypasses_player_limit") ?? false
+        out.push(OpEntry {
+            uuid: normalize_uuid(uuid.clone()),
+            name,
+            level: clamp_op_level(raw_level),
+            bypasses_player_limit: bypass,
+        })
+    }
+    out
+}
+
+pub fn serialize_ops(entries: [OpEntry]) -> str {
+    let items: Vec<OpJson> = []
+    for entry in entries {
+        items.push(OpJson {
+            uuid: normalize_uuid(entry.uuid.clone()),
+            name: entry.name.clone(),
+            level: clamp_op_level(entry.level),
+            bypassesPlayerLimit: entry.bypasses_player_limit,
+        })
+    }
+    std.json.encode_pretty<Vec<OpJson>>(items)
+}
+
+pub fn load_ops(root: str) -> Vec<OpEntry> needs { std.sys.Fs } fails { Fail } {
+    let path = ops_path(root)
+    if !path_exists(path.clone()) { return [] }
+    let .Some(text) = read_optional(path) else { fail failure("Could not read ops.json.") }
+    parse_ops(text)?
+}
+
+pub fn save_ops(root: str, entries: [OpEntry]) needs { std.sys.Fs } fails { Fail } {
+    ensure_root_dir(root)?
+    atomic_write_text(ops_path(root), serialize_ops(entries))?
+}
+
+// ---------------------------------------------------------------------------
+// Whitelist
+// ---------------------------------------------------------------------------
+
+pub fn parse_whitelist(text: str) -> Vec<WhitelistEntry> fails { Fail } {
+    let out: Vec<WhitelistEntry> = []
+    if text.trim().is_empty() { return out }
+    let value = parse_json(text, "whitelist.json")?
+    if !value.is_array() { fail failure("whitelist.json must contain a JSON array.") }
+    for i in 0..value.len() {
+        let .Some(item) = value.at_view(i) else { continue }
+        if !item.is_object() { continue }
+        let .Some(uuid) = json_str(item, "uuid") else { continue }
+        let .Some(name) = json_str(item, "name") else { continue }
+        if uuid.trim().is_empty() || name.trim().is_empty() { continue }
+        out.push(WhitelistEntry {
+            uuid: normalize_uuid(uuid.clone()),
+            name,
+        })
+    }
+    out
+}
+
+pub fn serialize_whitelist(entries: [WhitelistEntry]) -> str {
+    let items: Vec<WhitelistJson> = []
+    for entry in entries {
+        items.push(WhitelistJson {
+            uuid: normalize_uuid(entry.uuid.clone()),
+            name: entry.name.clone(),
+        })
+    }
+    std.json.encode_pretty<Vec<WhitelistJson>>(items)
+}
+
+pub fn load_whitelist(root: str) -> Vec<WhitelistEntry> needs { std.sys.Fs } fails { Fail } {
+    let path = whitelist_path(root)
+    if !path_exists(path.clone()) { return [] }
+    let .Some(text) = read_optional(path) else { fail failure("Could not read whitelist.json.") }
+    parse_whitelist(text)?
+}
+
+pub fn save_whitelist(root: str, entries: [WhitelistEntry]) needs { std.sys.Fs } fails { Fail } {
+    ensure_root_dir(root)?
+    atomic_write_text(whitelist_path(root), serialize_whitelist(entries))?
+}
+
+// ---------------------------------------------------------------------------
+// Banned players
+// ---------------------------------------------------------------------------
+
+pub fn parse_banned_players(text: str) -> Vec<BannedPlayerEntry> fails { Fail } {
+    let out: Vec<BannedPlayerEntry> = []
+    if text.trim().is_empty() { return out }
+    let value = parse_json(text, "banned-players.json")?
+    if !value.is_array() { fail failure("banned-players.json must contain a JSON array.") }
+    for i in 0..value.len() {
+        let .Some(item) = value.at_view(i) else { continue }
+        if !item.is_object() { continue }
+        let uuid = json_str(item, "uuid") ?? ""
+        let name = json_str(item, "name") ?? ""
+        if uuid.trim().is_empty() && name.trim().is_empty() { continue }
+        out.push(BannedPlayerEntry {
+            uuid: normalize_uuid(uuid.clone()),
+            name,
+            created: json_str(item, "created"),
+            source: json_str(item, "source"),
+            expires: json_str(item, "expires"),
+            reason: json_str(item, "reason"),
+        })
+    }
+    out
+}
+
+pub fn serialize_banned_players(entries: [BannedPlayerEntry]) -> str {
+    let items: Vec<BanJson> = []
+    for entry in entries {
+        items.push(BanJson {
+            uuid: normalize_uuid(entry.uuid.clone()),
+            name: entry.name.clone(),
+            created: optional_str_or(entry.created.clone(), ""),
+            source: optional_str_or(entry.source.clone(), ""),
+            expires: optional_str_or(entry.expires.clone(), "forever"),
+            reason: optional_str_or(entry.reason.clone(), "Banned by an operator."),
+        })
+    }
+    std.json.encode_pretty<Vec<BanJson>>(items)
+}
+
+pub fn load_banned_players(root: str) -> Vec<BannedPlayerEntry> needs { std.sys.Fs } fails { Fail } {
+    let path = banned_players_path(root)
+    if !path_exists(path.clone()) { return [] }
+    let .Some(text) = read_optional(path) else { fail failure("Could not read banned-players.json.") }
+    parse_banned_players(text)?
+}
+
+pub fn save_banned_players(root: str, entries: [BannedPlayerEntry]) needs { std.sys.Fs } fails { Fail } {
+    ensure_root_dir(root)?
+    atomic_write_text(banned_players_path(root), serialize_banned_players(entries))?
+}
+
+priv fn ensure_root_dir(root: str) needs { std.sys.Fs } fails { Fail } {
+    if root.is_empty() { return }
+    try {
+        std.sys.Fs.make_dir_all(root)?
+    } catch {
+        e => fail failure("Could not create the server directory for player lists: $e")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pure list operations (add/upsert/remove, duplicate prevention)
+// ---------------------------------------------------------------------------
+
+priv fn same_identity(uuid_a: str, name_a: str, uuid_b: str, name_b: str) -> bool {
+    let ua = normalize_uuid(uuid_a.clone())
+    let ub = normalize_uuid(uuid_b.clone())
+    if !ua.is_empty() && ua == ub { return true }
+    let na = lower(name_a.trim())
+    let nb = lower(name_b.trim())
+    !na.is_empty() && na == nb
+}
+
+priv fn selector_matches(uuid: str, name: str, selector: str) -> bool {
+    let wanted = selector.trim()
+    if wanted.is_empty() { return false }
+    if is_valid_uuid(wanted) {
+        return normalize_uuid(uuid.clone()) == normalize_uuid(wanted.clone())
+    }
+    let current = lower(name.trim())
+    let wanted_name = lower(wanted.clone())
+    !current.is_empty() && current == wanted_name
+}
+
+pub fn upsert_op(entries: [OpEntry], entry: OpEntry) -> Vec<OpEntry> {
+    let out: Vec<OpEntry> = []
+    let incoming = OpEntry {
+        uuid: normalize_uuid(entry.uuid.clone()),
+        name: entry.name.clone(),
+        level: clamp_op_level(entry.level),
+        bypasses_player_limit: entry.bypasses_player_limit,
+    }
+    let placed = false
+    for existing in entries {
+        if same_identity(existing.uuid.clone(), existing.name.clone(), incoming.uuid.clone(), incoming.name.clone()) {
+            if !placed {
+                out.push(incoming.clone())
+                placed = true
+            }
+        } else {
+            out.push(existing.clone())
+        }
+    }
+    if !placed { out.push(incoming) }
+    out
+}
+
+pub fn remove_op(entries: [OpEntry], selector: str) -> Vec<OpEntry> {
+    let out: Vec<OpEntry> = []
+    for existing in entries {
+        if !selector_matches(existing.uuid.clone(), existing.name.clone(), selector.clone()) {
+            out.push(existing.clone())
+        }
+    }
+    out
+}
+
+pub fn upsert_whitelist(entries: [WhitelistEntry], entry: WhitelistEntry) -> Vec<WhitelistEntry> {
+    let out: Vec<WhitelistEntry> = []
+    let incoming = WhitelistEntry {
+        uuid: normalize_uuid(entry.uuid.clone()),
+        name: entry.name.clone(),
+    }
+    let placed = false
+    for existing in entries {
+        if same_identity(existing.uuid.clone(), existing.name.clone(), incoming.uuid.clone(), incoming.name.clone()) {
+            if !placed {
+                out.push(incoming.clone())
+                placed = true
+            }
+        } else {
+            out.push(existing.clone())
+        }
+    }
+    if !placed { out.push(incoming) }
+    out
+}
+
+pub fn remove_whitelist(entries: [WhitelistEntry], selector: str) -> Vec<WhitelistEntry> {
+    let out: Vec<WhitelistEntry> = []
+    for existing in entries {
+        if !selector_matches(existing.uuid.clone(), existing.name.clone(), selector.clone()) {
+            out.push(existing.clone())
+        }
+    }
+    out
+}
+
+pub fn upsert_banned_player(entries: [BannedPlayerEntry], entry: BannedPlayerEntry) -> Vec<BannedPlayerEntry> {
+    let out: Vec<BannedPlayerEntry> = []
+    let incoming = BannedPlayerEntry {
+        uuid: normalize_uuid(entry.uuid.clone()),
+        name: entry.name.clone(),
+        created: entry.created.clone(),
+        source: entry.source.clone(),
+        expires: entry.expires.clone(),
+        reason: entry.reason.clone(),
+    }
+    let placed = false
+    for existing in entries {
+        if same_identity(existing.uuid.clone(), existing.name.clone(), incoming.uuid.clone(), incoming.name.clone()) {
+            if !placed {
+                out.push(incoming.clone())
+                placed = true
+            }
+        } else {
+            out.push(existing.clone())
+        }
+    }
+    if !placed { out.push(incoming) }
+    out
+}
+
+pub fn remove_banned_player(entries: [BannedPlayerEntry], selector: str) -> Vec<BannedPlayerEntry> {
+    let out: Vec<BannedPlayerEntry> = []
+    for existing in entries {
+        if !selector_matches(existing.uuid.clone(), existing.name.clone(), selector.clone()) {
+            out.push(existing.clone())
+        }
+    }
+    out
+}

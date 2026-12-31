@@ -1,0 +1,365 @@
+namespace bloodmc
+
+// Pure VM-runnable tests for players.blood (IMP-21 foundation). No Fs/Process
+// effects: file loaders/savers are exercised only through their pure path and
+// serialization helpers here.
+
+const NOTCH_UUID: str = "069a79f4-44e9-4726-a5be-fca90c029aa1"
+const NOTCH_UUID_UPPER: str = "069A79F4-44E9-4726-A5BE-FCA90C029AA1"
+const ALEX_UUID: str = "11111111-2222-3333-4444-555555555555"
+
+test "players: Minecraft names accept 1-16 ASCII word characters only" {
+    assert is_valid_mc_name("Notch")
+    assert is_valid_mc_name("a")
+    assert is_valid_mc_name("_")
+    assert is_valid_mc_name("A_1")
+    assert is_valid_mc_name("abcdefghijklmnop")
+    assert !is_valid_mc_name("")
+    assert !is_valid_mc_name("abcdefghijklmnopq")
+    assert !is_valid_mc_name("has space")
+    assert !is_valid_mc_name("dash-name")
+    assert !is_valid_mc_name("dot.name")
+    assert !is_valid_mc_name("a/b")
+    assert !is_valid_mc_name("Jürgen")
+    assert !is_valid_mc_name("Quote\"")
+}
+
+test "players: UUID validation and normalization" {
+    assert is_valid_uuid(NOTCH_UUID)
+    assert is_valid_uuid(NOTCH_UUID_UPPER)
+    assert is_valid_uuid("00000000-0000-0000-0000-000000000000")
+    assert !is_valid_uuid("")
+    assert !is_valid_uuid("069a79f4-44e9-4726-a5be-fca90c029aa")
+    assert !is_valid_uuid("069a79f4-44e9-4726-a5be-fca90c029aa11")
+    assert !is_valid_uuid("069a79f444e94726a5befca90c029aa1")
+    assert !is_valid_uuid("069a79f4_44e9_4726_a5be_fca90c029aa1")
+    assert !is_valid_uuid("069a79f4-44e9-4726-a5be-fca90c029aag")
+    assert !is_valid_uuid("069a79f4-44e9-4726-a5be-fca90c029aa1 ")
+    assert normalize_uuid(NOTCH_UUID_UPPER) == NOTCH_UUID
+    assert normalize_uuid(NOTCH_UUID) == NOTCH_UUID
+    assert normalize_uuid("ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB") == "abcdefab-cdef-abcd-efab-cdefabcdefab"
+}
+
+test "players: op levels are validated and clamped to 1..=4" {
+    assert is_valid_op_level(1)
+    assert is_valid_op_level(4)
+    assert !is_valid_op_level(0)
+    assert !is_valid_op_level(5)
+    assert clamp_op_level(0) == 1
+    assert clamp_op_level(1) == 1
+    assert clamp_op_level(4) == 4
+    assert clamp_op_level(99) == 4
+}
+
+test "players: ops parse tolerates optional fields and clamps invalid levels" {
+    let text = "[{\"uuid\":\"$NOTCH_UUID_UPPER\",\"name\":\"Notch\",\"level\":2,\"bypassesPlayerLimit\":true},{\"uuid\":\"$ALEX_UUID\",\"name\":\"Alex\",\"level\":99},{\"uuid\":\"$ALEX_UUID\",\"name\":\"Low\",\"level\":0,\"bypassesPlayerLimit\":false}]"
+    let ops = parse_ops(text.clone())?
+    assert ops.len() == 3
+    assert ops[0].uuid == NOTCH_UUID
+    assert ops[0].name == "Notch"
+    assert ops[0].level == 2
+    assert ops[0].bypasses_player_limit
+    assert ops[1].level == 4
+    assert !ops[1].bypasses_player_limit
+    assert ops[2].level == 1
+
+    assert parse_ops("[]")?.is_empty()
+    assert parse_ops("   \n\t")?.is_empty()
+
+    let plain = "[{\"uuid\":\"$NOTCH_UUID\",\"name\":\"Notch\"}]"
+    let minimal = parse_ops(plain)?
+    assert minimal.len() == 1
+    assert minimal[0].level == 1
+    assert !minimal[0].bypasses_player_limit
+}
+
+test "players: ops parse skips malformed entries and rejects invalid JSON" {
+    let mixed = "[42,{\"name\":\"NoUuid\"},{\"uuid\":\"$NOTCH_UUID\"},{\"uuid\":\"$NOTCH_UUID\",\"name\":\"\"},{\"uuid\":\"$NOTCH_UUID\",\"name\":\"Notch\",\"level\":3}]"
+    let ops = parse_ops(mixed)?
+    assert ops.len() == 1
+    assert ops[0].name == "Notch"
+    assert ops[0].level == 3
+
+    let malformed = try {
+        let _ = parse_ops("{ not json")?
+        false
+    } catch { Fail { .. } => true }
+    assert malformed
+
+    let not_array = try {
+        let _ = parse_ops("{\"uuid\":\"$NOTCH_UUID\"}")?
+        false
+    } catch { Fail { .. } => true }
+    assert not_array
+}
+
+test "players: ops serialization round trips with camelCase Paper field" {
+    let ops: Vec<OpEntry> = []
+    ops.push(OpEntry {
+        uuid: NOTCH_UUID_UPPER.clone(),
+        name: "Notch".clone(),
+        level: 3,
+        bypasses_player_limit: true,
+    })
+    let text = serialize_ops(ops)
+    assert text.contains("\"bypassesPlayerLimit\"")
+    assert !text.contains("bypasses_player_limit")
+    assert text.contains(NOTCH_UUID)
+    let reparsed = parse_ops(text)?
+    assert reparsed.len() == 1
+    assert reparsed[0].uuid == NOTCH_UUID
+    assert reparsed[0].name == "Notch"
+    assert reparsed[0].level == 3
+    assert reparsed[0].bypasses_player_limit
+}
+
+test "players: whitelist parse and serialize round trip" {
+    let text = "[{\"uuid\":\"$NOTCH_UUID_UPPER\",\"name\":\"Notch\"},{\"uuid\":\"$ALEX_UUID\",\"name\":\"Alex\"}]"
+    let list = parse_whitelist(text)?
+    assert list.len() == 2
+    assert list[0].uuid == NOTCH_UUID
+    assert list[1].name == "Alex"
+    let rendered = serialize_whitelist(list.clone())
+    assert parse_whitelist(rendered)? == list
+
+    assert parse_whitelist("[]")?.is_empty()
+    assert parse_whitelist(" ")?.is_empty()
+
+    let partial = parse_whitelist("[{\"uuid\":\"$NOTCH_UUID\"},{\"name\":\"NoUuid\"},{\"uuid\":\"$ALEX_UUID\",\"name\":\"Alex\"}]")?
+    assert partial.len() == 1
+    assert partial[0].name == "Alex"
+
+    let malformed = try {
+        let _ = parse_whitelist("[")?
+        false
+    } catch { Fail { .. } => true }
+    assert malformed
+
+    let wrong_shape = try {
+        let _ = parse_whitelist("{}")?
+        false
+    } catch { Fail { .. } => true }
+    assert wrong_shape
+}
+
+test "players: banned players parse tolerates missing optional fields" {
+    let text = "[{\"uuid\":\"$NOTCH_UUID_UPPER\",\"name\":\"Notch\",\"created\":\"2026-01-01 00:00:00 +0000\",\"source\":\"Server\",\"expires\":\"forever\",\"reason\":\"griefing\"},{\"uuid\":\"$ALEX_UUID\",\"name\":\"Alex\"}]"
+    let bans = parse_banned_players(text)?
+    assert bans.len() == 2
+    assert bans[0].uuid == NOTCH_UUID
+    assert bans[0].created == .Some("2026-01-01 00:00:00 +0000".clone())
+    assert bans[0].source == .Some("Server".clone())
+    assert bans[0].expires == .Some("forever".clone())
+    assert bans[0].reason == .Some("griefing".clone())
+    assert bans[1].created.is_none()
+    assert bans[1].source.is_none()
+    assert bans[1].expires.is_none()
+    assert bans[1].reason.is_none()
+
+    assert parse_banned_players("[]")?.is_empty()
+    assert parse_banned_players("  ")?.is_empty()
+
+    let partial = parse_banned_players("[{\"uuid\":\"$NOTCH_UUID\",\"name\":\"Notch\",\"reason\":\"x\"},{}]")?
+    assert partial.len() == 1
+    assert partial[0].reason == .Some("x".clone())
+
+    let malformed = try {
+        let _ = parse_banned_players("not json")?
+        false
+    } catch { Fail { .. } => true }
+    assert malformed
+
+    let wrong_shape = try {
+        let _ = parse_banned_players("123")?
+        false
+    } catch { Fail { .. } => true }
+    assert wrong_shape
+}
+
+test "players: banned players serialize fills defaults and escapes strings" {
+    let full: Vec<BannedPlayerEntry> = []
+    full.push(BannedPlayerEntry {
+        uuid: NOTCH_UUID.clone(),
+        name: "Notch".clone(),
+        created: .Some("2026-01-01 00:00:00 +0000".clone()),
+        source: .Some("Server".clone()),
+        expires: .Some("forever".clone()),
+        reason: .Some("rule \"x\"\nnext \\ done".clone()),
+    })
+    let text = serialize_banned_players(full.clone())
+    assert text.contains(NOTCH_UUID)
+    assert parse_banned_players(text)? == full
+
+    let sparse: Vec<BannedPlayerEntry> = []
+    sparse.push(BannedPlayerEntry {
+        uuid: ALEX_UUID.clone(),
+        name: "Alex".clone(),
+        created: .None,
+        source: .None,
+        expires: .None,
+        reason: .None,
+    })
+    let defaults = serialize_banned_players(sparse)
+    assert defaults.contains("\"expires\": \"forever\"")
+    assert defaults.contains("\"reason\": \"Banned by an operator.\"")
+}
+
+test "players: ops upsert prevents duplicates and remove matches UUID or name" {
+    let ops: Vec<OpEntry> = []
+    ops = upsert_op(ops, OpEntry {
+        uuid: NOTCH_UUID_UPPER.clone(),
+        name: "Notch".clone(),
+        level: 2,
+        bypasses_player_limit: false,
+    })
+    assert ops.len() == 1
+    assert ops[0].uuid == NOTCH_UUID
+
+    // Same UUID in different case and with a new name updates in place.
+    ops = upsert_op(ops, OpEntry {
+        uuid: NOTCH_UUID.clone(),
+        name: "NotchRenamed".clone(),
+        level: 99,
+        bypasses_player_limit: true,
+    })
+    assert ops.len() == 1
+    assert ops[0].name == "NotchRenamed"
+    assert ops[0].level == 4
+    assert ops[0].bypasses_player_limit
+
+    // Same name in different case updates the same entry.
+    ops = upsert_op(ops, OpEntry {
+        uuid: NOTCH_UUID.clone(),
+        name: "notchrenamed".clone(),
+        level: 1,
+        bypasses_player_limit: false,
+    })
+    assert ops.len() == 1
+    assert ops[0].name == "notchrenamed"
+    assert ops[0].level == 1
+
+    // Different player is appended.
+    ops = upsert_op(ops, OpEntry {
+        uuid: ALEX_UUID.clone(),
+        name: "Alex".clone(),
+        level: 3,
+        bypasses_player_limit: false,
+    })
+    assert ops.len() == 2
+
+    // Existing duplicate entries collapse to one.
+    let duplicated: Vec<OpEntry> = []
+    duplicated.push(OpEntry { uuid: NOTCH_UUID.clone(), name: "Notch".clone(), level: 1, bypasses_player_limit: false })
+    duplicated.push(OpEntry { uuid: NOTCH_UUID_UPPER.clone(), name: "Other".clone(), level: 3, bypasses_player_limit: false })
+    let collapsed = upsert_op(duplicated, OpEntry {
+        uuid: NOTCH_UUID.clone(),
+        name: "Notch".clone(),
+        level: 4,
+        bypasses_player_limit: true,
+    })
+    assert collapsed.len() == 1
+    assert collapsed[0].level == 4
+
+    ops = remove_op(ops.clone(), NOTCH_UUID_UPPER.clone())
+    assert ops.len() == 1
+    assert ops[0].name == "Alex"
+
+    ops = remove_op(ops.clone(), "ALEX")
+    assert ops.is_empty()
+    assert remove_op(ops.clone(), "missing").is_empty()
+    assert remove_op(ops, "").len() == 0
+}
+
+test "players: whitelist upsert and remove by UUID and case-insensitive name" {
+    let list: Vec<WhitelistEntry> = []
+    list = upsert_whitelist(list, WhitelistEntry { uuid: NOTCH_UUID_UPPER.clone(), name: "Notch".clone() })
+    list = upsert_whitelist(list, WhitelistEntry { uuid: NOTCH_UUID.clone(), name: "NOTCH".clone() })
+    assert list.len() == 1
+
+    list = upsert_whitelist(list, WhitelistEntry { uuid: ALEX_UUID.clone(), name: "Alex".clone() })
+    assert list.len() == 2
+
+    // Upsert by name alone updates the matching entry and avoids a duplicate.
+    list = upsert_whitelist(list, WhitelistEntry { uuid: ALEX_UUID.clone(), name: "alex".clone() })
+    assert list.len() == 2
+
+    // Duplicate inputs collapse when an upsert touches either identity.
+    let dupes: Vec<WhitelistEntry> = []
+    dupes.push(WhitelistEntry { uuid: NOTCH_UUID.clone(), name: "Notch".clone() })
+    dupes.push(WhitelistEntry { uuid: ALEX_UUID.clone(), name: "Notch".clone() })
+    let unique = upsert_whitelist(dupes, WhitelistEntry { uuid: NOTCH_UUID_UPPER.clone(), name: "Notch".clone() })
+    assert unique.len() == 1
+    assert unique[0].uuid == NOTCH_UUID
+
+    list = remove_whitelist(list, NOTCH_UUID_UPPER.clone())
+    assert list.len() == 1
+    assert list[0].name == "alex"
+    list = remove_whitelist(list, "aLEx")
+    assert list.is_empty()
+    assert remove_whitelist(list, "nobody").is_empty()
+}
+
+test "players: banned player upsert and remove by UUID and case-insensitive name" {
+    let bans: Vec<BannedPlayerEntry> = []
+    bans = upsert_banned_player(bans, BannedPlayerEntry {
+        uuid: NOTCH_UUID_UPPER.clone(),
+        name: "Notch".clone(),
+        created: .Some("t1".clone()),
+        source: .Some("Server".clone()),
+        expires: .Some("forever".clone()),
+        reason: .Some("first".clone()),
+    })
+    assert bans.len() == 1
+    assert bans[0].uuid == NOTCH_UUID
+
+    bans = upsert_banned_player(bans, BannedPlayerEntry {
+        uuid: NOTCH_UUID.clone(),
+        name: "Notch".clone(),
+        created: .Some("t2".clone()),
+        source: .Some("Server".clone()),
+        expires: .Some("forever".clone()),
+        reason: .Some("second".clone()),
+    })
+    assert bans.len() == 1
+    assert bans[0].reason == .Some("second".clone())
+
+    bans = upsert_banned_player(bans, BannedPlayerEntry {
+        uuid: ALEX_UUID.clone(),
+        name: "Alex".clone(),
+        created: .None,
+        source: .None,
+        expires: .None,
+        reason: .Some("alt".clone()),
+    })
+    assert bans.len() == 2
+
+    let dupes: Vec<BannedPlayerEntry> = []
+    dupes.push(BannedPlayerEntry { uuid: NOTCH_UUID.clone(), name: "Notch".clone(), created: .None, source: .None, expires: .None, reason: .None })
+    dupes.push(BannedPlayerEntry { uuid: ALEX_UUID.clone(), name: "NOTCH".clone(), created: .None, source: .None, expires: .None, reason: .None })
+    let collapsed = upsert_banned_player(dupes, BannedPlayerEntry {
+        uuid: NOTCH_UUID.clone(),
+        name: "Notch".clone(),
+        created: .None,
+        source: .None,
+        expires: .None,
+        reason: .Some("dup".clone()),
+    })
+    assert collapsed.len() == 1
+    assert collapsed[0].reason == .Some("dup".clone())
+
+    bans = remove_banned_player(bans, "notch")
+    assert bans.len() == 1
+    assert bans[0].name == "Alex"
+    bans = remove_banned_player(bans, ALEX_UUID.clone())
+    assert bans.is_empty()
+    assert remove_banned_player(bans, NOTCH_UUID.clone()).is_empty()
+}
+
+test "players: access-list paths live directly under the server root" {
+    assert ops_path("G:/srv") == "G:/srv/ops.json"
+    assert ops_path("G:/srv/") == "G:/srv/ops.json"
+    assert ops_path("") == "ops.json"
+    assert whitelist_path("G:/srv") == "G:/srv/whitelist.json"
+    assert banned_players_path("G:/srv") == "G:/srv/banned-players.json"
+    assert banned_players_path("C:\\mc\\srv") == "C:\\mc\\srv/banned-players.json"
+}
