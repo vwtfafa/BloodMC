@@ -1,0 +1,532 @@
+namespace bloodmc
+
+// IMP-30 foundation: pure, bounded redaction and formatting helpers for the
+// diagnostics/support bundle. Nothing in this module touches the file system,
+// processes or the network, so a caller can prepare and inspect a redacted
+// report before writing one small ZIP archive.
+
+/// Hard cap for any single block of redacted free-form text.
+pub const MAX_DIAG_TEXT_BYTES: u64 = 262_144
+/// Hard cap for the redacted `server.properties` entry.
+pub const MAX_DIAG_PROPERTIES_BYTES: u64 = 65_536
+/// Hard cap for the number of log tail lines (callers may request fewer).
+pub const MAX_DIAG_LOG_LINES: u64 = 500
+/// Hard cap for the redacted log tail entry.
+pub const MAX_DIAG_LOG_BYTES: u64 = 131_072
+/// Hard cap for the plain-text diagnostics report.
+pub const MAX_DIAG_REPORT_BYTES: u64 = 262_144
+/// Hard cap for the finished ZIP archive (entries are bounded above too).
+pub const MAX_DIAG_ARCHIVE_BYTES: u64 = 1_048_576
+
+pub const REDACTED: str = "[redacted]"
+pub const REDACTED_IP: str = "[redacted-ip]"
+
+pub const REPORT_ENTRY_NAME: str = "diagnostics.txt"
+pub const PROPERTIES_ENTRY_NAME: str = "server.properties"
+pub const LOG_ENTRY_NAME: str = "latest.log"
+
+pub const DIAGNOSTICS_REDACTION_NOTE: str = "Sensitive server.properties keys (password, passwd, token, secret, key, auth, webhook, credential) are shown as [redacted]. Log lines have bearer tokens, sensitive key/value values (password, token, secret, key, auth, webhook) and IPv4 addresses replaced with [redacted] / [redacted-ip]. Output size and log tail lines are capped."
+
+priv struct DiagLineSegment {
+    pub text: str
+    pub ending: str
+}
+
+priv fn split_line_segments(text: str) -> Vec<DiagLineSegment> {
+    let out: Vec<DiagLineSegment> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\n' {
+            let content_end = i
+            let ending = "\n"
+            if content_end > start && text.byte(content_end - 1) == '\r' {
+                content_end = content_end - 1
+                ending = "\r\n"
+            }
+            out.push(DiagLineSegment {
+                text: "${text[start..content_end]}",
+                ending: ending.clone(),
+            })
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < text.len() {
+        out.push(DiagLineSegment {
+            text: "${text[start..text.len()]}",
+            ending: "",
+        })
+    }
+    out
+}
+
+priv fn append_text(mut out: Vec<u8>, text: str) {
+    let i: u64 = 0
+    while i < text.len() {
+        out.push(text.byte(i))
+        i += 1
+    }
+}
+
+/// Appends `text` without exceeding `limit` bytes and without splitting a
+/// multi-byte UTF-8 character. Returns true when content had to be cut.
+priv fn append_bounded(mut out: Vec<u8>, text: str, limit: u64) -> bool {
+    if out.len() >= limit { return true }
+    let remaining = limit - out.len()
+    if text.len() <= remaining {
+        append_text(mut out, text)
+        false
+    } else {
+        let piece = truncate_utf8(text, remaining)
+        append_text(mut out, piece)
+        true
+    }
+}
+
+priv fn bound_text(text: str, limit: u64) -> str {
+    if text.len() <= limit { text.clone() } else { truncate_utf8(text, limit) }
+}
+
+priv fn tail_utf8(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    let start = text.len() - max_bytes
+    let pos = start
+    while pos < text.len() {
+        let b = text.byte(pos)
+        // Continuation bytes have the form 10xxxxxx.
+        if (b & 192u8) == 128u8 { pos += 1 } else { break }
+    }
+    "${text[pos..text.len()]}"
+}
+
+/// True when a `server.properties` key looks sensitive and its value must
+/// never leave the machine. Matching is case-insensitive and substring based,
+/// so keys such as `rcon.password`, `management-server-secret` or
+/// `X-Api-Key` are all covered while `query.port` stays visible.
+pub fn is_sensitive_property_key(key: str) -> bool {
+    let k = lower(key.trim())
+    k.contains("password")
+        || k.contains("passwd")
+        || k.contains("token")
+        || k.contains("secret")
+        || k.contains("key")
+        || k.contains("auth")
+        || k.contains("webhook")
+        || k.contains("credential")
+}
+
+priv fn property_separator(line: str) -> Option<u64> {
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == '=' || b == ':' { return Option<u64>.Some(i) }
+        i += 1
+    }
+    Option<u64>.None
+}
+
+priv fn redact_property_line(line: str) -> str {
+    let trimmed = line.trim()
+    if trimmed.is_empty() || trimmed.starts_with("#") || trimmed.starts_with("!") {
+        return line.clone()
+    }
+    let .Some(index) = property_separator(line) else { return line.clone() }
+    let key = "${line[0..index]}".trim()
+    if key.is_empty() || !is_sensitive_property_key(key) {
+        return line.clone()
+    }
+    let vpos = index + 1
+    while vpos < line.len() {
+        let c = line.byte(vpos)
+        if c == ' ' || c == '\t' { vpos += 1 } else { break }
+    }
+    "${line[0..vpos]}${REDACTED}"
+}
+
+/// Redacts sensitive values in `server.properties` text while keeping
+/// comments, blank lines, non-sensitive keys, ordering and line endings.
+pub fn redact_properties(text: str) -> str {
+    let out: Vec<u8> = []
+    for seg in split_line_segments(text) {
+        let redacted = redact_property_line(seg.text)
+        append_text(mut out, redacted)
+        append_text(mut out, seg.ending)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9')
+        || (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || b == '_'
+}
+
+priv fn is_key_byte(b: u8) -> bool {
+    is_word_byte(b) || b == '-' || b == '.'
+}
+
+priv fn is_secret_value_end(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\r' || b == '\n'
+        || b == ',' || b == ';' || b == '&'
+        || b == '"' || b == '\''
+}
+
+/// ASCII case-insensitive comparison of `pat` against `text` at `at`.
+priv fn ascii_eq_ci(text: str, at: u64, pat: str) -> bool {
+    if at + pat.len() > text.len() { return false }
+    let j: u64 = 0
+    while j < pat.len() {
+        let a = text.byte(at + j)
+        let b = pat.byte(j)
+        let al = if a >= 'A' && a <= 'Z' { a + 32u8 } else { a }
+        let bl = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if al != bl { return false }
+        j += 1
+    }
+    true
+}
+
+priv fn redact_auth_tokens(text: str) -> str {
+    let out: Vec<u8> = []
+    let copy_from: u64 = 0
+    let i: u64 = 0
+    let changed = false
+    while i < text.len() {
+        let boundary = i == 0 || !is_word_byte(text.byte(i - 1))
+        if boundary && ascii_eq_ci(text, i, "bearer") {
+            let pos = i + 6
+            if pos < text.len() && (text.byte(pos) == ' ' || text.byte(pos) == '\t') {
+                while pos < text.len() && (text.byte(pos) == ' ' || text.byte(pos) == '\t') { pos += 1 }
+                let tok_start = pos
+                while pos < text.len() && !is_secret_value_end(text.byte(pos)) { pos += 1 }
+                if pos > tok_start {
+                    append_text(mut out, "${text[copy_from..tok_start]}")
+                    append_text(mut out, REDACTED)
+                    copy_from = pos
+                    changed = true
+                    i = pos
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    if !changed { return text.clone() }
+    append_text(mut out, "${text[copy_from..text.len()]}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn redact_key_value_secrets(text: str) -> str {
+    let out: Vec<u8> = []
+    let copy_from: u64 = 0
+    let i: u64 = 0
+    let changed = false
+    while i < text.len() {
+        let b = text.byte(i)
+        let key_start_ok = is_key_byte(b)
+        let boundary = i == 0 || !is_key_byte(text.byte(i - 1))
+        if key_start_ok && boundary {
+            let key_start = i
+            let key_end = i
+            while key_end < text.len() && is_key_byte(text.byte(key_end)) { key_end += 1 }
+            let key_text = "${text[key_start..key_end]}"
+            if is_sensitive_property_key(key_text) {
+                let pos = key_end
+                if pos < text.len() && (text.byte(pos) == '"' || text.byte(pos) == '\'') {
+                    pos += 1
+                }
+                while pos < text.len() && (text.byte(pos) == ' ' || text.byte(pos) == '\t') { pos += 1 }
+                if pos < text.len() && (text.byte(pos) == '=' || text.byte(pos) == ':') {
+                    pos += 1
+                    while pos < text.len() && (text.byte(pos) == ' ' || text.byte(pos) == '\t') { pos += 1 }
+                    if pos < text.len() {
+                        let q = text.byte(pos)
+                        let content_start = if q == '"' || q == '\'' {
+                            pos + 1
+                        } else {
+                            pos
+                        }
+                        let content_end = content_start
+                        if q == '"' || q == '\'' {
+                            while content_end < text.len() && text.byte(content_end) != q { content_end += 1 }
+                        } else {
+                            while content_end < text.len() && !is_secret_value_end(text.byte(content_end)) { content_end += 1 }
+                        }
+                        if content_end >= content_start && content_start <= text.len() {
+                            append_text(mut out, "${text[copy_from..content_start]}")
+                            append_text(mut out, REDACTED)
+                            copy_from = content_end
+                            changed = true
+                            i = content_end
+                            continue
+                        }
+                    }
+                }
+            }
+            i = key_end
+            continue
+        }
+        i += 1
+    }
+    if !changed { return text.clone() }
+    append_text(mut out, "${text[copy_from..text.len()]}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn ipv4_end_at(text: str, start: u64) -> Option<u64> {
+    if start > 0 {
+        let prev = text.byte(start - 1)
+        if is_word_byte(prev) || prev == '.' { return Option<u64>.None }
+    }
+    let pos = start
+    let part: u64 = 0
+    while part < 4 {
+        let digits_start = pos
+        let value: u64 = 0
+        while pos < text.len() && pos - digits_start < 3 {
+            let b = text.byte(pos)
+            if b >= '0' && b <= '9' {
+                value = value * 10 + (b - '0').to_u64()
+                pos += 1
+            } else {
+                break
+            }
+        }
+        if pos == digits_start || value > 255 { return Option<u64>.None }
+        if pos < text.len() {
+            let b = text.byte(pos)
+            if b >= '0' && b <= '9' { return Option<u64>.None }
+        }
+        if part < 3 {
+            if pos >= text.len() || text.byte(pos) != '.' { return Option<u64>.None }
+            pos += 1
+        }
+        part += 1
+    }
+    if pos < text.len() {
+        let after = text.byte(pos)
+        if is_word_byte(after) || after == '.' { return Option<u64>.None }
+    }
+    Option<u64>.Some(pos)
+}
+
+/// Replaces every valid dotted-quad IPv4 address with `[redacted-ip]`.
+pub fn redact_ipv4(text: str) -> str {
+    let out: Vec<u8> = []
+    let copy_from: u64 = 0
+    let i: u64 = 0
+    let changed = false
+    while i < text.len() {
+        let b = text.byte(i)
+        if b >= '0' && b <= '9' {
+            match ipv4_end_at(text, i) {
+                .Some(end) => {
+                    append_text(mut out, "${text[copy_from..i]}")
+                    append_text(mut out, REDACTED_IP)
+                    copy_from = end
+                    i = end
+                    changed = true
+                }
+                .None => { i += 1 }
+            }
+        } else {
+            i += 1
+        }
+    }
+    if !changed { return text.clone() }
+    append_text(mut out, "${text[copy_from..text.len()]}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Redacts one log line: bearer tokens, sensitive `key=value` / `key: value`
+/// pairs (also JSON-style quoted values) and IPv4 addresses.
+pub fn redact_log_line(line: str) -> str {
+    let cleaned = line.replace("\r", "").replace("\n", " ")
+    let step1 = redact_auth_tokens(cleaned)
+    let step2 = redact_key_value_secrets(step1)
+    redact_ipv4(step2)
+}
+
+/// Applies [[redact_log_line]] to every line and caps the result at
+/// [[MAX_DIAG_TEXT_BYTES]]. Line endings are preserved up to the cap.
+pub fn redact_text(text: str) -> str {
+    let out: Vec<u8> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    let stopped = false
+    while i < text.len() && !stopped {
+        if text.byte(i) == '\n' {
+            let content_end = if i > start && text.byte(i - 1) == '\r' { i - 1 } else { i }
+            let ending = if content_end < i { "\r\n" } else { "\n" }
+            let line = "${text[start..content_end]}"
+            let redacted = redact_log_line(line)
+            stopped = append_bounded(mut out, redacted, MAX_DIAG_TEXT_BYTES)
+            if !stopped {
+                stopped = append_bounded(mut out, ending, MAX_DIAG_TEXT_BYTES)
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if !stopped && start < text.len() {
+        let last = "${text[start..text.len()]}"
+        let redacted = redact_log_line(last)
+        let _ = append_bounded(mut out, redacted, MAX_DIAG_TEXT_BYTES)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Keeps at most the last `max_lines` lines (capped at [[MAX_DIAG_LOG_LINES]]),
+/// redacts each line and bounds the result at [[MAX_DIAG_LOG_BYTES]].
+pub fn redact_log_tail(text: str, max_lines: u64) -> str {
+    let line_cap = std.num.min(max_lines, MAX_DIAG_LOG_LINES)
+    if line_cap == 0 { return "" }
+    let bounded_input = if text.len() > MAX_DIAG_LOG_BYTES {
+        tail_utf8(text, MAX_DIAG_LOG_BYTES)
+    } else {
+        text.clone()
+    }
+    let segments = split_line_segments(bounded_input)
+    if segments.is_empty() { return "" }
+    let start = if segments.len() > line_cap { segments.len() - line_cap } else { 0 }
+    let out: Vec<u8> = []
+    let first = true
+    let done = false
+    let i = start
+    while i < segments.len() && !done {
+        let redacted = redact_log_line(segments[i].text)
+        if !first {
+            done = append_bounded(mut out, "\n", MAX_DIAG_LOG_BYTES)
+        }
+        if !done {
+            done = append_bounded(mut out, redacted, MAX_DIAG_LOG_BYTES)
+        }
+        first = false
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Version component of [[USER_AGENT]] (`0.2.0` for `BloodMC/0.2.0 ...`).
+pub fn bloodmc_version() -> str {
+    let parts = USER_AGENT.split("/")
+    if parts.len() < 2 { return "unknown" }
+    let tail = parts[1].clone()
+    let bits = tail.split(" ")
+    if bits.is_empty() { return "unknown" }
+    bits[0].clone()
+}
+
+/// Human-readable OS target name for support reports.
+pub fn os_target_label() -> str {
+    match std.os.target() {
+        .Windows => "windows",
+        _ => "other",
+    }
+}
+
+/// Formats a clean plain-text diagnostics summary from raw inputs. The
+/// properties and log sections are redacted and bounded here; `generated_unix`
+/// is passed in so this stays pure and deterministic.
+pub fn format_diagnostics_report(
+    server_name: str,
+    properties_text: str,
+    log_text: str,
+    generated_unix: i64,
+) -> str {
+    let display_name = server_name.trim()
+    let name_text = if display_name.is_empty() { "(unnamed server)" } else { display_name.clone() }
+    let props = bound_text(redact_properties(properties_text), MAX_DIAG_PROPERTIES_BYTES)
+    let props_body = if props.trim().is_empty() { "(no server.properties supplied)" } else { props }
+    let log_tail = redact_log_tail(log_text, MAX_DIAG_LOG_LINES)
+    let log_body = if log_tail.trim().is_empty() { "(no log supplied)" } else { log_tail }
+    let seq_text = match BUILD_SEQ {
+        .Some(seq) => "$seq",
+        .None => "not set",
+    }
+    let report = "BloodMC Diagnostics Report\n"
+    report = "${report}===========================\n"
+    report = "${report}BloodMC version: ${bloodmc_version()}\n"
+    report = "${report}User agent: ${USER_AGENT}\n"
+    report = "${report}Build commit: ${BUILD_COMMIT}\n"
+    report = "${report}Build sequence: ${seq_text}\n"
+    report = "${report}OS target: ${os_target_label()}\n"
+    report = "${report}Server: ${name_text}\n"
+    report = "${report}Generated (unix): ${generated_unix}\n"
+    report = "${report}\nRedaction note:\n${DIAGNOSTICS_REDACTION_NOTE}\n"
+    report = "${report}\n--- Redacted server.properties ---\n${props_body}\n"
+    report = "${report}\n--- Redacted log tail (last ${MAX_DIAG_LOG_LINES} lines, max ${MAX_DIAG_LOG_BYTES} bytes) ---\n${log_body}\n"
+    report = "${report}--- End of diagnostics report ---\n"
+    bound_text(report, MAX_DIAG_REPORT_BYTES)
+}
+
+/// Builds a bounded ZIP archive from an already prepared report and optional
+/// properties/log text. The optional entries are redacted again defensively
+/// before compression so a caller can never leak raw values by accident.
+pub fn build_diagnostics_zip(
+    report: str,
+    redacted_props: Option<str>,
+    redacted_log: Option<str>,
+) -> Vec<u8> fails { Fail } {
+    let report_text = bound_text(report, MAX_DIAG_REPORT_BYTES)
+    let archive = zip.Archive.new()
+    let report_bytes: [u8] = report_text
+    try {
+        archive.put(REPORT_ENTRY_NAME, report_bytes, zip.Method.Deflated)?
+    } catch {
+        e => fail failure("Could not add the diagnostics report to the ZIP archive: $e")
+    }
+    if redacted_props is .Some(raw_props) {
+        let props_safe = bound_text(
+            redact_properties(bound_text(raw_props, MAX_DIAG_PROPERTIES_BYTES)),
+            MAX_DIAG_PROPERTIES_BYTES,
+        )
+        let props_bytes: [u8] = props_safe
+        try {
+            archive.put(PROPERTIES_ENTRY_NAME, props_bytes, zip.Method.Deflated)?
+        } catch {
+            e => fail failure("Could not add server.properties to the ZIP archive: $e")
+        }
+    }
+    if redacted_log is .Some(raw_log) {
+        let log_safe = bound_text(
+            redact_text(bound_text(raw_log, MAX_DIAG_LOG_BYTES)),
+            MAX_DIAG_LOG_BYTES,
+        )
+        let log_bytes: [u8] = log_safe
+        try {
+            archive.put(LOG_ENTRY_NAME, log_bytes, zip.Method.Deflated)?
+        } catch {
+            e => fail failure("Could not add the log tail to the ZIP archive: $e")
+        }
+    }
+    let blob = zip.Archive.to_bytes(archive)
+    if blob.len() > MAX_DIAG_ARCHIVE_BYTES {
+        fail failure("The diagnostics archive exceeded the ${MAX_DIAG_ARCHIVE_BYTES}-byte safety cap.")
+    }
+    blob
+}
+
+/// Convenience entry point: redacts raw properties/log text, formats the
+/// report and returns the finished diagnostics ZIP bytes.
+pub fn build_diagnostics_bundle(
+    server_name: str,
+    properties_text: str,
+    log_text: str,
+    generated_unix: i64,
+) -> Vec<u8> fails { Fail } {
+    let report = format_diagnostics_report(server_name, properties_text, log_text, generated_unix)
+    let props: Option<str> = if properties_text.trim().is_empty() {
+        Option<str>.None
+    } else {
+        Option<str>.Some(bound_text(redact_properties(properties_text), MAX_DIAG_PROPERTIES_BYTES))
+    }
+    let log: Option<str> = if log_text.trim().is_empty() {
+        Option<str>.None
+    } else {
+        Option<str>.Some(redact_log_tail(log_text, MAX_DIAG_LOG_LINES))
+    }
+    build_diagnostics_zip(report, props, log)?
+}
