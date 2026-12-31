@@ -84,6 +84,48 @@ pub struct DownloadPlan {
     pub compat_warning: str
 }
 
+/// A dependency entry of a Modrinth version object (M-6). Only `required`
+/// entries with a project/version id are installed; `optional`, `embedded`
+/// and `incompatible` entries are never fetched separately.
+pub struct DependencyRef {
+    pub project_id: Option<str>
+    pub version_id: Option<str>
+    pub dependency_type: str
+}
+
+/// The chosen version plus its structured dependency references.
+pub struct ResolvedVersion {
+    pub plan: DownloadPlan
+    pub dependencies: Vec<DependencyRef>
+}
+
+/// Minimal installed-plugin facts used by the pure dependency selection.
+pub struct InstalledPlugin {
+    pub project_id: Option<str>
+    pub slug: Option<str>
+    pub filename: str
+    pub title: str
+}
+
+/// A required dependency whose Modrinth project identity is known.
+pub struct DependencyNeed {
+    pub project_id: str
+    pub slug: str
+    pub title: str
+}
+
+/// Result of a content install: the main plan plus how many extra required
+/// dependency plans were committed in the same transaction.
+pub struct InstallReport {
+    pub dependency_count: u64
+    pub dependency_names: Vec<str>
+    pub warning: str
+}
+
+/// First-level dependency resolution is capped to keep a malicious or broken
+/// dependency graph small; transitive depth is intentionally not walked.
+pub const MAX_DEPENDENCY_PLANS: u64 = 8
+
 pub fn parse_search(text: str, kind: ContentKind) -> Vec<ModrinthProject> fails { Fail } {
     let body = parse_json(text, "The Modrinth search response")?
     let .Some(hits) = body.get_view("hits") else { fail failure("Modrinth search response did not contain project results.") }
@@ -538,7 +580,7 @@ priv fn resolve_download(
     world: Option<str>,
     existing: Option<ContentRecord>,
     cancel: std.sync.Atomic<bool>,
-) -> Option<DownloadPlan> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+) -> Option<ResolvedVersion> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     ensure_not_cancelled(cancel)?
     if !is_alphanumeric(project_id) { fail failure("Invalid Modrinth project ID.") }
     let project = modrinth_json("$MODRINTH_API/project/$project_id", "Could not load Modrinth project")?
@@ -584,6 +626,8 @@ priv fn resolve_download(
             }
         }
     }
+    // Structured refs keep the dependency_type for required-only resolution (M-6).
+    let dependency_refs = parse_dependency_refs(chosen)
     let .Some(url) = json_str(file, "url") else { fail failure("Version file has no URL.") }
     if !url.starts_with("https://cdn.modrinth.com/") {
         fail failure("Refusing download: Modrinth file URL is not on the trusted HTTPS CDN.")
@@ -627,7 +671,7 @@ priv fn resolve_download(
             }
         }
     }
-    .Some(DownloadPlan {
+    let plan = DownloadPlan {
         record_id,
         target,
         previous_target: previous,
@@ -645,7 +689,8 @@ priv fn resolve_download(
         dependencies,
         published_at,
         compat_warning: if fallback_used { compat_warning_text(minecraft_version) } else { "" },
-    })
+    }
+    .Some(ResolvedVersion { plan, dependencies: dependency_refs })
 }
 
 priv struct Backup {
@@ -826,14 +871,27 @@ pub fn install_content(
     loader: Option<str>,
     world: Option<str>,
     cancel: std.sync.Atomic<bool>,
-) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+) -> InstallReport needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     ensure_not_cancelled(cancel)?
     let root = open_root(server)?
+    let records = load_content_registry(root)?
+    // Cheap plugins/ listing for filename-based dependency skip detection;
+    // unlike inventory() this does not open every JAR as a ZIP.
+    let plugin_files: Vec<str> = []
+    let plugins_folder = std.path.join(root, "plugins")
+    if is_dir(plugins_folder) {
+        for name in list_names(plugins_folder)? {
+            if lower(name).ends_with(".jar") && is_file(std.path.join(plugins_folder, name)) {
+                plugin_files.push(name.clone())
+            }
+        }
+    }
+    let installed = build_installed_plugins(records.view_of(), plugin_files.view_of())
     let existing: Option<ContentRecord> = .None
-    for record in load_content_registry(root)? {
-        let same_project = match record.project_id {
-            .Some(id) => id == project_id
-            .None => false
+    for record in records.view_of() {
+        let same_project = match record.project_id.clone() {
+            .Some(id) => id == project_id,
+            .None => false,
         }
         if !(record.managed && record.kind == kind_name(kind) && same_project) { continue }
         if kind == .Datapack {
@@ -844,11 +902,443 @@ pub fn install_content(
         existing = .Some(record.clone())
         break
     }
-    let plan = resolve_download(root, project_id, kind, minecraft_version, loader, world, existing, cancel)?
-    let .Some(found) = plan else { fail failure("The latest compatible version is already installed.") }
-    let warning = found.compat_warning.clone()
-    apply_batch(root, [found.clone()], cancel)?
-    warning
+    let resolved = resolve_download(root, project_id, kind, minecraft_version.clone(), loader.clone(), world, existing, cancel)?
+    // Note: the clones above keep the filters available for dependency resolution.
+    let .Some(main_resolved) = resolved else { fail failure("The latest compatible version is already installed.") }
+    let main_dependencies = main_resolved.dependencies
+    let warning = main_resolved.plan.compat_warning.clone()
+    let main_plan = main_resolved.plan
+
+    // M-6: for plugins, missing required dependencies join the SAME transaction
+    // batch. All resolution/download happens before apply_batch, so a failure
+    // leaves the plugins folder and registry untouched. The resolver appends
+    // dependency plans directly to this batch (no byte clones).
+    let batch: Vec<DownloadPlan> = []
+    batch.push(main_plan)
+    let dependency_names = if kind == .Plugin {
+        let required = required_dependency_refs(main_dependencies)
+        resolve_dependency_plans(
+            root,
+            required,
+            mut batch,
+            installed.view_of(),
+            records.view_of(),
+            minecraft_version,
+            loader,
+            cancel,
+        )?
+    } else {
+        Vec<str>.new()
+    }
+    let batch_bytes: u64 = 0
+    for plan in batch.view_of() { batch_bytes += plan.bytes.len() }
+    if batch_bytes > MAX_BATCH_BYTES {
+        fail failure("The plugin plus its required dependencies exceed the 1 GiB download safety limit; install them separately.")
+    }
+    apply_batch(root, batch.view_of(), cancel)?
+    InstallReport { dependency_count: dependency_names.len(), dependency_names, warning }
+}
+
+// ---------------------------------------------------------------------------
+// M-6: required plugin dependency selection and first-level resolution
+// ---------------------------------------------------------------------------
+
+/// Parses every dependency entry of a chosen Modrinth version.
+pub fn parse_dependency_refs(version: std.json.Value) -> Vec<DependencyRef> {
+    let refs: Vec<DependencyRef> = []
+    if version.get_view("dependencies") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(entry) = list.at_view(i) else { continue }
+            let dependency_type: str = json_str(entry, "dependency_type") ?? ""
+            refs.push(DependencyRef {
+                project_id: json_str(entry, "project_id"),
+                version_id: json_str(entry, "version_id"),
+                dependency_type,
+            })
+        }
+    }
+    refs
+}
+
+/// Keeps only `required` dependencies that carry an identity, de-duplicated by
+/// project/version id and capped at `MAX_DEPENDENCY_PLANS`. This is the first
+/// dependency level only; transitive dependencies are not walked.
+pub fn required_dependency_refs(all: Vec<DependencyRef>) -> Vec<DependencyRef> {
+    let required: Vec<DependencyRef> = []
+    let seen: Vec<str> = []
+    for dependency in all {
+        if lower(dependency.dependency_type) != "required" { continue }
+        let project: str = dependency.project_id.clone() ?? ""
+        let version: str = dependency.version_id.clone() ?? ""
+        let key: str = if !project.is_empty() {
+            "p:$project"
+        } else if !version.is_empty() {
+            "v:$version"
+        } else {
+            ""
+        }
+        if key.is_empty() { continue }
+        if seen.contains(key) { continue }
+        seen.push(key)
+        required.push(dependency.clone())
+        if required.len() >= MAX_DEPENDENCY_PLANS { break }
+    }
+    required
+}
+
+/// Flattens managed records and the JAR file names present in `plugins/` into
+/// the simple facts used for dependency skip matching. File names already
+/// represented by a managed record are not added twice.
+pub fn build_installed_plugins(records: [ContentRecord], plugin_files: [str]) -> Vec<InstalledPlugin> {
+    let installed: Vec<InstalledPlugin> = []
+    let known_files: Vec<str> = []
+    for record in records {
+        installed.push(InstalledPlugin {
+            project_id: record.project_id.clone(),
+            slug: record.project_slug.clone(),
+            filename: record.filename.clone(),
+            title: record.project_title.clone(),
+        })
+        known_files.push(record.filename.clone())
+    }
+    for file in plugin_files {
+        if known_files.contains(file) { continue }
+        // Without plugin.yml parsing the file name is both the file and the
+        // best available title; dependency_name_matches strips the .jar suffix.
+        installed.push(InstalledPlugin {
+            project_id: .None,
+            slug: .None,
+            filename: file.clone(),
+            title: file.clone(),
+        })
+    }
+    installed
+}
+
+/// True when a managed record already carries this Modrinth project id.
+pub fn project_id_installed(project_id: str, installed: [InstalledPlugin]) -> bool {
+    for plugin in installed {
+        let id: str = plugin.project_id.clone() ?? ""
+        if !id.is_empty() && id == project_id { return true }
+    }
+    false
+}
+
+/// Lowercased alphanumeric-only form, so `Vault-Unlocked` and `vaultunlocked`
+/// compare equal.
+pub fn compact_dependency_name(text: str) -> str {
+    let folded = lower(text)
+    let bytes: Vec<u8> = []
+    for i in 0..folded.len() {
+        let c = folded.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { bytes.push(c) }
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// Best-effort match of a Modrinth slug against a detected plugin name/JAR.
+/// The managed project id is the reliable signal; this additionally recognises
+/// pre-existing JARs such as `Vault-1.7.3.jar` and plugin.yml names.
+pub fn dependency_name_matches(slug: str, title: str, filename: str) -> bool {
+    let wanted = compact_dependency_name(slug)
+    if wanted.is_empty() { return false }
+    if compact_dependency_name(title) == wanted { return true }
+    let folded_file = lower(filename)
+    let stem: str = if folded_file.ends_with(".jar") {
+        let cut = folded_file.len() - 4
+        "${folded_file[0..cut]}"
+    } else {
+        folded_file.clone()
+    }
+    let compact_stem = compact_dependency_name(stem)
+    if compact_stem == wanted { return true }
+    // Versioned file names compact to `<slug><version digits>`; require a digit
+    // boundary right after the slug so prefix collisions (vault vs vaultapi)
+    // do not count as the same plugin.
+    if compact_stem.len() > wanted.len() && compact_stem.starts_with(wanted) {
+        let next_byte = compact_stem.byte(wanted.len())
+        if next_byte >= '0' && next_byte <= '9' { return true }
+    }
+    false
+}
+
+/// Pure skip policy: a dependency is covered by a matching project id, slug,
+/// plugin name or JAR file name.
+pub fn dependency_covered(need: DependencyNeed, installed: [InstalledPlugin]) -> bool {
+    let wanted_pid = need.project_id
+    let wanted_slug = need.slug
+    for plugin in installed {
+        let pid: str = plugin.project_id.clone() ?? ""
+        if !wanted_pid.is_empty() && !pid.is_empty() && pid == wanted_pid { return true }
+        if !wanted_slug.is_empty() {
+            let slug: str = plugin.slug.clone() ?? ""
+            if !slug.is_empty() && lower(slug) == lower(wanted_slug) { return true }
+            if dependency_name_matches(wanted_slug.clone(), plugin.title.clone(), plugin.filename.clone()) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Selects the missing required needs, de-duplicated by project id and capped
+/// at `limit`. This is the exact selection/skip policy the network resolution
+/// uses, extracted so it can be tested without network or file system effects.
+pub fn select_missing_needs(needs: Vec<DependencyNeed>, installed: [InstalledPlugin], limit: u64) -> Vec<DependencyNeed> {
+    let missing: Vec<DependencyNeed> = []
+    let seen: Vec<str> = []
+    for need in needs {
+        if missing.len() >= limit { break }
+        let key = need.project_id.clone()
+        if !key.is_empty() && seen.contains(key) { continue }
+        if dependency_covered(need.clone(), installed) { continue }
+        if !key.is_empty() { seen.push(key) }
+        missing.push(need.clone())
+    }
+    missing
+}
+
+/// Resolves the first level of required plugin dependencies into download
+/// plans. Already-installed dependencies are skipped; every remaining plan is
+/// returned for the caller's single `apply_batch`. All resolution happens
+/// before any commit, so an unresolvable dependency fails the whole install.
+priv fn resolve_dependency_plans(
+    root: str,
+    refs: Vec<DependencyRef>,
+    mut batch: Vec<DownloadPlan>,
+    installed: [InstalledPlugin],
+    records: [ContentRecord],
+    minecraft_version: Option<str>,
+    loader: Option<str>,
+    cancel: std.sync.Atomic<bool>,
+) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let needs: Vec<DependencyNeed> = []
+    for dependency in refs {
+        ensure_not_cancelled(cancel)?
+        let project_id: str = dependency.project_id.clone() ?? ""
+        // A version-only reference is resolved to its project via /version/{id}.
+        if project_id.is_empty() {
+            let version: str = dependency.version_id.clone() ?? ""
+            if version.is_empty() { continue }
+            let version_json = try {
+                modrinth_json("$MODRINTH_API/version/$version", "Could not resolve a dependency version")?
+            } catch { Fail { msg } =>
+                fail failure("A required dependency version ($version) could not be resolved: $msg")
+            }
+            let resolved_project: str = json_str(version_json, "project_id") ?? ""
+            if resolved_project.is_empty() {
+                fail failure("A required dependency version ($version) does not identify a Modrinth project.")
+            }
+            project_id = resolved_project
+        }
+        if !is_alphanumeric(project_id) {
+            fail failure("A required dependency has an invalid Modrinth project ID.")
+        }
+        // Managed records are the reliable, network-free skip signal; name/JAR
+        // matching happens in select_missing_needs once the slug is known.
+        if project_id_installed(project_id.clone(), installed) { continue }
+        let project_json = try {
+            modrinth_json("$MODRINTH_API/project/$project_id", "Could not load a required dependency project")?
+        } catch { Fail { msg } =>
+            fail failure("Required dependency '$project_id' could not be loaded: $msg")
+        }
+        let slug: str = json_str(project_json, "slug") ?? project_id.clone()
+        let title: str = json_str(project_json, "title") ?? slug.clone()
+        needs.push(DependencyNeed { project_id, slug, title })
+    }
+
+    let missing = select_missing_needs(needs, installed, MAX_DEPENDENCY_PLANS)
+    let names: Vec<str> = []
+    for need in missing {
+        ensure_not_cancelled(cancel)?
+        let existing_dependency: Option<ContentRecord> = .None
+        for record in records {
+            let same_project = match record.project_id.clone() {
+                .Some(id) => id == need.project_id,
+                .None => false,
+            }
+            if record.managed && record.kind == "plugin" && same_project {
+                existing_dependency = .Some(record.clone())
+                break
+            }
+        }
+        let display = need.title.clone()
+        let resolved = try {
+            resolve_download(
+                root,
+                need.project_id.clone(),
+                .Plugin,
+                minecraft_version.clone(),
+                loader.clone(),
+                .None,
+                existing_dependency,
+                cancel,
+            )?
+        } catch { Fail { msg } =>
+            fail failure("Required dependency '$display' could not be downloaded: $msg")
+        }
+        match resolved {
+            .None => continue,
+            .Some(found) => {
+                names.push(found.plan.project_title.clone())
+                batch.push(found.plan)
+            }
+        }
+    }
+    names
+}
+
+// ---------------------------------------------------------------------------
+// M-7: downgrade-safe update comparison
+// ---------------------------------------------------------------------------
+
+const MICROS_PER_SECOND: u64 = 1_000_000
+const SECONDS_PER_DAY: u64 = 86_400
+
+priv fn iso_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Parses `count` decimal digits starting at `start`, or `.None` when the
+/// slice is shorter or contains a non-digit.
+priv fn digit_run(text: str, start: u64, count: u64) -> Option<u64> {
+    if start + count > text.len() { return .None }
+    let value: u64 = 0
+    for k in 0..count {
+        let c = text.byte(start + k).to_u64()
+        if c < 48 || c > 57 { return .None }
+        value = value * 10 + (c - 48)
+    }
+    .Some(value)
+}
+
+/// Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
+/// Modrinth timestamps are modern dates, so every intermediate stays positive.
+priv fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
+    let y: u64 = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let yoe = y - era * 400
+    let shifted_month = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * shifted_month + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146_097 + doe - 719_468
+}
+
+/// Comparable UTC instant (microseconds since the Unix epoch) of an RFC 3339
+/// timestamp. Handles the trailing `Z` and `±HH:MM` offsets; a missing zone is
+/// read as UTC. Returns `.None` for malformed input so callers stay conservative.
+pub fn published_at_micros(raw: str) -> Option<u64> {
+    let text = raw.trim()
+    if text.len() < 19 { return .None }
+    let .Some(year) = digit_run(text, 0, 4) else { return .None }
+    if text.byte(4) != '-' || text.byte(7) != '-' || text.byte(10) != 'T' { return .None }
+    let .Some(month) = digit_run(text, 5, 2) else { return .None }
+    let .Some(day) = digit_run(text, 8, 2) else { return .None }
+    if text.byte(13) != ':' || text.byte(16) != ':' { return .None }
+    let .Some(hour) = digit_run(text, 11, 2) else { return .None }
+    let .Some(minute) = digit_run(text, 14, 2) else { return .None }
+    let .Some(second) = digit_run(text, 17, 2) else { return .None }
+    if year < 1970 || month < 1 || month > 12 || day < 1 || day > 31
+        || hour > 23 || minute > 59 || second > 60 {
+        return .None
+    }
+    let pos: u64 = 19
+    let frac: u64 = 0
+    let frac_digits: u64 = 0
+    if pos < text.len() && text.byte(pos) == '.' {
+        pos += 1
+        while pos < text.len() {
+            let c = text.byte(pos)
+            if !iso_digit(c) { break }
+            let d = c.to_u64() - 48
+            // Keep the first six fractional digits (microsecond precision).
+            if frac_digits < 6 {
+                frac = frac * 10 + d
+                frac_digits += 1
+            }
+            pos += 1
+        }
+        while frac_digits < 6 {
+            frac *= 10
+            frac_digits += 1
+        }
+    }
+    // East-positive offset: `+HH:MM` means local = UTC + offset (subtract),
+    // `-HH:MM` means local = UTC - offset (add back).
+    let offset_mag: u64 = 0
+    let offset_add: bool = false
+    if pos < text.len() {
+        let z = text.byte(pos)
+        if z == 'Z' || z == 'z' {
+            pos += 1
+        } else if z == '+' || z == '-' {
+            offset_add = z == '-'
+            let .Some(offset_hour) = digit_run(text, pos + 1, 2) else { return .None }
+            if text.byte(pos + 3) != ':' { return .None }
+            let .Some(offset_minute) = digit_run(text, pos + 4, 2) else { return .None }
+            if offset_hour > 23 || offset_minute > 59 { return .None }
+            offset_mag = offset_hour * 3600 + offset_minute * 60
+            pos += 6
+        } else {
+            return .None
+        }
+    }
+    if pos != text.len() { return .None }
+    let days = days_from_civil(year, month, day)
+    let local_seconds = days * SECONDS_PER_DAY + hour * 3600 + minute * 60 + second
+    let utc_seconds = if offset_add {
+        local_seconds + offset_mag
+    } else {
+        if local_seconds < offset_mag { return .None }
+        local_seconds - offset_mag
+    }
+    .Some(utc_seconds * MICROS_PER_SECOND + frac)
+}
+
+/// Strict chronological comparison of two ISO timestamps. Returns false when
+/// either value is malformed, so an uncertain date never raises an update mark.
+pub fn published_at_newer(candidate: str, installed: str) -> bool {
+    let .Some(candidate_micros) = published_at_micros(candidate) else { return false }
+    let .Some(installed_micros) = published_at_micros(installed) else { return false }
+    candidate_micros > installed_micros
+}
+
+/// Finds a version by its Modrinth `id` in the FULL version listing (the
+/// compatible-only index is not enough: a newer installed beta may be excluded
+/// from the stable candidate filter) and returns its `date_published`.
+pub fn version_date_for_id(versions: std.json.Value, version_id: str) -> Option<str> {
+    if version_id.is_empty() { return .None }
+    for i in 0..versions.len() {
+        let .Some(version) = versions.at_view(i) else { continue }
+        let id: str = json_str(version, "id") ?? ""
+        if id == version_id { return json_str(version, "date_published") }
+    }
+    .None
+}
+
+/// Pure M-7 decision: is the chosen compatible candidate genuinely newer than
+/// the installed release? Publication dates are authoritative. When the
+/// installed version is absent from the listing (deleted/yanked) or a date is
+/// missing, a numeric version bump is required. A different id alone (the old
+/// behaviour) is never enough, so a newer installed beta is not "updated" to an
+/// older stable release.
+pub fn candidate_is_update(
+    candidate_id: str,
+    candidate_date: Option<str>,
+    candidate_number: str,
+    installed_id: str,
+    installed_date: Option<str>,
+    installed_number: Option<str>,
+) -> bool {
+    if !candidate_id.is_empty() && candidate_id == installed_id { return false }
+    let candidate_stamp: str = candidate_date ?? ""
+    let installed_stamp: str = installed_date ?? ""
+    if !candidate_stamp.is_empty() && !installed_stamp.is_empty() {
+        return published_at_newer(candidate_stamp, installed_stamp)
+    }
+    // Conservative fallback for a missing installed release/date: only an
+    // unambiguous numeric bump counts; anything else stays unmarked.
+    let .Some(number) = installed_number else { return false }
+    if number.trim().is_empty() { return false }
+    compare_versions(candidate_number, number) == Ordering.Greater
 }
 
 priv struct UpdateCheckResult {
@@ -887,7 +1377,16 @@ priv fn check_update_for(record: ContentRecord, minecraft_version: Option<str>, 
     let latest_number: str = json_str(latest, "version_number") ?? "unknown"
     let latest_published: Option<str> = json_str(latest, "date_published")
     let installed_id: str = record.version_id.clone() ?? ""
-    let newer = is_newer_release(record.published_at.clone(), record.version_number.clone(), latest_published, latest_number)
+    let installed_date = version_date_for_id(versions, installed_id.clone())
+    let installed_number = record.version_number.clone()
+    let newer = candidate_is_update(
+        latest_id.clone(),
+        latest_published,
+        latest_number,
+        installed_id.clone(),
+        installed_date,
+        installed_number,
+    )
     UpdateCheckResult {
         update_available: installed_id != latest_id && newer,
         compat_warning: warning,
@@ -925,11 +1424,11 @@ pub fn update_many(server: str, record_ids: [str], minecraft_version: Option<str
             if !record.managed { fail failure("'${record.project_title}' is not managed by BloodMC and cannot be updated automatically.") }
             let .Some(project_id) = record.project_id.clone() else { fail failure("'${record.project_title}' has no Modrinth project ID.") }
             let kind: ContentKind = if record.kind == "plugin" { .Plugin } else { .Datapack }
-            let plan = resolve_download(root, project_id, kind, minecraft_version, loader, world_from_path(record.install_path), .Some(record.clone()), cancel)?
-            if plan is .Some(next) {
-                total += next.bytes.len()
+            let resolved = resolve_download(root, project_id, kind, minecraft_version, loader, world_from_path(record.install_path), .Some(record.clone()), cancel)?
+            if resolved is .Some(next) {
+                total += next.plan.bytes.len()
                 if total > MAX_BATCH_BYTES { fail failure("The selected batch exceeds the 1 GiB download safety limit.") }
-                plans.push(next.clone())
+                plans.push(next.plan)
             }
             break
         }

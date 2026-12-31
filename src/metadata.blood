@@ -113,6 +113,25 @@ pub fn level_name(properties: str) -> Option<str> {
     .None
 }
 
+/// Builds the ordered, de-duplicated world list for the picker (M-8): the
+/// configured `level-name` wins because it is the authoritative datapack
+/// folder (the Nether/End dimensions live inside it, not as siblings), then
+/// the discovered `level.dat` folders in their given order.
+pub fn merge_world_options(configured_level: Option<str>, folders: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    match configured_level {
+        .Some(name) => {
+            let trimmed = name.trim()
+            if !trimmed.is_empty() && !out.contains(trimmed) { out.push(trimmed.clone()) }
+        }
+        .None => {}
+    }
+    for folder in folders {
+        if !out.contains(folder) { out.push(folder.clone()) }
+    }
+    out
+}
+
 pub fn eula_is_accepted(text: str) -> bool {
     for raw in text.lines() {
         let line = raw.trim()
@@ -248,17 +267,21 @@ pub fn scan_server(directory: str) -> ServerMetadata needs { std.sys.Fs } fails 
     let names = list_names(root)?
     let jar_name = pick_jar(root, names.view_of())
 
-    let worlds: Vec<str> = []
-    if read_optional(std.path.join(root, "server.properties")) is .Some(properties) {
-        if level_name(properties) is .Some(world) { worlds.push(world.clone()) }
+    let configured_level: Option<str> = match read_optional(std.path.join(root, "server.properties")) {
+        .Some(properties) => level_name(properties),
+        .None => .None,
     }
+    let world_folders: Vec<str> = []
     for name in names {
         let folder = std.path.join(root, name)
-        if is_dir(folder) && is_file(std.path.join(folder, "level.dat")) && !worlds.contains(name) {
-            worlds.push(name.clone())
+        if is_dir(folder) && is_file(std.path.join(folder, "level.dat")) {
+            world_folders.push(name.clone())
         }
     }
-    worlds.sort()
+    world_folders.sort()
+    // Keep level-name first instead of letting the alphabetical folder sort
+    // hide the authoritative world used for datapack installation (M-8).
+    let worlds = merge_world_options(configured_level, world_folders.view_of())
 
     let jar = match jar_name {
         .Some(name) => detect_jar_contents(std.path.join(root, name), name)
