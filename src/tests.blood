@@ -194,7 +194,8 @@ test "a renamed update keeps a backup and repoints the registry" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         put("srv/plugins/demo.jar", "old")?
         save_content_registry("srv", [record("modrinth:abc123", "plugins/demo.jar")])?
-        apply_batch("srv", [plan("srv/plugins/demo-2.jar", .Some("srv/plugins/demo.jar"), "new")])?
+        let cancel = std.sync.Atomic.new<bool>(false)
+        apply_batch("srv", [plan("srv/plugins/demo-2.jar", .Some("srv/plugins/demo.jar"), "new")], cancel)?
         assert std.sys.Fs.read_text("srv/plugins/demo-2.jar")? == "new"
         assert !path_exists("srv/plugins/demo.jar")
         let backups: u64 = 0
@@ -203,6 +204,29 @@ test "a renamed update keeps a backup and repoints the registry" {
         }
         assert backups == 1
         assert load_content_registry("srv")?[0].install_path == "plugins/demo-2.jar"
+    }
+}
+
+test "cancelled content batch leaves targets untouched and cleans staging" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put("srv/plugins/demo.jar", "old")?
+        save_content_registry("srv", [record("modrinth:abc123", "plugins/demo.jar")])?
+        let flag = std.sync.Atomic.new<bool>(false)
+        flag.store(true, std.sync.Ordering.Release)
+        let problem = try {
+            apply_batch("srv", [plan("srv/plugins/demo-2.jar", .Some("srv/plugins/demo.jar"), "new")], flag)?
+            ""
+        } catch {
+            Fail { msg } => msg
+        }
+        assert problem.contains("cancelled")
+        assert std.sys.Fs.read_text("srv/plugins/demo.jar")? == "old"
+        assert !path_exists("srv/plugins/demo-2.jar")
+        let staging = false
+        for name in list_names("srv/.bloodmc")? {
+            if name.starts_with("staging-") { staging = true }
+        }
+        assert !staging
     }
 }
 

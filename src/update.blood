@@ -69,6 +69,7 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             return .Some(.ChooseFolder { create: false })
         }
         .Poll => {}
+        .QuitNow => {}
         .Refresh => return .Some(.Refresh)
         .LoadVersions => {
             if s.paper_loading { return .None }

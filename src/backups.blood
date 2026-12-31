@@ -236,6 +236,7 @@ priv fn collect_backup_files(
     backup_key: str,
     target_key: str,
     mut files: Vec<BackupFile>,
+    cancel: std.sync.Atomic<bool>,
 ) needs { std.sys.Fs } fails { Fail } {
     let entries = try {
         std.sys.Fs.list(dir)?
@@ -243,6 +244,7 @@ priv fn collect_backup_files(
         e => fail failure("Could not read folder '$dir' while preparing the backup: $e")
     }
     for entry in entries {
+        ensure_not_cancelled(cancel)?
         let name = entry.name.clone()
         let abs = std.path.join(dir, name)
         let rel = if rel_prefix.is_empty() {
@@ -264,7 +266,7 @@ priv fn collect_backup_files(
             if backup_key != root_key && child_key == backup_key {
                 continue
             }
-            collect_backup_files(abs, rel, root_key, backup_key, target_key, mut files)?
+            collect_backup_files(abs, rel, root_key, backup_key, target_key, mut files, cancel)?
         } else if entry.kind == std.sys.FileKind.File {
             if excluded_backup_file(name) {
                 continue
@@ -344,7 +346,9 @@ pub fn create_backup(
     server_dir: str,
     backup_root: str,
     label: str,
+    cancel: std.sync.Atomic<bool>,
 ) -> BackupInfo needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Fail } {
+    ensure_not_cancelled(cancel)?
     let root = open_root(server_dir)?
 
     try {
@@ -373,10 +377,12 @@ pub fn create_backup(
     let target_key = path_cmp_key(target)
 
     let files: Vec<BackupFile> = []
-    collect_backup_files(root, "", root_key, backup_key, target_key, mut files)?
+    collect_backup_files(root, "", root_key, backup_key, target_key, mut files, cancel)?
 
     let archive = zip.Archive.new()
     for item in files {
+        // Cancellation is cooperative between files/chunks; nothing is written to disk yet.
+        ensure_not_cancelled(cancel)?
         let data = try {
             std.sys.Fs.read(item.abs)?
         } catch {
@@ -517,7 +523,7 @@ priv fn safe_entry_rel(raw: str) -> str fails { Fail } {
 
 /// Extracts every file of `archive_path` into `staging`, validating every path.
 /// Returns the number of file entries written.
-priv fn extract_archive(archive_path: str, staging: str) -> u64 needs { std.sys.Fs } fails { Fail } {
+priv fn extract_archive(archive_path: str, staging: str, cancel: std.sync.Atomic<bool>) -> u64 needs { std.sys.Fs } fails { Fail } {
     let blob = try {
         std.sys.Fs.read(archive_path)?
     } catch {
@@ -533,6 +539,7 @@ priv fn extract_archive(archive_path: str, staging: str) -> u64 needs { std.sys.
     let entries = archive.entries()
     let written: u64 = 0
     for i in 0..entries.len() {
+        ensure_not_cancelled(cancel)?
         let raw_name = entries[i].path.clone()
         let directory_entry = raw_name.replace("\\", "/").ends_with("/")
         let rel = safe_entry_rel(raw_name)?
@@ -603,7 +610,7 @@ priv fn single_top_folder(staging: str) -> Option<str> needs { std.sys.Fs } {
 /// Recursively copies `src` over `dst`, replacing files and merging folders.
 /// At the top level, BloodMC state (`.bloodmc`) and restore staging folders
 /// are never overwritten from an archive. Returns the number of files copied.
-priv fn merge_tree(src: str, dst: str, top: bool) -> u64 needs { std.sys.Fs } fails { Fail } {
+priv fn merge_tree(src: str, dst: str, top: bool, cancel: std.sync.Atomic<bool>) -> u64 needs { std.sys.Fs } fails { Fail } {
     try {
         std.sys.Fs.make_dir_all(dst)?
     } catch {
@@ -616,6 +623,7 @@ priv fn merge_tree(src: str, dst: str, top: bool) -> u64 needs { std.sys.Fs } fa
     }
     let copied: u64 = 0
     for entry in entries {
+        ensure_not_cancelled(cancel)?
         let name = entry.name.clone()
         if top && (name == ".bloodmc" || name.starts_with(".bloodmc-restore-")) {
             continue
@@ -627,7 +635,7 @@ priv fn merge_tree(src: str, dst: str, top: bool) -> u64 needs { std.sys.Fs } fa
             if is_file(to) {
                 discard_file(to)
             }
-            copied += merge_tree(from, to, false)?
+            copied += merge_tree(from, to, false, cancel)?
         } else if entry.kind == std.sys.FileKind.File {
             // A directory standing where the archive wants a file is removed.
             if is_dir(to) {
@@ -655,7 +663,9 @@ priv fn merge_tree(src: str, dst: str, top: bool) -> u64 needs { std.sys.Fs } fa
 pub fn restore_backup(
     server_dir: str,
     backup_file: str,
+    cancel: std.sync.Atomic<bool>,
 ) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Fail } {
+    ensure_not_cancelled(cancel)?
     let root = open_root(server_dir)?
 
     let archive_path = "${backup_file.trim()}"
@@ -678,7 +688,7 @@ pub fn restore_backup(
     }
 
     // Mandatory undo point, created before the server directory is touched.
-    let pre = create_backup(root, backup_folder, "pre-restore")?
+    let pre = create_backup(root, backup_folder, "pre-restore", cancel)?
 
     let stamp = unix_nanos()
     let wanted_staging = std.path.join(root, ".bloodmc-restore-$stamp")
@@ -690,7 +700,7 @@ pub fn restore_backup(
     }
 
     let problem = try {
-        let count = extract_archive(archive_path, staging)?
+        let count = extract_archive(archive_path, staging, cancel)?
         if count == 0 {
             fail failure("The backup archive contains no files.")
         }
@@ -698,7 +708,7 @@ pub fn restore_backup(
             .Some(wrapped) => wrapped,
             .None => staging.clone(),
         }
-        let _copied = merge_tree(source, root, true)?
+        let _copied = merge_tree(source, root, true, cancel)?
         ""
     } catch {
         Fail { msg } => msg

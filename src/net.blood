@@ -14,6 +14,8 @@ priv fn curl_command(max_seconds: u64) -> std.sys.Command {
     cmd.args.push("15")
     cmd.args.push("--max-time")
     cmd.args.push("$max_seconds")
+    // Hard process timeout slightly above curl's own --max-time (IMP-09).
+    cmd.timeout_ns = (max_seconds + 10) * 1_000_000_000
     cmd
 }
 

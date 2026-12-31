@@ -135,6 +135,8 @@ pub enum Msg {
     RestoreStopConfirm,
     ConfirmRestore,
     Poll,
+    /// Fires after the shutdown notice frame rendered; the UI loop then ends.
+    QuitNow,
 }
 
 pub struct State {
@@ -198,6 +200,8 @@ pub struct State {
     pub pending: u64 = 0
     pub polling: bool = false
     pub quit: bool = false
+    /// True once the shutdown notice is shown and input is ignored (IMP-09).
+    pub quitting: bool = false
     pub choosing_folder: bool = false
 }
 
