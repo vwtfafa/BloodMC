@@ -1,0 +1,149 @@
+namespace bloodmc
+
+/// The cadence used by an automatic backup schedule.
+@derive(Copy, Eq)
+pub enum ScheduleInterval {
+    Disabled
+    Hourly
+    Every6Hours
+    Every12Hours
+    Daily
+    Weekly
+}
+
+pub struct BackupSchedule {
+    pub enabled: bool
+    pub interval: ScheduleInterval
+    pub keep_last: u64
+    pub last_run_unix: i64
+    pub skip_when_running: bool
+}
+
+pub struct RetentionPolicy {
+    pub keep_hourly: u64
+    pub keep_daily: u64
+    pub keep_weekly: u64
+}
+
+/// Returns the positive cadence in seconds, or None for a disabled interval.
+pub fn interval_seconds(interval: ScheduleInterval) -> Option<i64> {
+    match interval {
+        .Disabled => .None,
+        .Hourly => .Some(3_600),
+        .Every6Hours => .Some(21_600),
+        .Every12Hours => .Some(43_200),
+        .Daily => .Some(86_400),
+        .Weekly => .Some(604_800),
+    }
+}
+
+/// Computes the next scheduled time from the last successful run.
+/// Missing/disabled schedules and timestamps that would overflow return None.
+pub fn next_backup_unix(schedule: BackupSchedule) -> Option<i64> {
+    if !schedule.enabled || schedule.last_run_unix <= 0 { return .None }
+    let seconds = match interval_seconds(schedule.interval) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    if schedule.last_run_unix > 9_223_372_036_854_775_807 - seconds {
+        return .None
+    }
+    .Some(schedule.last_run_unix + seconds)
+}
+
+/// True if an enabled schedule has never run or its cadence has elapsed.
+/// A future last-run timestamp is treated as not due, avoiding negative ages.
+pub fn is_backup_due(schedule: BackupSchedule, now_unix: i64) -> bool {
+    if !schedule.enabled || schedule.interval == .Disabled { return false }
+    if schedule.last_run_unix <= 0 { return true }
+    if schedule.last_run_unix > now_unix { return false }
+    let seconds = match interval_seconds(schedule.interval) {
+        .Some(value) => value,
+        .None => return false,
+    }
+    now_unix - schedule.last_run_unix >= seconds
+}
+
+pub fn default_backup_schedule() -> BackupSchedule {
+    BackupSchedule {
+        enabled: false,
+        interval: .Disabled,
+        keep_last: 10,
+        last_run_unix: 0,
+        skip_when_running: true,
+    }
+}
+
+/// Returns paths outside the retention allowance, without changing `infos`.
+///
+/// Archives whose file name contains `-pre-restore-` (case-insensitively) are
+/// exempt: restore safety copies are never returned for deletion by this policy.
+/// Other archives are grouped by age relative to `now_unix`: the newest one in
+/// each hour among the last 24 hours, each day from 1 through 6 days old, and
+/// each week from 7 days old onward is kept up to that tier's configured bucket
+/// count. Future timestamps belong to the newest hourly bucket; non-positive
+/// timestamps are treated as one oldest weekly bucket.
+pub fn retention_deletions(
+    infos: Vec<BackupInfo>,
+    policy: RetentionPolicy,
+    now_unix: i64,
+) -> Vec<str> {
+    let sorted: Vec<BackupInfo> = []
+    for info in infos {
+        sorted.push(BackupInfo {
+            file_name: info.file_name.clone(),
+            path: info.path.clone(),
+            size: info.size,
+            created_unix: info.created_unix,
+        })
+    }
+    sorted.sort_by { a, b => compare_scheduled_backups(a, b) }
+    let deletions: Vec<str> = []
+    let hourly_buckets: Vec<i64> = []
+    let daily_buckets: Vec<i64> = []
+    let weekly_buckets: Vec<i64> = []
+
+    for info in sorted {
+        if lower(info.file_name).contains("-pre-restore-") { continue }
+
+        let age = if info.created_unix <= 0 {
+            9_223_372_036_854_775_807
+        } else if info.created_unix > now_unix {
+            0
+        } else {
+            now_unix - info.created_unix
+        }
+
+        if age < 86_400 {
+            let bucket = age / 3_600
+            if hourly_buckets.contains(bucket) || hourly_buckets.len() >= policy.keep_hourly {
+                deletions.push(info.path.clone())
+            } else {
+                hourly_buckets.push(bucket)
+            }
+        } else if age < 604_800 {
+            let bucket = age / 86_400
+            if daily_buckets.contains(bucket) || daily_buckets.len() >= policy.keep_daily {
+                deletions.push(info.path.clone())
+            } else {
+                daily_buckets.push(bucket)
+            }
+        } else {
+            let bucket = age / 604_800
+            if weekly_buckets.contains(bucket) || weekly_buckets.len() >= policy.keep_weekly {
+                deletions.push(info.path.clone())
+            } else {
+                weekly_buckets.push(bucket)
+            }
+        }
+    }
+    deletions
+}
+
+priv fn compare_scheduled_backups(a: BackupInfo, b: BackupInfo) -> Ordering {
+    if a.created_unix > b.created_unix { return Ordering.Less }
+    if a.created_unix < b.created_unix { return Ordering.Greater }
+    if a.file_name > b.file_name { return Ordering.Less }
+    if a.file_name < b.file_name { return Ordering.Greater }
+    Ordering.Equal
+}
