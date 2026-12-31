@@ -25,6 +25,7 @@ priv fn record(id: str, path: str) -> ContentRecord {
         dependencies: [],
         installed_at: 1,
         managed: true,
+        published_at: .None,
     }
 }
 
@@ -49,6 +50,8 @@ priv fn plan(target: str, previous: Option<str>, body: str) -> DownloadPlan {
         game_versions: [],
         loaders: [],
         dependencies: [],
+        published_at: .None,
+        compat_warning: "",
     }
 }
 
@@ -182,12 +185,48 @@ test "paths that leave the server folder are rejected" {
 }
 
 test "version choice needs a stable release for the game version and loader" {
-    let versions = parse_json("[{\"version_type\":\"beta\",\"game_versions\":[\"1.21.4\"],\"loaders\":[\"paper\"],\"files\":[{}]},{\"version_type\":\"release\",\"game_versions\":[\"1.21.4\"],\"loaders\":[\"spigot\"],\"files\":[{}]}]", "versions")?
+    let versions = parse_json("[{\"version_type\":\"beta\",\"game_versions\":[\"1.21.4\"],\"loaders\":[\"paper\"],\"files\":[{\"filename\":\"a.jar\"}]},{\"version_type\":\"release\",\"game_versions\":[\"1.21.4\"],\"loaders\":[\"spigot\"],\"files\":[{\"filename\":\"a.jar\"}]}]", "versions")?
     assert (find_compatible_version(versions, .Some("1.21.4"), .Some("paper"), .Plugin) ?? 99) == 1
     assert find_compatible_version(versions, .Some("1.20.1"), .Some("paper"), .Plugin).is_none()
+    assert (find_compatible_version_fallback(versions, .Some("paper"), .Plugin) ?? 99) == 1
     assert loader_matches(.Plugin, .Some("paper"), ["bukkit"])
     assert !loader_matches(.Datapack, .Some("paper"), ["paper"])
     assert loader_matches(.Datapack, .None, ["datapack"])
+}
+
+test "version file choice skips docs and test artifacts and prefers primary" {
+    let files = parse_json("[{\"filename\":\"demo-2.0-sources.jar\",\"primary\":true},{\"filename\":\"demo-2.0-javadoc.jar\"},{\"filename\":\"demo-2.0.jar\",\"primary\":false},{\"filename\":\"demo-extra.jar\",\"primary\":true}]", "files")?
+    assert (choose_version_file(files, .Plugin) ?? 99) == 3
+    let docs_only = parse_json("[{\"filename\":\"demo-sources.jar\"},{\"filename\":\"demo-javadoc.jar\"},{\"filename\":\"demo-tests.jar\"},{\"filename\":\"demo-dev.jar\"},{\"filename\":\"demo-sources.zip\"}]", "files")?
+    assert choose_version_file(docs_only, .Plugin).is_none()
+    let no_primary = parse_json("[{\"filename\":\"demo-sources.jar\"},{\"filename\":\"demo-2.0.jar\"},{\"filename\":\"other.jar\"}]", "files")?
+    assert (choose_version_file(no_primary, .Plugin) ?? 99) == 1
+    let datapack = parse_json("[{\"filename\":\"pack.jar\"},{\"filename\":\"pack.zip\"}]", "files")?
+    assert (choose_version_file(datapack, .Datapack) ?? 99) == 1
+}
+
+test "update detection prefers publish dates and falls back to version numbers" {
+    assert is_newer_release(.Some("2026-01-01T00:00:00Z"), .Some("1.0"), .Some("2026-02-01T00:00:00Z"), "1.0")
+    assert !is_newer_release(.Some("2026-02-01T00:00:00Z"), .Some("1.0"), .Some("2026-01-01T00:00:00Z"), "9.9")
+    assert !is_newer_release(.Some("2026-01-01T00:00:00Z"), .Some("1.0"), .Some("2026-01-01T00:00:00Z"), "2.0")
+    assert is_newer_release(.None, .Some("1.0"), .None, "1.1")
+    assert !is_newer_release(.None, .Some("1.2"), .None, "1.1")
+    assert !is_newer_release(.None, .Some("1.1"), .None, "1.1")
+}
+
+test "old content registries without publish dates still load" {
+    provide { std.sys.MemFs } {
+        let json = "{\"schema_version\":1,\"items\":[{\"id\":\"modrinth:old\",\"project_id\":\"abc\",\"project_title\":\"Old\",\"kind\":\"plugin\",\"version_id\":\"v1\",\"version_number\":\"1.0\",\"filename\":\"old.jar\",\"install_path\":\"plugins/old.jar\",\"managed\":true}]}"
+        put("srv/.bloodmc/managed-content.json", json)?
+        let loaded = load_content_registry("srv")?
+        assert loaded.len() == 1
+        assert loaded[0].published_at.is_none()
+        let with_date = loaded[0].clone()
+        with_date.published_at = .Some("2026-01-01T00:00:00Z")
+        save_content_registry("srv", [with_date])?
+        let again = load_content_registry("srv")?
+        assert (again[0].published_at ?? "") == "2026-01-01T00:00:00Z"
+    }
 }
 
 test "a renamed update keeps a backup and repoints the registry" {
@@ -257,6 +296,24 @@ test "content changes need the stopped confirmation" {
     assert s.content_message.starts_with("Confirm that")
     assert handle(mut s, Msg.Create).is_none()
     assert s.paper_message == "Select a Minecraft version first."
+}
+
+test "update selection only accepts entries with a real update" {
+    let s = State {}
+    s.content_directory = "srv"
+    s.content_confirmed_stopped = true
+    s.installed.push(InstalledContent { record: record("modrinth:abc123", "plugins/demo.jar") })
+    assert handle(mut s, Msg.ToggleSelect { id: "modrinth:abc123" }).is_none()
+    assert s.selected_ids.is_empty()
+    s.installed.push(InstalledContent { record: record("modrinth:new", "plugins/new.jar"), update_available: true })
+    assert handle(mut s, Msg.ToggleSelect { id: "modrinth:new" }).is_none()
+    assert s.selected_ids.len() == 1
+    assert handle(mut s, Msg.UpdateSelected).is_some()
+    s.content_loading = false
+    s.content_confirmed_stopped = true
+    s.installed[1].update_available = false
+    assert handle(mut s, Msg.UpdateSelected).is_none()
+    assert s.content_message.starts_with("Select one or more")
 }
 
 test "scan server message starts a metadata scan job" {

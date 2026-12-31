@@ -45,6 +45,9 @@ pub struct ContentRecord {
     pub dependencies: Vec<str>
     pub installed_at: u64
     pub managed: bool
+    /// ISO-8601 `date_published` of the installed Modrinth version (IMP-15).
+    /// Older registry files do not have this field and load with `.None`.
+    pub published_at: Option<str>
 }
 
 @derive(std.Json)
@@ -57,6 +60,8 @@ priv struct ContentFile {
 pub struct InstalledContent {
     pub record: ContentRecord
     pub update_available: bool = false
+    pub check_error: str = ""
+    pub compat_warning: str = ""
 }
 
 pub struct DownloadPlan {
@@ -75,6 +80,8 @@ pub struct DownloadPlan {
     pub game_versions: Vec<str>
     pub loaders: Vec<str>
     pub dependencies: Vec<str>
+    pub published_at: Option<str>
+    pub compat_warning: str
 }
 
 pub fn parse_search(text: str, kind: ContentKind) -> Vec<ModrinthProject> fails { Fail } {
@@ -135,19 +142,40 @@ pub fn loader_matches(kind: ContentKind, wanted: Option<str>, loaders: [str]) ->
 
 /// Index of the newest compatible stable release (Modrinth lists newest first).
 pub fn find_compatible_version(versions: std.json.Value, minecraft_version: Option<str>, loader: Option<str>, kind: ContentKind) -> Option<u64> {
+    find_version_matching(versions, minecraft_version, true, loader, kind)
+}
+
+/// Latest release for the loader even when no version explicitly lists the
+/// server's Minecraft version (IMP-15 compatibility fallback).
+pub fn find_compatible_version_fallback(versions: std.json.Value, loader: Option<str>, kind: ContentKind) -> Option<u64> {
+    find_version_matching(versions, .None, false, loader, kind)
+}
+
+pub fn compat_warning_text(minecraft_version: Option<str>) -> str {
+    match minecraft_version {
+        .Some(version) => "Latest loader-compatible version is not explicitly marked for Minecraft $version.",
+        .None => "Latest loader-compatible version is not explicitly marked for the selected Minecraft version.",
+    }
+}
+
+priv fn find_version_matching(versions: std.json.Value, minecraft_version: Option<str>, require_game: bool, loader: Option<str>, kind: ContentKind) -> Option<u64> {
     for i in 0..versions.len() {
         let .Some(version) = versions.at_view(i) else { continue }
         let release = match json_str(version, "version_type") {
             .Some(t) => lower(t) == "release"
             .None => false
         }
-        let game_ok = match minecraft_version {
-            .Some(wanted) => json_strings(version, "game_versions").contains(wanted)
-            .None => true
+        let game_ok = if !require_game {
+            true
+        } else {
+            match minecraft_version {
+                .Some(wanted) => json_strings(version, "game_versions").contains(wanted)
+                .None => true
+            }
         }
         let loaders = json_strings(version, "loaders")
         let files_ok = match version.get_view("files") {
-            .Some(files) => files.is_array() && files.len() > 0
+            .Some(files) => files.is_array() && choose_version_file(files, kind).is_some()
             .None => false
         }
         if release && game_ok && loader_matches(kind, loader, loaders.view_of()) && files_ok { return .Some(i) }
@@ -213,6 +241,7 @@ pub fn parse_record(value: std.json.Value) -> ContentRecord fails { Fail } {
         dependencies: json_strings(value, "dependencies"),
         installed_at: json_u64(value, "installed_at") ?? 0,
         managed,
+        published_at: json_str(value, "published_at"),
     }
 }
 
@@ -343,6 +372,7 @@ priv fn unmanaged(kind: str, title: str, version: Option<str>, filename: str, re
         dependencies: [],
         installed_at: 0,
         managed: false,
+        published_at: .None,
     }
 }
 
@@ -421,16 +451,47 @@ priv fn safe_content_name(name: str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains(":")
 }
 
-/// Index of the file marked primary, otherwise the first one.
-priv fn primary_file(files: std.json.Value) -> u64 {
+priv fn excluded_artifact(name: str) -> bool {
+    let lower_name = lower(name)
+    lower_name.ends_with("-sources.jar") || lower_name.ends_with("-javadoc.jar")
+        || lower_name.ends_with("-tests.jar") || lower_name.ends_with("-sources.zip")
+        || lower_name.ends_with("-dev.jar")
+}
+
+/// Index of the installable version file (IMP-15): documentation and test
+/// artifacts are skipped, the primary file wins, otherwise the first usable
+/// `.jar` (plugins) or `.zip` (datapacks).
+pub fn choose_version_file(files: std.json.Value, kind: ContentKind) -> Option<u64> {
+    let first: Option<u64> = .None
     for i in 0..files.len() {
-        if files.at_view(i) is .Some(file) {
-            if file.get_view("primary") is .Some(flag) {
-                if flag.as_bool() ?? false { return i }
-            }
+        let .Some(file) = files.at_view(i) else { continue }
+        let .Some(filename) = json_str(file, "filename") else { continue }
+        if excluded_artifact(filename.clone()) { continue }
+        let lower_name = lower(filename)
+        let usable = match kind {
+            .Plugin => lower_name.ends_with(".jar")
+            .Datapack => lower_name.ends_with(".zip")
         }
+        if !usable { continue }
+        if file.get_view("primary") is .Some(flag) {
+            if flag.as_bool() ?? false { return .Some(i) }
+        }
+        if first.is_none() { first = .Some(i) }
     }
-    0
+    first
+}
+
+/// True when the latest release is newer than the installed record (IMP-15).
+/// Publish dates are compared lexically as ISO-8601 UTC strings; when either
+/// side has no date the version numbers are compared instead.
+pub fn is_newer_release(installed_published: Option<str>, installed_version: Option<str>, latest_published: Option<str>, latest_version: str) -> bool {
+    match installed_published {
+        .Some(old_date) => match latest_published {
+            .Some(new_date) => new_date > old_date
+            .None => compare_versions(latest_version, installed_version ?? "") == Ordering.Greater
+        }
+        .None => compare_versions(latest_version, installed_version ?? "") == Ordering.Greater
+    }
 }
 
 /// Downloads into the server's own staging folder, so that nothing is replaced before the hash is checked.
@@ -471,18 +532,29 @@ priv fn resolve_download(
     let slug: str = json_str(project, "slug") ?? project_id.clone()
     let title: str = json_str(project, "title") ?? slug.clone()
     let versions = modrinth_json("$MODRINTH_API/project/$project_id/version", "Could not load Modrinth versions")?
-    let .Some(index) = find_compatible_version(versions, minecraft_version, loader, kind) else {
+    let exact = find_compatible_version(versions, minecraft_version.clone(), loader.clone(), kind)
+    let fallback_used = exact.is_none()
+    let chosen_index: Option<u64> = match exact {
+        .Some(found) => .Some(found)
+        .None => find_compatible_version_fallback(versions, loader, kind)
+    }
+    let .Some(index) = chosen_index else {
         fail failure("No Modrinth version matches the selected Minecraft version and loader.")
     }
     let .Some(chosen) = versions.at_view(index) else { fail failure("Version response is incomplete.") }
     let .Some(version_id) = json_str(chosen, "id") else { fail failure("Version response has no ID.") }
     let version_number: str = json_str(chosen, "version_number") ?? "unknown"
+    let published_at: Option<str> = json_str(chosen, "date_published")
     if existing is .Some(record) {
         let installed: str = record.version_id.clone() ?? ""
         if installed == version_id { return .None }
+        if !is_newer_release(record.published_at.clone(), record.version_number.clone(), published_at.clone(), version_number.clone()) {
+            return .None
+        }
     }
     let .Some(files) = chosen.get_view("files") else { fail failure("Version has no files.") }
-    let .Some(file) = files.at_view(primary_file(files)) else { fail failure("Version has no files.") }
+    let .Some(file_index) = choose_version_file(files, kind) else { fail failure("Version has no installable file.") }
+    let .Some(file) = files.at_view(file_index) else { fail failure("Version has no files.") }
     let .Some(filename) = json_str(file, "filename") else { fail failure("Version file has no filename.") }
     if !safe_content_name(filename) { fail failure("Modrinth returned an unsafe content filename.") }
     if kind == .Plugin && !lower(filename).ends_with(".jar") { fail failure("Modrinth returned a non-JAR file for a plugin install.") }
@@ -558,6 +630,8 @@ priv fn resolve_download(
         game_versions: json_strings(chosen, "game_versions"),
         loaders: json_strings(chosen, "loaders"),
         dependencies,
+        published_at,
+        compat_warning: if fallback_used { compat_warning_text(minecraft_version) } else { "" },
     })
 }
 
@@ -684,6 +758,7 @@ priv fn commit_plans(
             dependencies: plans[i].dependencies.clone(),
             installed_at: (unix_nanos() / 1_000_000_000).to_u64(),
             managed: true,
+            published_at: plans[i].published_at.clone(),
         }
         let next: Vec<ContentRecord> = []
         let replaced = false
@@ -738,7 +813,7 @@ pub fn install_content(
     loader: Option<str>,
     world: Option<str>,
     cancel: std.sync.Atomic<bool>,
-) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     ensure_not_cancelled(cancel)?
     let root = open_root(server)?
     let existing: Option<ContentRecord> = .None
@@ -758,7 +833,52 @@ pub fn install_content(
     }
     let plan = resolve_download(root, project_id, kind, minecraft_version, loader, world, existing, cancel)?
     let .Some(found) = plan else { fail failure("The latest compatible version is already installed.") }
+    let warning = found.compat_warning.clone()
     apply_batch(root, [found.clone()], cancel)?
+    warning
+}
+
+priv struct UpdateCheckResult {
+    pub update_available: bool = false
+    pub compat_warning: str = ""
+    pub check_error: str = ""
+}
+
+priv fn check_update_for(record: ContentRecord, minecraft_version: Option<str>, loader: Option<str>) -> UpdateCheckResult needs { std.sys.Process } {
+    let .Some(project_id) = record.project_id.clone() else {
+        return UpdateCheckResult { check_error: "The registry entry has no Modrinth project ID." }
+    }
+    if !is_alphanumeric(project_id) {
+        return UpdateCheckResult { check_error: "Invalid Modrinth project ID." }
+    }
+    let kind: ContentKind = if record.kind == "plugin" { .Plugin } else { .Datapack }
+    let versions = try {
+        modrinth_json("$MODRINTH_API/project/$project_id/version", "Could not check updates for ${record.project_title}")?
+    } catch { Fail { msg } =>
+        return UpdateCheckResult { check_error: msg }
+    }
+    let exact = find_compatible_version(versions, minecraft_version.clone(), loader.clone(), kind)
+    let fallback_used = exact.is_none()
+    let chosen_index: Option<u64> = match exact {
+        .Some(found) => .Some(found)
+        .None => find_compatible_version_fallback(versions, loader, kind)
+    }
+    let warning: str = if fallback_used { compat_warning_text(minecraft_version) } else { "" }
+    let .Some(index) = chosen_index else {
+        return UpdateCheckResult { compat_warning: warning, check_error: "No compatible release was found for this server." }
+    }
+    let .Some(latest) = versions.at_view(index) else {
+        return UpdateCheckResult { compat_warning: warning, check_error: "Version response is incomplete." }
+    }
+    let latest_id: str = json_str(latest, "id") ?? ""
+    let latest_number: str = json_str(latest, "version_number") ?? "unknown"
+    let latest_published: Option<str> = json_str(latest, "date_published")
+    let installed_id: str = record.version_id.clone() ?? ""
+    let newer = is_newer_release(record.published_at.clone(), record.version_number.clone(), latest_published, latest_number)
+    UpdateCheckResult {
+        update_available: installed_id != latest_id && newer,
+        compat_warning: warning,
+    }
 }
 
 pub fn check_updates(server: str, minecraft_version: Option<str>, loader: Option<str>, cancel: std.sync.Atomic<bool>) -> Vec<InstalledContent> needs { std.sys.Process, std.sys.Fs } fails { Fail } {
@@ -767,18 +887,10 @@ pub fn check_updates(server: str, minecraft_version: Option<str>, loader: Option
     for i in 0..items.len() {
         ensure_not_cancelled(cancel)?
         if !items[i].record.managed { continue }
-        let .Some(project_id) = items[i].record.project_id.clone() else { continue }
-        if !is_alphanumeric(project_id) { fail failure("Invalid Modrinth project ID.") }
-        let kind: ContentKind = if items[i].record.kind == "plugin" { .Plugin } else { .Datapack }
-        let versions = modrinth_json("$MODRINTH_API/project/$project_id/version", "Could not check updates for ${items[i].record.project_title}")?
-        if find_compatible_version(versions, minecraft_version, loader, kind) is .Some(index) {
-            if versions.at_view(index) is .Some(latest) {
-                if json_str(latest, "id") is .Some(id) {
-                    let installed: str = items[i].record.version_id.clone() ?? ""
-                    items[i].update_available = installed != id
-                }
-            }
-        }
+        let result = check_update_for(items[i].record.clone(), minecraft_version.clone(), loader.clone())
+        items[i].update_available = result.update_available
+        items[i].compat_warning = result.compat_warning
+        items[i].check_error = result.check_error
     }
     items
 }
