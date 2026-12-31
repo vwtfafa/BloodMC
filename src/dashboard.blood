@@ -1,0 +1,218 @@
+namespace bloodmc
+
+@derive(Copy, Eq)
+pub enum AttentionKind {
+    EulaRequired
+    UpdateAvailable
+    NoBackupYet
+    StaleBackup
+    ServerExitedError
+    JavaTooOld
+}
+
+@derive(Copy, Eq)
+pub enum AttentionSeverity {
+    Info
+    Warning
+    Critical
+}
+
+pub struct AttentionItem {
+    pub server_name: str
+    pub kind: AttentionKind
+    pub severity: AttentionSeverity
+    pub message: str
+    pub target_page: Page
+}
+
+pub struct DashboardServerSnapshot {
+    pub name: str
+    pub running: bool
+    pub last_exit_code: Option<u64>
+    pub eula_accepted: Option<bool>
+    pub has_paper_update: bool
+    pub java_too_old: bool
+    pub latest_backup_unix: Option<i64>
+}
+
+pub struct DashboardSummary {
+    pub total_servers: u64
+    pub running_servers: u64
+    pub servers_needing_attention: u64
+    pub critical_count: u64
+    pub warning_count: u64
+    pub info_count: u64
+    pub items: Vec<AttentionItem>
+}
+
+pub const STALE_BACKUP_SECONDS: i64 = 7 * 24 * 60 * 60
+
+priv struct RankedAttentionItem {
+    item: AttentionItem
+    order: u64
+}
+
+priv fn attention_severity_rank(severity: AttentionSeverity) -> u8 {
+    match severity {
+        .Critical => 0
+        .Warning => 1
+        .Info => 2
+    }
+}
+
+/// Builds dashboard counts and actionable items without reading external state.
+pub fn build_dashboard_summary(servers: [DashboardServerSnapshot], now_unix: i64) -> DashboardSummary {
+    let ranked_items: Vec<RankedAttentionItem> = []
+    let running_servers: u64 = 0
+    let servers_needing_attention: u64 = 0
+
+    for server in servers {
+        if server.running { running_servers += 1 }
+        let needs_attention = false
+
+        match server.eula_accepted {
+            .Some(false) => {
+                ranked_items.push(RankedAttentionItem {
+                    item: AttentionItem {
+                        server_name: server.name.clone(),
+                        kind: .EulaRequired,
+                        severity: .Critical,
+                        message: "Accept the EULA before starting this server.",
+                        target_page: .Servers,
+                    },
+                    order: ranked_items.len(),
+                })
+                needs_attention = true
+            }
+            _ => {}
+        }
+
+        if server.has_paper_update {
+            ranked_items.push(RankedAttentionItem {
+                item: AttentionItem {
+                    server_name: server.name.clone(),
+                    kind: .UpdateAvailable,
+                    severity: .Info,
+                    message: "A Paper update is available; review it on the Servers page.",
+                    target_page: .Servers,
+                },
+                order: ranked_items.len(),
+            })
+            needs_attention = true
+        }
+
+        match server.latest_backup_unix {
+            .None => {
+                ranked_items.push(RankedAttentionItem {
+                    item: AttentionItem {
+                        server_name: server.name.clone(),
+                        kind: .NoBackupYet,
+                        severity: .Warning,
+                        message: "No backup exists yet; create one from the Backups page.",
+                        target_page: .Backups,
+                    },
+                    order: ranked_items.len(),
+                })
+                needs_attention = true
+            }
+            .Some(backup_unix) => {
+                if backup_unix <= now_unix && now_unix - backup_unix >= STALE_BACKUP_SECONDS {
+                    ranked_items.push(RankedAttentionItem {
+                        item: AttentionItem {
+                            server_name: server.name.clone(),
+                            kind: .StaleBackup,
+                            severity: .Warning,
+                            message: "The latest backup is at least 7 days old; create a fresh backup.",
+                            target_page: .Backups,
+                        },
+                        order: ranked_items.len(),
+                    })
+                    needs_attention = true
+                }
+            }
+        }
+
+        match (server.running, server.last_exit_code) {
+            (false, .Some(code)) if code != 0 => {
+                ranked_items.push(RankedAttentionItem {
+                    item: AttentionItem {
+                        server_name: server.name.clone(),
+                        kind: .ServerExitedError,
+                        severity: .Critical,
+                        message: "The server exited with code ${code}; inspect its console output.",
+                        target_page: .Console,
+                    },
+                    order: ranked_items.len(),
+                })
+                needs_attention = true
+            }
+            _ => {}
+        }
+
+        if server.java_too_old {
+            ranked_items.push(RankedAttentionItem {
+                item: AttentionItem {
+                    server_name: server.name.clone(),
+                    kind: .JavaTooOld,
+                    severity: .Critical,
+                    message: "The Java runtime is too old for this server; update Java in Settings.",
+                    target_page: .Settings,
+                },
+                order: ranked_items.len(),
+            })
+            needs_attention = true
+        }
+
+        if needs_attention { servers_needing_attention += 1 }
+    }
+
+    ranked_items.sort_by { a, b =>
+        let a_rank = attention_severity_rank(a.item.severity)
+        let b_rank = attention_severity_rank(b.item.severity)
+        if a_rank < b_rank {
+            Ordering.Less
+        } else if a_rank > b_rank {
+            Ordering.Greater
+        } else if a.order < b.order {
+            Ordering.Less
+        } else if a.order > b.order {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+
+    let critical_count: u64 = 0
+    let warning_count: u64 = 0
+    let info_count: u64 = 0
+    let items: Vec<AttentionItem> = []
+    for ranked in ranked_items {
+        match ranked.item.severity {
+            .Critical => critical_count += 1
+            .Warning => warning_count += 1
+            .Info => info_count += 1
+        }
+        items.push(ranked.item.clone())
+    }
+
+    DashboardSummary {
+        total_servers: servers.len(),
+        running_servers,
+        servers_needing_attention,
+        critical_count,
+        warning_count,
+        info_count,
+        items,
+    }
+}
+
+pub fn attention_label(kind: AttentionKind) -> str {
+    match kind {
+        .EulaRequired => "EULA required"
+        .UpdateAvailable => "Paper update available"
+        .NoBackupYet => "No backup yet"
+        .StaleBackup => "Backup is stale"
+        .ServerExitedError => "Server exited with an error"
+        .JavaTooOld => "Java version too old"
+    }
+}

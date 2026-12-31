@@ -1,0 +1,149 @@
+namespace bloodmc
+
+priv fn dashboard_test_server(name: str) -> DashboardServerSnapshot {
+    DashboardServerSnapshot {
+        name: name.clone(),
+        running: false,
+        last_exit_code: .None,
+        eula_accepted: .Some(true),
+        has_paper_update: false,
+        java_too_old: false,
+        latest_backup_unix: .Some(1_000_000),
+    }
+}
+
+test "dashboard summary handles an empty server list" {
+    let summary = build_dashboard_summary([], 1_000_000)
+    assert summary.total_servers == 0
+    assert summary.running_servers == 0
+    assert summary.servers_needing_attention == 0
+    assert summary.critical_count == 0
+    assert summary.warning_count == 0
+    assert summary.info_count == 0
+    assert summary.items.is_empty()
+}
+
+test "dashboard summary counts healthy servers without attention items" {
+    let servers = [
+        DashboardServerSnapshot {
+            name: "Running",
+            running: true,
+            last_exit_code: .Some(0),
+            eula_accepted: .Some(true),
+            has_paper_update: false,
+            java_too_old: false,
+            latest_backup_unix: .Some(1_000_000),
+        },
+        dashboard_test_server("Stopped"),
+    ]
+    let summary = build_dashboard_summary(servers, 1_000_000)
+    assert summary.total_servers == 2
+    assert summary.running_servers == 1
+    assert summary.servers_needing_attention == 0
+    assert summary.items.is_empty()
+}
+
+test "dashboard emits EULA attention only when acceptance is false" {
+    let declined = dashboard_test_server("Declined")
+    declined.eula_accepted = .Some(false)
+    let unknown = dashboard_test_server("Unknown")
+    unknown.eula_accepted = .None
+    let summary = build_dashboard_summary([declined, unknown], 1_000_000)
+    assert summary.items.len() == 1
+    assert summary.items[0].kind == .EulaRequired
+    assert summary.items[0].severity == .Critical
+    assert summary.items[0].target_page == .Servers
+    assert summary.critical_count == 1
+    assert summary.servers_needing_attention == 1
+}
+
+test "dashboard emits Paper update attention" {
+    let server = dashboard_test_server("Update")
+    server.has_paper_update = true
+    let summary = build_dashboard_summary([server], 1_000_000)
+    assert summary.items.len() == 1
+    assert summary.items[0].kind == .UpdateAvailable
+    assert summary.items[0].severity == .Info
+    assert summary.items[0].target_page == .Servers
+    assert summary.info_count == 1
+}
+
+test "dashboard distinguishes missing and stale backups at the seven day boundary" {
+    let missing = dashboard_test_server("Missing")
+    missing.latest_backup_unix = .None
+    let exactly_stale = dashboard_test_server("Boundary")
+    exactly_stale.latest_backup_unix = .Some(1_000_000 - STALE_BACKUP_SECONDS)
+    let fresh = dashboard_test_server("Fresh")
+    fresh.latest_backup_unix = .Some(1_000_000 - STALE_BACKUP_SECONDS + 1)
+    let future = dashboard_test_server("Future")
+    future.latest_backup_unix = .Some(1_000_001)
+
+    let summary = build_dashboard_summary([missing, exactly_stale, fresh, future], 1_000_000)
+    assert summary.total_servers == 4
+    assert summary.servers_needing_attention == 2
+    assert summary.warning_count == 2
+    assert summary.items.len() == 2
+    assert summary.items[0].kind == .NoBackupYet
+    assert summary.items[1].kind == .StaleBackup
+    assert summary.items[0].target_page == .Backups
+    assert summary.items[1].target_page == .Backups
+}
+
+test "dashboard reports a non-zero exit code only for a stopped server" {
+    let failed = dashboard_test_server("Failed")
+    failed.last_exit_code = .Some(2)
+    let running = dashboard_test_server("Running")
+    running.running = true
+    running.last_exit_code = .Some(2)
+    let clean = dashboard_test_server("Clean")
+    clean.last_exit_code = .Some(0)
+
+    let summary = build_dashboard_summary([failed, running, clean], 1_000_000)
+    assert summary.items.len() == 1
+    assert summary.items[0].kind == .ServerExitedError
+    assert summary.items[0].message.contains("code 2")
+    assert summary.items[0].target_page == .Console
+    assert summary.critical_count == 1
+    assert summary.servers_needing_attention == 1
+}
+
+test "dashboard emits Java compatibility attention" {
+    let server = dashboard_test_server("Old Java")
+    server.java_too_old = true
+    let summary = build_dashboard_summary([server], 1_000_000)
+    assert summary.items.len() == 1
+    assert summary.items[0].kind == .JavaTooOld
+    assert summary.items[0].severity == .Critical
+    assert summary.items[0].target_page == .Settings
+}
+
+test "dashboard sorts critical then warning then info and counts servers once" {
+    let server = dashboard_test_server("Many issues")
+    server.eula_accepted = .Some(false)
+    server.has_paper_update = true
+    server.latest_backup_unix = .None
+    server.last_exit_code = .Some(1)
+    server.java_too_old = true
+    let summary = build_dashboard_summary([server], 1_000_000)
+
+    assert summary.total_servers == 1
+    assert summary.servers_needing_attention == 1
+    assert summary.critical_count == 3
+    assert summary.warning_count == 1
+    assert summary.info_count == 1
+    assert summary.items.len() == 5
+    assert summary.items[0].kind == .EulaRequired
+    assert summary.items[1].kind == .ServerExitedError
+    assert summary.items[2].kind == .JavaTooOld
+    assert summary.items[3].kind == .NoBackupYet
+    assert summary.items[4].kind == .UpdateAvailable
+}
+
+test "dashboard labels cover every attention kind" {
+    assert attention_label(.EulaRequired) == "EULA required"
+    assert attention_label(.UpdateAvailable) == "Paper update available"
+    assert attention_label(.NoBackupYet) == "No backup yet"
+    assert attention_label(.StaleBackup) == "Backup is stale"
+    assert attention_label(.ServerExitedError) == "Server exited with an error"
+    assert attention_label(.JavaTooOld) == "Java version too old"
+}
