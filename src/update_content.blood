@@ -1,0 +1,242 @@
+namespace bloodmc
+
+priv fn content_target(s: State) -> str {
+    if !s.content_directory.is_empty() { return s.content_directory.clone() }
+    if s.servers.len() > 0 { s.servers[0].directory.clone() } else { "" }
+}
+
+priv fn set_installed(mut s: State, move items: Vec<InstalledContent>) {
+    s.installed = items
+    s.selected_ids = []
+}
+
+priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
+    match move msg {
+        .Query { value } => s.query = value
+        .World { value } => s.world = value
+        .ToggleWorldMenu => s.world_menu_open = !s.world_menu_open
+        .PickWorld { world } => {
+            s.world = world
+            s.world_custom = false
+            s.world_menu_open = false
+        }
+        .UseCustomWorld => {
+            s.world_custom = true
+            s.world_menu_open = false
+        }
+        .SelectServer { directory } => {
+            if s.content_loading {
+                s.content_message = "Wait for the running content operation to finish before switching servers."
+                return .None
+            }
+            s.content_directory = directory.clone()
+            s.content_confirmed_stopped = false
+            s.installed = []
+            s.selected_ids = []
+            s.content_compat_warning = ""
+            s.content_worlds = []
+            s.content_level_name = ""
+            s.world_menu_open = false
+            s.world_custom = false
+            s.content_message = "Server selected. Detecting worlds and scanning content..."
+            return .Some(.ListWorlds { directory })
+        }
+        .ConfirmContentStop => s.content_confirmed_stopped = !s.content_confirmed_stopped
+        .Scan => {
+            if s.content_loading { return .None }
+            let directory = content_target(s)
+            if directory.is_empty() {
+                s.content_message = "Register or import a server before scanning plugins."
+                return .None
+            }
+            s.content_directory = directory.clone()
+            s.content_loading = true
+            s.content_compat_warning = ""
+            s.content_message = "Scanning plugins and world datapacks..."
+            return .Some(.Scan { directory })
+        }
+        .Kind { kind } => s.kind = kind
+        .Search => {
+            if s.content_loading { return .None }
+            s.content_loading = true
+            s.content_message = "Searching Modrinth for ${kind_name(s.kind)} projects..."
+            return .Some(.Search { query: s.query.trim().clone(), kind: s.kind })
+        }
+        .Install { project_id, kind } => {
+            if s.content_loading { return .None }
+            if !s.content_confirmed_stopped {
+                s.content_message = "Confirm that the Minecraft server is fully stopped before installing content."
+                return .None
+            }
+            let directory = content_target(s)
+            if directory.is_empty() {
+                s.content_message = "Select a server before installing content."
+                return .None
+            }
+            s.content_loading = true
+            s.content_confirmed_stopped = false
+            s.content_compat_warning = ""
+            s.content_message = "Resolving a compatible version and verifying its SHA-512 hash..."
+            return .Some(.Install { directory, project_id, kind, world: s.world.trim().clone() })
+        }
+        .ToggleSelect { id } => {
+            let updatable = false
+            for i in 0..s.installed.len() {
+                if s.installed[i].record.id == id && s.installed[i].record.managed && s.installed[i].update_available {
+                    updatable = true
+                }
+            }
+            if !updatable { return .None }
+            let next: Vec<str> = []
+            let found = false
+            for selected in s.selected_ids {
+                if selected == id { found = true } else { next.push(selected.clone()) }
+            }
+            if !found { next.push(id) }
+            s.selected_ids = next
+        }
+        .CheckUpdates => {
+            if s.content_loading { return .None }
+            if s.content_directory.is_empty() {
+                s.content_message = "Select a server before checking updates."
+                return .None
+            }
+            s.content_loading = true
+            s.content_message = "Checking compatible Modrinth versions..."
+            return .Some(.CheckUpdates { directory: s.content_directory.clone() })
+        }
+        .UpdateSelected => {
+            if s.content_loading { return .None }
+            if !s.content_confirmed_stopped {
+                s.content_message = "Confirm that the Minecraft server is fully stopped before updating plugins or datapacks."
+                return .None
+            }
+            let valid: Vec<str> = []
+            for id in s.selected_ids {
+                for i in 0..s.installed.len() {
+                    let item = s.installed[i]
+                    if item.record.id == id && item.record.managed && item.update_available && item.check_error.is_empty() {
+                        valid.push(id.clone())
+                    }
+                }
+            }
+            if valid.is_empty() {
+                s.content_message = "Select one or more BloodMC-managed entries with an available update first."
+                return .None
+            }
+            s.content_loading = true
+            s.content_confirmed_stopped = false
+            s.content_compat_warning = ""
+            s.content_message = "Preparing ${valid.len()} update(s); downloads are verified before replacement..."
+            return .Some(.UpdateContent { directory: s.content_directory.clone(), ids: valid })
+        }
+        other => return handle_settings(mut s, other),
+    }
+    .None
+}
+
+priv fn apply_content(mut s: State, move done: Done) {
+    match move done {
+        .Worlds { directory, level_name, worlds, error } => {
+            if directory != s.content_directory { return }
+            if !error.is_empty() {
+                s.content_worlds = []
+                s.content_level_name = ""
+                s.content_message = "Could not list worlds: $error"
+                return
+            }
+            s.content_level_name = level_name.clone()
+            s.content_worlds = worlds
+            if !s.world_custom {
+                s.world = default_world(level_name.clone(), s.content_worlds.clone())
+            }
+            let count = s.content_worlds.len()
+            let chosen = s.world.clone()
+            s.content_message = if count == 0 {
+                "No world folders detected yet; using '$chosen'. Scan its content to refresh the inventory."
+            } else {
+                "Detected $count world(s); datapacks install into '$chosen'."
+            }
+        }
+        .Scanned { directory, items, error } => {
+            s.content_loading = false
+            if directory != s.content_directory {
+                s.content_message = "The scan finished for another server; select that server to view its inventory."
+                return
+            }
+            if error.is_empty() {
+                s.content_message = "Found ${items.len()} installed plugin(s) and datapack(s)."
+                set_installed(mut s, move items)
+            } else {
+                s.content_message = "Inventory scan failed: $error"
+            }
+        }
+        .Searched { projects, error } => {
+            s.content_loading = false
+            if error.is_empty() {
+                s.content_message = "Found ${projects.len()} project candidate(s)."
+                s.results = projects
+            } else {
+                s.content_message = "Modrinth search failed: $error"
+            }
+        }
+        .Installed { directory, items, dependency_count, dependency_names, warning, error } => {
+            s.content_loading = false
+            if directory != s.content_directory {
+                s.content_message = "The install finished for another server."
+                return
+            }
+            if error.is_empty() {
+                set_installed(mut s, move items)
+                s.content_compat_warning = warning
+                if dependency_count > 0 {
+                    let name_list = std.text.join(dependency_names, ", ")
+                    let noun = if dependency_count == 1 { "dependency" } else { "dependencies" }
+                    s.content_message = "Content installed and verified successfully, including $dependency_count required $noun: $name_list."
+                } else {
+                    s.content_message = "Content installed and verified successfully."
+                }
+            } else {
+                s.content_compat_warning = ""
+                s.content_message = "Installation failed: $error"
+            }
+        }
+        .Checked { directory, items, error } => {
+            s.content_loading = false
+            if directory != s.content_directory {
+                s.content_message = "The update check finished for another server."
+                return
+            }
+            if error.is_empty() {
+                let count: u64 = 0
+                let failed: u64 = 0
+                for item in items {
+                    if item.update_available { count += 1 }
+                    if !item.check_error.is_empty() { failed += 1 }
+                }
+                set_installed(mut s, move items)
+                s.content_message = if failed > 0 {
+                    "$count compatible update(s) available; $failed update check(s) failed."
+                } else {
+                    "$count compatible update(s) available."
+                }
+            } else {
+                s.content_message = "Update check failed: $error"
+            }
+        }
+        .ContentUpdated { directory, count, items, error } => {
+            s.content_loading = false
+            if directory != s.content_directory {
+                s.content_message = "The update finished for another server."
+                return
+            }
+            if error.is_empty() {
+                set_installed(mut s, move items)
+                s.content_message = "$count update(s) installed successfully; previous files are backed up."
+            } else {
+                s.content_message = "Batch update cancelled or rolled back: $error"
+            }
+        }
+        other => return apply_settings(mut s, other),
+    }
+}
