@@ -540,15 +540,22 @@ fn read_log_range(path: str, start: u64, len: u64) -> Option<Vec<u8>> needs { st
 /// state and returns the bounded line ring together with `(running, code)`.
 /// Only newly appended bytes are read; a rotated/truncated log resets the
 /// cursor. This function never throws to the worker.
-pub fn poll_console(mut m: ServerManager, directory: str) -> (Vec<str>, bool, u64) needs { std.sys.Process, std.sys.Fs } {
+pub fn poll_console(mut m: ServerManager, directory: str, source: LogSource) -> (Vec<str>, bool, u64) needs { std.sys.Process, std.sys.Fs } {
     let (running, code) = refresh_server(mut m, directory)
-    let path = console_log_path(directory)
+    let key = match source {
+        .BloodMc => directory.clone()
+        .Paper => "paper:${directory}"
+    }
+    let path = match source {
+        .BloodMc => console_log_path(directory)
+        .Paper => paper_log_path(directory)
+    }
 
-    let cursor = match log_cursor_index(m.logs.view_of(), directory) {
+    let cursor = match log_cursor_index(m.logs.view_of(), key.clone()) {
         .Some(i) => i,
         .None => {
             m.logs.push(LogCursor {
-                key: directory.clone(),
+                key: key.clone(),
                 path: path.clone(),
                 position: 0,
                 pending: "",

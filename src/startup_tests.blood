@@ -190,6 +190,7 @@ test "IMP-11 speed: failed startup inside window shows diagnosis, later poll kee
     lines.push("java.lang.UnsupportedClassVersionError: Paperclip (class file version 69.0)")
     apply(mut s, Done.ConsoleLines {
         directory: "G:/srv",
+        source: .BloodMc,
         lines: lines.clone(),
         running: false,
         exit_code: 1,
@@ -203,6 +204,7 @@ test "IMP-11 speed: failed startup inside window shows diagnosis, later poll kee
     // A later poll after the window keeps the diagnosis instead of flashing it away.
     apply(mut s, Done.ConsoleLines {
         directory: "G:/srv",
+        source: .BloodMc,
         lines,
         running: false,
         exit_code: 1,
@@ -229,6 +231,7 @@ test "IMP-11 speed: failure outside the startup window is not diagnosed" {
     lines.push("java.lang.UnsupportedClassVersionError: LateCrash")
     apply(mut s, Done.ConsoleLines {
         directory: "G:/srv",
+        source: .BloodMc,
         lines,
         running: false,
         exit_code: 1,

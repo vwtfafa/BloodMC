@@ -393,3 +393,67 @@ test "IMP-16 world picker defaults to level-name and SelectServer requests world
     assert s.world == "alpha"
     assert !s.world_custom
 }
+
+test "IMP-27 console source selection toggles the poll source and filters stale answers" {
+    assert source_label(.BloodMc) == "BloodMC console"
+    assert source_label(.Paper) == "Paper log (latest.log)"
+    assert !source_is_paper(.BloodMc)
+    assert source_is_paper(.Paper)
+
+    let s = State {}
+    s.console_directory = "G:/srv"
+    let job = handle(mut s, Msg.ConsoleSource { source: .Paper })
+    let requested = match job {
+        .Some(.ConsolePoll { directory, source }) => directory == "G:/srv" && source == .Paper,
+        _ => false,
+    }
+    assert requested
+    assert s.console_source == .Paper
+    assert s.console_poll_inflight
+
+    let stale: Vec<str> = []
+    stale.push("old bmc line")
+    apply(mut s, .ConsoleLines {
+        directory: "G:/srv",
+        source: .BloodMc,
+        lines: stale,
+        running: true,
+        exit_code: 0,
+        now_ns: 0,
+        error: "",
+    })
+    assert s.console_lines.is_empty()
+    assert s.console_poll_inflight
+
+    let fresh: Vec<str> = []
+    fresh.push("[12:00:00] Paper log line")
+    apply(mut s, .ConsoleLines {
+        directory: "G:/srv",
+        source: .Paper,
+        lines: fresh,
+        running: false,
+        exit_code: 0,
+        now_ns: 0,
+        error: "",
+    })
+    assert s.console_lines.len() == 1
+    assert !s.console_poll_inflight
+    assert !s.console_running
+
+    let folder = handle(mut s, Msg.OpenConsoleFolder { logs: true })
+    let opened = match folder {
+        .Some(.OpenConsoleFolder { directory, logs }) => directory == "G:/srv" && logs,
+        _ => false,
+    }
+    assert opened
+    apply(mut s, .ConsoleFolderOpened { logs: true, error: "" })
+    assert s.console_message.contains("logs folder")
+}
+
+test "IMP-27 paper log and console folder paths live under the server directory" {
+    provide { std.sys.MemFs } {
+        assert paper_log_path("G:/srv").ends_with("logs/latest.log")
+        assert paper_logs_folder_path("G:/srv").ends_with("logs")
+        assert console_folder_path("G:/srv").ends_with(".bloodmc")
+    }
+}
