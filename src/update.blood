@@ -48,7 +48,7 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
                     // The returned poll is in flight; the pump must not queue a duplicate.
                     s.console_poll_inflight = true
                     s.console_idle_polls = 0
-                    return .Some(.ConsolePoll { directory: s.console_directory.clone() })
+                    return .Some(.ConsolePoll { directory: s.console_directory.clone(), source: s.console_source })
                 }
             }
             if page == Page.Settings && !s.java_checked && !s.java_checking {
@@ -320,7 +320,31 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             s.console_warning = ""
             s.console_restart_pending = false
             s.console_restart_ready = false
-            return .Some(.ConsolePoll { directory })
+            return .Some(.ConsolePoll { directory, source: s.console_source })
+        }
+        .ConsoleSource { source } => {
+            if s.console_busy || s.console_poll_inflight && source == s.console_source { return .None }
+            s.console_source = source
+            s.console_lines = []
+            s.console_poll_inflight = false
+            s.console_idle_polls = 0
+            s.console_restart_pending = false
+            s.console_restart_ready = false
+            s.console_message = match source {
+                .BloodMc => "Showing the BloodMC-managed console (.bloodmc/console.log)."
+                .Paper => "Showing Paper's logs/latest.log as a read-only tail. This also works for servers started outside BloodMC."
+            }
+            if !s.console_directory.is_empty() {
+                s.console_poll_inflight = true
+                return .Some(.ConsolePoll { directory: s.console_directory.clone(), source })
+            }
+        }
+        .OpenConsoleFolder { logs } => {
+            if s.console_directory.is_empty() {
+                s.console_message = "Select a server first."
+                return .None
+            }
+            return .Some(.OpenConsoleFolder { directory: s.console_directory.clone(), logs })
         }
         .ConsoleInput { value } => s.console_input = value
         .ConsoleStart => {
@@ -1036,16 +1060,20 @@ pub fn apply(mut s: State, move done: Done) {
         .ConsoleCommandSent { directory: _, error } => {
             if !error.is_empty() { s.console_message = "Command failed: $error" }
         }
-        .ConsoleLines { directory, lines, running, exit_code, now_ns, error } => {
-            // A late answer for a previously selected server must not clear the
-            // in-flight state of the current directory's poll.
-            if directory == s.console_directory {
+        .ConsoleLines { directory, source, lines, running, exit_code, now_ns, error } => {
+            // A late answer for a previously selected server or source must not
+            // clear the in-flight state of the current console poll.
+            if directory == s.console_directory && source == s.console_source {
                 s.console_poll_inflight = false
                 let changed = console_output_changed(s.console_lines.view_of(), lines.view_of())
                 s.console_idle_polls = if changed { 0 } else { s.console_idle_polls + 1 }
                 s.console_lines = lines
                 s.console_running = running
                 s.console_exit_code = exit_code
+                if source == .Paper {
+                    if !error.is_empty() { s.console_message = error }
+                    return
+                }
                 if !error.is_empty() {
                     s.console_message = error
                     s.console_diagnosis = ""
@@ -1097,6 +1125,15 @@ pub fn apply(mut s: State, move done: Done) {
                 s.paper_message = "EULA acceptance saved. You confirmed that you agree to the Minecraft EULA."
             } else {
                 s.paper_message = "Could not update eula.txt: $error"
+            }
+        }
+        .ConsoleFolderOpened { logs, error } => {
+            if !error.is_empty() {
+                s.console_message = error
+            } else if logs {
+                s.console_message = "Opened the server's logs folder."
+            } else {
+                s.console_message = "Opened the folder with BloodMC's console.log."
             }
         }
         .Worlds { directory, level_name, worlds, error } => {

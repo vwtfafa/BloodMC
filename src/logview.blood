@@ -1,0 +1,29 @@
+namespace bloodmc
+
+/// IMP-27: read-only viewer support for Paper's `logs/latest.log` so servers
+/// started outside BloodMC (for example via start.bat) can be watched too.
+pub fn paper_log_path(directory: str) -> str {
+    std.path.join(std.path.join(directory, "logs"), "latest.log")
+}
+
+pub fn console_folder_path(directory: str) -> str {
+    std.path.join(directory, ".bloodmc")
+}
+
+pub fn paper_logs_folder_path(directory: str) -> str {
+    std.path.join(directory, "logs")
+}
+
+pub fn source_label(source: LogSource) -> str {
+    match source {
+        .BloodMc => "BloodMC console"
+        .Paper => "Paper log (latest.log)"
+    }
+}
+
+pub fn source_is_paper(source: LogSource) -> bool {
+    match source {
+        .BloodMc => false
+        .Paper => true
+    }
+}

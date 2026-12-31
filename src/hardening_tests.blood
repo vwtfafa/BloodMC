@@ -189,6 +189,7 @@ test "IMP-02 console done and job classification plus line change detection" {
     let lines: Vec<str> = []
     let console_done = Done.ConsoleLines {
         directory: "G:/srv",
+        source: .BloodMc,
         lines,
         running: false,
         exit_code: 0,
@@ -199,7 +200,7 @@ test "IMP-02 console done and job classification plus line change detection" {
     let other = Done.Refreshed { servers: [], error: "" }
     assert !done_is_console_lines(other)
 
-    assert job_is_console_poll(Job.ConsolePoll { directory: "G:/srv" })
+    assert job_is_console_poll(Job.ConsolePoll { directory: "G:/srv", source: .BloodMc })
     assert !job_is_console_poll(Job.Refresh)
 
     let a: Vec<str> = []

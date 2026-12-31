@@ -654,7 +654,7 @@ priv fn console_page(s: State, mut v: ui.View<Msg>) {
     let panel = surface(mut v, 0x1d171b, 0x453039)
     v.col("console", card(panel, 16.0, 12.0)) { mut v =>
         label(mut v, "title", "Server console", 0xffffff, 18.0)
-        para(mut v, "intro", "Start a server launched by BloodMC, watch its live log and send commands. Only processes started here can be stopped here.", 0x9296a8, 13.0, 100)
+        para(mut v, "intro", "Start a server launched by BloodMC, watch its live log and send commands. Servers started outside BloodMC (for example via start.bat) can still be watched through Paper's logs/latest.log.", 0x9296a8, 13.0, 100)
 
         if s.servers.is_empty() {
             label(mut v, "none", "No server registered yet. Add or import one on the Servers page.", 0xffc0ca, 14.0)
@@ -672,11 +672,28 @@ priv fn console_page(s: State, mut v: ui.View<Msg>) {
                 }
             }
 
+            v.row("source-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                label(mut v, "source-label", "LOG SOURCE", 0xa6a9ba, 12.0)
+                let bmc_style = button_style(mut v, if s.console_source == .BloodMc { 0xa8213a } else { 0x292b38 }, 0x49303a, 0xffffff)
+                v.button_styled("source-bmc", "BloodMC console", bmc_style, Msg.ConsoleSource { source: .BloodMc })
+                let paper_style = button_style(mut v, if s.console_source == .Paper { 0xa8213a } else { 0x292b38 }, 0x49303a, 0xffffff)
+                v.button_styled("source-paper", "Paper log (latest.log)", paper_style, Msg.ConsoleSource { source: .Paper })
+                let folder = quiet(mut v)
+                v.button_styled("open-logs", "Open logs folder", folder, Msg.OpenConsoleFolder { logs: true })
+                let console_folder = quiet(mut v)
+                v.button_styled("open-console", "Open console.log folder", console_folder, Msg.OpenConsoleFolder { logs: false })
+            }
+            if s.console_source == .Paper {
+                para(mut v, "paper-note", "Read-only tail of logs/latest.log, refreshed incrementally. Archived .log.gz files stay in the logs folder; use Open logs folder to inspect them.", 0x9296a8, 12.0, 100)
+            }
+
             v.row("status-row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                let status_text: str = if s.console_busy { "● Working…" }
+                let status_text: str = if s.console_source == .Paper && !s.console_busy { "Log tail (read-only)" }
+                    else if s.console_busy { "● Working…" }
                     else if s.console_running { "● Running" }
                     else { "● Stopped" }
                 let status_color: u32 = if s.console_busy { 0xe4c17a }
+                    else if s.console_source == .Paper { 0xe4c17a }
                     else if s.console_running { 0x9be0ad }
                     else { 0xffb4c0 }
                 label(mut v, "status", status_text, status_color, 14.0)
@@ -715,7 +732,17 @@ priv fn console_page(s: State, mut v: ui.View<Msg>) {
             let line_style = ink(mut v, 0xc9d1d9, 12.0)
             v.scroll("console-out", ui.Box { style: out_bg, h: .Fixed { pt: 380.0 }, gap: 1.0, pad: ui.Insets.all(10.0) }) { mut v =>
                 if s.console_lines.is_empty() {
-                    label(mut v, "empty", "No log lines yet. Start the server, or select it to load the tail of .bloodmc/console.log.", 0x6f7282, 12.0)
+                    label(
+                        mut v,
+                        "empty",
+                        if s.console_source == .Paper {
+                            "No lines yet in logs/latest.log. Start the server (also externally via start.bat) and this tail updates automatically."
+                        } else {
+                            "No log lines yet. Start the server, or select it to load the tail of .bloodmc/console.log."
+                        },
+                        0x6f7282,
+                        12.0,
+                    )
                 } else {
                     v.col("lines", ui.Box { gap: 1.0 }) { mut v =>
                         for i in 0..s.console_lines.len() {

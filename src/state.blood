@@ -32,6 +32,12 @@ pub fn page_description(page: Page) -> str {
     }
 }
 
+@derive(Copy, Eq)
+pub enum LogSource {
+    BloodMc
+    Paper
+}
+
 /// Everything that runs off the UI thread.
 pub enum Job {
     ChooseFolder { create: bool },
@@ -48,12 +54,13 @@ pub enum Job {
     StartServer { directory: str },
     StopServer { directory: str, force: bool },
     ConsoleCommand { directory: str, command: str },
-    ConsolePoll { directory: str },
+    ConsolePoll { directory: str, source: LogSource },
     UpdatePaper { directory: str, version: str, build: u64, jar: str },
     AcceptEula { directory: str },
     Scan { directory: str },
     Search { query: str, kind: ContentKind },
     ListWorlds { directory: str },
+    OpenConsoleFolder { directory: str, logs: bool },
     Install { directory: str, project_id: str, kind: ContentKind, world: str },
     CheckUpdates { directory: str },
     UpdateContent { directory: str, ids: Vec<str> },
@@ -86,10 +93,11 @@ pub enum Done {
     ServerStarted { directory: str, pid: u32, started_ns: u64, warning: str, error: str },
     ServerStopped { directory: str, error: str },
     ConsoleCommandSent { directory: str, error: str },
-    ConsoleLines { directory: str, lines: Vec<str>, running: bool, exit_code: u64, now_ns: u64, error: str },
+    ConsoleLines { directory: str, source: LogSource, lines: Vec<str>, running: bool, exit_code: u64, now_ns: u64, error: str },
     PaperUpdated { build: u64, metadata: Option<ServerMetadata>, error: str },
     Eula { error: str },
     Worlds { directory: str, level_name: str, worlds: Vec<str>, error: str },
+    ConsoleFolderOpened { logs: bool, error: str },
     Scanned { directory: str, items: Vec<InstalledContent>, error: str },
     Searched { projects: Vec<ModrinthProject>, error: str },
     Installed { directory: str, items: Vec<InstalledContent>, warning: str, error: str },
@@ -151,6 +159,8 @@ pub enum Msg {
     ConsoleStop { force: bool },
     ConsoleRestart,
     ConsoleSend,
+    ConsoleSource { source: LogSource },
+    OpenConsoleFolder { logs: bool },
     ConfirmContentStop,
     Scan,
     Kind { kind: ContentKind },
@@ -255,6 +265,8 @@ pub struct State {
     pub settings_message: str = "Checking the Java runtime and loading runtime settings..."
     /// Live console (BMC-004).
     pub console_directory: str = ""
+    /// IMP-27: console tail source; Paper reads logs/latest.log without owning the process.
+    pub console_source: LogSource = LogSource.BloodMc
     pub console_lines: Vec<str> = []
     pub console_input: str = ""
     pub console_running: bool = false

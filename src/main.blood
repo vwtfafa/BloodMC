@@ -38,7 +38,7 @@ priv fn collect(
     let console_active = s.page == Page.Console && !s.console_directory.is_empty()
     if console_active && !s.console_poll_inflight && !s.quitting {
         s.console_poll_inflight = true
-        let _ = jobs.try_send(Job.ConsolePoll { directory: s.console_directory.clone() })
+        let _ = jobs.try_send(Job.ConsolePoll { directory: s.console_directory.clone(), source: s.console_source })
     }
     if s.quit {
         // IMP-09: render one frame with the "Stopping jobs and servers" notice

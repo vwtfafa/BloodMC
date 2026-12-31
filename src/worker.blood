@@ -176,9 +176,21 @@ pub fn run_job(
             send_command(mut manager, directory, command)?
             .ConsoleCommandSent { directory, error: "" }
         } catch { Fail { msg } => .ConsoleCommandSent { directory, error: msg } }
-        .ConsolePoll { directory } => {
-            let (lines, running, code) = poll_console(mut manager, directory)
-            .ConsoleLines { directory, lines, running, exit_code: code, now_ns: unix_nanos().to_u64(), error: "" }
+        .ConsolePoll { directory, source } => {
+            let (lines, running, code) = poll_console(mut manager, directory, source)
+            .ConsoleLines { directory, source, lines, running, exit_code: code, now_ns: unix_nanos().to_u64(), error: "" }
+        }
+        .OpenConsoleFolder { directory, logs } => {
+            let folder = if logs { paper_logs_folder_path(directory) } else { console_folder_path(directory) }
+            let error = try {
+                std.sys.Fs.make_dir_all(folder.clone())?
+                open_folder(folder.clone())?
+                ""
+            } catch {
+                Fail { msg } => msg
+                std.sys.IoError { .. } => "Could not create or open the log folder."
+            }
+            .ConsoleFolderOpened { logs, error }
         }
         .ChooseFolder { create } => try {
             .Folder { create, path: pick_folder()?, error: "" }
