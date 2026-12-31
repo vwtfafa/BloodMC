@@ -100,7 +100,7 @@ pub enum Done {
     ConsoleFolderOpened { logs: bool, error: str },
     Scanned { directory: str, items: Vec<InstalledContent>, error: str },
     Searched { projects: Vec<ModrinthProject>, error: str },
-    Installed { directory: str, items: Vec<InstalledContent>, warning: str, error: str },
+    Installed { directory: str, items: Vec<InstalledContent>, dependency_count: u64, dependency_names: Vec<str>, warning: str, error: str },
     Checked { directory: str, items: Vec<InstalledContent>, error: str },
     ContentUpdated { directory: str, count: u64, items: Vec<InstalledContent>, error: str },
     AppChecked { update: Option<UpdateInfo>, error: str },

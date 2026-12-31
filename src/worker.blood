@@ -293,9 +293,25 @@ pub fn run_job(
             ensure_server_not_live(mut manager, directory)?
             let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.")?
             let target: Option<str> = if kind == .Datapack { .Some(world.clone()) } else { .None }
-            let warning = install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target, cancel)?
-            .Installed { directory: directory.clone(), items: inventory(directory)?, warning, error: "" }
-        } catch { Fail { msg } => .Installed { directory: directory.clone(), items: [], warning: "", error: msg } }
+            let report = install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target, cancel)?
+            .Installed {
+                directory: directory.clone(),
+                items: inventory(directory)?,
+                dependency_count: report.dependency_count,
+                dependency_names: report.dependency_names,
+                warning: report.warning,
+                error: "",
+            }
+        } catch { Fail { msg } =>
+            .Installed {
+                directory: directory.clone(),
+                items: [],
+                dependency_count: 0,
+                dependency_names: [],
+                warning: "",
+                error: msg,
+            }
+        }
         .CheckUpdates { directory } => try {
             let metadata = server_target(directory, "Identify it before checking updates.")?
             .Checked { directory: directory.clone(), items: check_updates(directory, metadata.minecraft_version.clone(), loader_for(metadata.server_type), cancel)?, error: "" }

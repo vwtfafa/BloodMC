@@ -1179,7 +1179,7 @@ pub fn apply(mut s: State, move done: Done) {
                 s.content_message = "Modrinth search failed: $error"
             }
         }
-        .Installed { directory, items, warning, error } => {
+        .Installed { directory, items, dependency_count, dependency_names, warning, error } => {
             s.content_loading = false
             if directory != s.content_directory {
                 s.content_message = "The install finished for another server."
@@ -1188,7 +1188,13 @@ pub fn apply(mut s: State, move done: Done) {
             if error.is_empty() {
                 set_installed(mut s, move items)
                 s.content_compat_warning = warning
-                s.content_message = "Content installed and verified successfully."
+                if dependency_count > 0 {
+                    let name_list = std.text.join(dependency_names, ", ")
+                    let noun = if dependency_count == 1 { "dependency" } else { "dependencies" }
+                    s.content_message = "Content installed and verified successfully, including $dependency_count required $noun: $name_list."
+                } else {
+                    s.content_message = "Content installed and verified successfully."
+                }
             } else {
                 s.content_compat_warning = ""
                 s.content_message = "Installation failed: $error"
