@@ -1,0 +1,172 @@
+namespace bloodmc
+
+@derive(Copy, Eq)
+pub enum PaletteCategory {
+    Navigation
+    Server
+    Content
+    Backups
+    Settings
+}
+
+@derive(Copy, Eq)
+pub enum PaletteActionId {
+    NavHome
+    NavServers
+    NavContent
+    NavConsole
+    NavBackups
+    NavSettings
+    StartServer
+    StopServer
+    RestartServer
+    CreateBackup
+    RefreshServers
+    CheckAppUpdate
+    DetectJava
+    CheckContentUpdates
+}
+
+pub struct PaletteCommand {
+    pub id: PaletteActionId
+    pub category: PaletteCategory
+    pub label: str
+    pub keywords: str
+    pub shortcut: str
+}
+
+priv struct RankedPaletteCommand {
+    command: PaletteCommand
+    score: u64
+    original_index: u64
+}
+
+priv fn palette_subsequence_penalty(haystack: str, query: str) -> Option<u64> {
+    let cursor: u64 = 0
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    for query_index in 0..query.len() {
+        let found: Option<u64> = .None
+        while cursor < haystack.len() {
+            if haystack.byte(cursor) == query.byte(query_index) {
+                found = .Some(cursor)
+                cursor += 1
+                break
+            }
+            cursor += 1
+        }
+        match found {
+            .Some(at) => {
+                if first.is_none() { first = .Some(at) }
+                last = at
+            }
+            .None => return .None
+        }
+    }
+    match first {
+        .Some(at) => .Some(last - at + 1 - query.len())
+        .None => .Some(0)
+    }
+}
+
+priv fn palette_find(haystack: str, query: str) -> Option<u64> {
+    try { .Some(haystack.find(query)?) } catch { std.NotFound { .. } => .None }
+}
+
+/// Scores a command for case-insensitive palette search. Lower scores rank first.
+pub fn palette_score(cmd: PaletteCommand, query: str) -> Option<u64> {
+    if query.is_empty() { return .Some(0) }
+
+    let folded_query = lower(query)
+    let label = lower(cmd.label)
+    let keywords = lower(cmd.keywords)
+
+    if label.starts_with(folded_query) {
+        return .Some(label.len() - folded_query.len())
+    }
+
+    match palette_find(label, folded_query) {
+        .Some(at) => return .Some(1_000_000_000 + at)
+        .None => {}
+    }
+    match palette_find(keywords, folded_query) {
+        .Some(at) => return .Some(2_000_000_000 + at)
+        .None => {}
+    }
+
+    let label_subsequence = palette_subsequence_penalty(label, folded_query)
+    let keyword_subsequence = palette_subsequence_penalty(keywords, folded_query)
+    match (label_subsequence, keyword_subsequence) {
+        (.Some(label_penalty), .Some(keyword_penalty)) => {
+            .Some(3_000_000_000 + if label_penalty < keyword_penalty { label_penalty } else { keyword_penalty })
+        }
+        (.Some(penalty), .None) | (.None, .Some(penalty)) => .Some(3_000_000_000 + penalty)
+        (.None, .None) => .None
+    }
+}
+
+/// Returns matching commands from best to worst, preserving input order for ties.
+pub fn filter_palette_commands(commands: [PaletteCommand], query: str) -> Vec<PaletteCommand> {
+    let ranked: Vec<RankedPaletteCommand> = []
+    for i in 0..commands.len() {
+        let command = commands[i].clone()
+        match palette_score(command.clone(), query) {
+            .Some(score) => ranked.push(RankedPaletteCommand {
+                command,
+                score,
+                original_index: i,
+            })
+            .None => {}
+        }
+    }
+    ranked.sort_by { a, b =>
+        if a.score < b.score {
+            Ordering.Less
+        } else if a.score > b.score {
+            Ordering.Greater
+        } else if a.original_index < b.original_index {
+            Ordering.Less
+        } else if a.original_index > b.original_index {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+
+    let out: Vec<PaletteCommand> = []
+    for item in ranked {
+        out.push(item.command.clone())
+    }
+    out
+}
+
+pub fn palette_page_for(id: PaletteActionId) -> Option<Page> {
+    match id {
+        .NavHome => .Some(.Home)
+        .NavServers => .Some(.Servers)
+        .NavContent => .Some(.Content)
+        .NavConsole => .Some(.Console)
+        .NavBackups => .Some(.Backups)
+        .NavSettings => .Some(.Settings)
+        _ => .None
+    }
+}
+
+pub fn default_palette_commands() -> Vec<PaletteCommand> {
+    [
+        PaletteCommand { id: .NavHome, category: .Navigation, label: "Go to Home", keywords: "overview dashboard", shortcut: "Ctrl+1" },
+        PaletteCommand { id: .NavServers, category: .Navigation, label: "Go to Servers", keywords: "server list manage", shortcut: "Ctrl+2" },
+        PaletteCommand { id: .NavContent, category: .Navigation, label: "Go to Content", keywords: "plugins datapacks mods", shortcut: "Ctrl+3" },
+        PaletteCommand { id: .NavConsole, category: .Navigation, label: "Go to Console", keywords: "logs terminal", shortcut: "Ctrl+4" },
+        PaletteCommand { id: .NavBackups, category: .Navigation, label: "Go to Backups", keywords: "restore snapshots", shortcut: "Ctrl+5" },
+        PaletteCommand { id: .NavSettings, category: .Navigation, label: "Go to Settings", keywords: "preferences configuration", shortcut: "Ctrl+6" },
+        PaletteCommand { id: .StartServer, category: .Server, label: "Start Server", keywords: "run launch", shortcut: "" },
+        PaletteCommand { id: .StopServer, category: .Server, label: "Stop Server", keywords: "halt shutdown", shortcut: "" },
+        PaletteCommand { id: .RestartServer, category: .Server, label: "Restart Server", keywords: "relaunch reboot", shortcut: "" },
+        PaletteCommand { id: .RefreshServers, category: .Server, label: "Refresh Servers", keywords: "reload rescan", shortcut: "" },
+        PaletteCommand { id: .CreateBackup, category: .Backups, label: "Create Backup", keywords: "snapshot archive save", shortcut: "" },
+        PaletteCommand { id: .CheckContentUpdates, category: .Content, label: "Check Content Updates", keywords: "plugins datapacks updates", shortcut: "" },
+        PaletteCommand { id: .CheckAppUpdate, category: .Settings, label: "Check for App Updates", keywords: "upgrade version", shortcut: "" },
+        PaletteCommand { id: .DetectJava, category: .Settings, label: "Detect Java", keywords: "runtime jdk java version", shortcut: "" },
+    ].to_vec()
+}

@@ -1,0 +1,85 @@
+namespace bloodmc
+
+priv fn palette_test_command(id: PaletteActionId, label: str, keywords: str) -> PaletteCommand {
+    PaletteCommand {
+        id,
+        category: .Navigation,
+        label: label.clone(),
+        keywords: keywords.clone(),
+        shortcut: "",
+    }
+}
+
+test "palette empty query returns all commands in original order" {
+    let commands = default_palette_commands()
+    let filtered = filter_palette_commands(commands, "")
+    assert filtered.len() == commands.len()
+    for i in 0..commands.len() {
+        assert filtered[i].id == commands[i].id
+        assert palette_score(commands[i].clone(), "") == .Some(0)
+    }
+}
+
+test "palette search matches prefix label substring keywords and subsequence" {
+    let prefix = palette_test_command(.NavServers, "Server Settings", "configure")
+    let substring = palette_test_command(.NavContent, "Open Console", "terminal")
+    let keyword = palette_test_command(.NavBackups, "Create Snapshot", "server backups")
+    let subsequence = palette_test_command(.NavSettings, "Navigation", "preferences")
+
+    assert palette_score(prefix.clone(), "serv").is_some()
+    assert palette_score(substring.clone(), "con").is_some()
+    assert palette_score(keyword.clone(), "back").is_some()
+    assert palette_score(subsequence.clone(), "nvg").is_some()
+
+    let prefix_score = palette_score(prefix, "serv") ?? 0
+    let substring_score = palette_score(substring, "con") ?? 0
+    let keyword_score = palette_score(keyword, "back") ?? 0
+    let subsequence_score = palette_score(subsequence, "nvg") ?? 0
+    assert prefix_score < substring_score
+    assert substring_score < keyword_score
+    assert keyword_score < subsequence_score
+}
+
+test "palette ranking prefers prefix then label substring then keywords" {
+    let commands: Vec<PaletteCommand> = []
+    commands.push(palette_test_command(.NavHome, "Open Console", "terminal"))
+    commands.push(palette_test_command(.NavServers, "Console Settings", "preferences"))
+    commands.push(palette_test_command(.NavBackups, "Server Tools", "console output"))
+    let filtered = filter_palette_commands(commands, "con")
+    assert filtered.len() == 3
+    assert filtered[0].id == .NavServers
+    assert filtered[1].id == .NavHome
+    assert filtered[2].id == .NavBackups
+}
+
+test "palette sorting is stable when scores tie" {
+    let commands: Vec<PaletteCommand> = []
+    commands.push(palette_test_command(.NavHome, "Go Home", "home"))
+    commands.push(palette_test_command(.NavServers, "Go Home", "home"))
+    let filtered = filter_palette_commands(commands, "go")
+    assert filtered.len() == 2
+    assert filtered[0].id == .NavHome
+    assert filtered[1].id == .NavServers
+}
+
+test "palette search is case insensitive and excludes nonmatches" {
+    let command = palette_test_command(.NavContent, "Open CONSOLE", "Terminal")
+    assert palette_score(command.clone(), "console").is_some()
+    assert palette_score(command.clone(), "TERMINAL").is_some()
+    assert palette_score(command, "missing").is_none()
+
+    let commands = default_palette_commands()
+    let filtered = filter_palette_commands(commands, "zzq-no-command")
+    assert filtered.is_empty()
+}
+
+test "palette navigation actions map to the existing pages only" {
+    assert palette_page_for(.NavHome) == .Some(.Home)
+    assert palette_page_for(.NavServers) == .Some(.Servers)
+    assert palette_page_for(.NavContent) == .Some(.Content)
+    assert palette_page_for(.NavConsole) == .Some(.Console)
+    assert palette_page_for(.NavBackups) == .Some(.Backups)
+    assert palette_page_for(.NavSettings) == .Some(.Settings)
+    assert palette_page_for(.StartServer).is_none()
+    assert palette_page_for(.CreateBackup).is_none()
+}
