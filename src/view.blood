@@ -457,6 +457,9 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
         let search = accent(mut v)
         v.button_styled("search", if s.content_loading { "Searching..." } else { "Search Modrinth" }, search, Msg.Search)
         para(mut v, "message", s.content_message, 0xa6a9ba, 14.0, 95)
+        if !s.content_compat_warning.is_empty() {
+            para(mut v, "compat-warning", s.content_compat_warning, 0xe4c17a, 13.0, 95)
+        }
 
         label(mut v, "results-title", "Discover on Modrinth", 0xf0f0f5, 18.0)
         v.col("results", ui.Box { gap: 8.0 }) { mut v =>
@@ -479,14 +482,21 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
             for i in 0..s.installed.len() {
                 v.col_ix(i, card(row, 12.0, 4.0)) { mut v =>
                     let managed = s.installed[i].record.managed
-                    let status = if !managed { "Detected" } else if s.installed[i].update_available { "Update available" } else { "Managed · current" }
+                    let check_failed = !s.installed[i].check_error.is_empty()
+                    let status = if !managed { "Detected" } else if check_failed { "Update check failed" } else if s.installed[i].update_available { "Update available" } else { "Managed · current" }
                     v.row("head", ui.Box { justify: .SpaceBetween }) { mut v =>
                         label(mut v, "title", s.installed[i].record.project_title, 0xffffff, 14.0)
                         label(mut v, "status", status, 0x9296a8, 12.0)
                     }
                     let version: str = s.installed[i].record.version_number.clone() ?? "version unknown"
                     label(mut v, "meta", "${s.installed[i].record.kind} · $version · ${s.installed[i].record.install_path}", 0x9296a8, 12.0)
-                    if managed && s.installed[i].update_available {
+                    if check_failed {
+                        para(mut v, "check-error", "Update check failed: ${s.installed[i].check_error}", 0xe4c17a, 12.0, 100)
+                    }
+                    if !s.installed[i].compat_warning.is_empty() {
+                        para(mut v, "compat-warning", s.installed[i].compat_warning, 0xe4c17a, 12.0, 100)
+                    }
+                    if managed && s.installed[i].update_available && !check_failed {
                         let selected = s.selected_ids.contains(s.installed[i].record.id)
                         let style = button_style(mut v, if selected { 0x6f202e } else { 0x39252d }, 0x4a2f39, 0xffffff)
                         v.button_styled("select", if selected { "✓ Selected" } else { "Select for update" }, style, Msg.ToggleSelect { id: s.installed[i].record.id.clone() })

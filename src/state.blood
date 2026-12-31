@@ -86,7 +86,7 @@ pub enum Done {
     Eula { error: str },
     Scanned { directory: str, items: Vec<InstalledContent>, error: str },
     Searched { projects: Vec<ModrinthProject>, error: str },
-    Installed { directory: str, items: Vec<InstalledContent>, error: str },
+    Installed { directory: str, items: Vec<InstalledContent>, warning: str, error: str },
     Checked { directory: str, items: Vec<InstalledContent>, error: str },
     ContentUpdated { directory: str, count: u64, items: Vec<InstalledContent>, error: str },
     AppChecked { update: Option<UpdateInfo>, error: str },
@@ -213,6 +213,7 @@ pub struct State {
     pub content_message: str = "Select a server, then scan its installed content."
     pub content_loading: bool = false
     pub content_confirmed_stopped: bool = false
+    pub content_compat_warning: str = ""
     pub app_loading: bool = false
     pub app_message: str = "Check GitHub for the newest BloodMC build."
     pub update: Option<UpdateInfo> = .None
