@@ -69,7 +69,9 @@ pub struct DownloadPlan {
     pub target: str
     pub previous_target: Option<str>
     pub filename: str
-    pub bytes: Vec<u8>
+    /// Path of the verified temporary download (IMP-14). Batches keep the file on
+    /// disk instead of holding up to 1 GiB in memory; `stage` copies and re-hashes it.
+    pub staged_download: str
     pub hash: str
     pub version_id: str
     pub version_number: str
@@ -549,25 +551,36 @@ pub fn is_newer_release(installed_published: Option<str>, installed_version: Opt
     }
 }
 
-/// Downloads into the server's own staging folder, so that nothing is replaced before the hash is checked.
-priv fn fetch_bytes(root: str, url: str, cancel: std.sync.Atomic<bool>) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+/// Downloads into the server's own staging folder and returns the path of the
+/// temporary file, so that nothing is replaced before the hash is checked.
+/// The caller verifies it and `apply_batch` removes it after the transaction.
+priv fn fetch_staged(root: str, url: str, cancel: std.sync.Atomic<bool>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     ensure_not_cancelled(cancel)?
     let folder = std.path.join(root, ".bloodmc")
     try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail failure("$e") }
     let temp = std.path.join(folder, "download-${unix_nanos()}.tmp")
-    try { http_download(url, temp, MAX_DOWNLOAD_BYTES)? } catch { Fail { msg } => fail failure("Download failed: $msg") }
+    try { http_download(url, temp.clone(), MAX_DOWNLOAD_BYTES)? } catch { Fail { msg } => fail failure("Download failed: $msg") }
     // Cancellation requested while curl was running: remove the temp download.
     if cancelled(cancel) {
         discard_file(temp)
         fail failure("Operation cancelled.")
     }
-    let bytes = try { std.sys.Fs.read(temp)? } catch { e => {
+    let size = try { std.sys.Fs.stat(temp.clone())?.len } catch { e => {
         discard_file(temp)
         fail failure("Download failed: $e")
     } }
-    discard_file(temp)
-    if bytes.len() > MAX_DOWNLOAD_BYTES { fail failure("Download exceeds the 256 MiB safety limit.") }
-    bytes
+    if size > MAX_DOWNLOAD_BYTES {
+        discard_file(temp)
+        fail failure("Download exceeds the 256 MiB safety limit.")
+    }
+    temp
+}
+
+/// Removes the temporary files of plans that were never handed to `apply_batch`.
+priv fn discard_plan_downloads(plans: [DownloadPlan]) needs { std.sys.Fs } {
+    for plan in plans {
+        discard_file(plan.staged_download.clone())
+    }
 }
 
 /// `.None` when the newest compatible version is the one already installed.
@@ -634,9 +647,6 @@ priv fn resolve_download(
     }
     let .Some(hashes) = file.get_view("hashes") else { fail failure("Modrinth did not provide a SHA-512 hash; refusing unverified download.") }
     let .Some(expected) = json_str(hashes, "sha512") else { fail failure("Modrinth did not provide a SHA-512 hash; refusing unverified download.") }
-    let bytes = fetch_bytes(root, url, cancel)?
-    let actual = sha512_hex(bytes.view_of())
-    if actual != lower(expected) { fail failure("SHA-512 verification failed for $filename; no files were changed.") }
 
     let target: str = ""
     let previous: Option<str> = .None
@@ -671,12 +681,23 @@ priv fn resolve_download(
             }
         }
     }
+    // Download only after the target was validated, so a bad target never
+    // leaves a temporary download behind.
+    let staged = fetch_staged(root, url, cancel)?
+    let actual = try { hash_file_sha512(staged.clone())? } catch { Fail { msg } => {
+        discard_file(staged)
+        fail failure(msg)
+    } }
+    if actual != lower(expected) {
+        discard_file(staged)
+        fail failure("SHA-512 verification failed for $filename; no files were changed.")
+    }
     let plan = DownloadPlan {
         record_id,
         target,
         previous_target: previous,
         filename: filename.clone(),
-        bytes,
+        staged_download: staged,
         hash: actual,
         version_id: version_id.clone(),
         version_number,
@@ -770,11 +791,11 @@ priv fn stage(plans: [DownloadPlan], folder: str, cancel: std.sync.Atomic<bool>)
     for i in 0..plans.len() {
         ensure_not_cancelled(cancel)?
         let path = std.path.join(folder, "$i.download")
-        let written = try {
-            std.sys.Fs.write_atomic(path, plans[i].bytes.view_of())?
-            std.sys.Fs.read(path)?
+        try {
+            let _ = std.sys.Fs.copy_file(plans[i].staged_download.clone(), path.clone())?
         } catch { e => fail failure("$e") }
-        if sha512_hex(written.view_of()) != plans[i].hash {
+        let written_hash = hash_file_sha512(path.clone())?
+        if written_hash != plans[i].hash {
             fail failure("Staged file hash verification failed; transaction cancelled.")
         }
         staged.push(path)
@@ -837,7 +858,17 @@ priv fn commit_plans(
 }
 
 /// Installs all plans or none of them. Backups of replaced files are kept after success.
+/// The temporary downloads referenced by every plan are removed afterwards.
 pub fn apply_batch(root: str, plans: [DownloadPlan], cancel: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let failure_msg = try {
+        install_batch(root, plans, cancel)?
+        ""
+    } catch { Fail { msg } => "$msg" }
+    discard_plan_downloads(plans)
+    if !failure_msg.is_empty() { fail failure(failure_msg) }
+}
+
+priv fn install_batch(root: str, plans: [DownloadPlan], cancel: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
     ensure_not_cancelled(cancel)?
     if plans.len() == 0 { fail failure("There are no files to install.") }
     let targets: Vec<str> = []
@@ -912,27 +943,39 @@ pub fn install_content(
     // M-6: for plugins, missing required dependencies join the SAME transaction
     // batch. All resolution/download happens before apply_batch, so a failure
     // leaves the plugins folder and registry untouched. The resolver appends
-    // dependency plans directly to this batch (no byte clones).
+    // dependency plans directly to this batch (file-backed, no in-memory bytes).
     let batch: Vec<DownloadPlan> = []
     batch.push(main_plan)
     let dependency_names = if kind == .Plugin {
         let required = required_dependency_refs(main_dependencies)
-        resolve_dependency_plans(
-            root,
-            required,
-            mut batch,
-            installed.view_of(),
-            records.view_of(),
-            minecraft_version,
-            loader,
-            cancel,
-        )?
+        try {
+            resolve_dependency_plans(
+                root,
+                required,
+                mut batch,
+                installed.view_of(),
+                records.view_of(),
+                minecraft_version,
+                loader,
+                cancel,
+            )?
+        } catch { Fail { msg } => {
+            discard_plan_downloads(batch.view_of())
+            fail failure(msg)
+        } }
     } else {
         Vec<str>.new()
     }
     let batch_bytes: u64 = 0
-    for plan in batch.view_of() { batch_bytes += plan.bytes.len() }
+    for plan in batch.view_of() {
+        let size = try { std.sys.Fs.stat(plan.staged_download.clone())?.len } catch { e => {
+            discard_plan_downloads(batch.view_of())
+            fail failure("Could not inspect the downloaded file: $e")
+        } }
+        batch_bytes += size
+    }
     if batch_bytes > MAX_BATCH_BYTES {
+        discard_plan_downloads(batch.view_of())
         fail failure("The plugin plus its required dependencies exceed the 1 GiB download safety limit; install them separately.")
     }
     apply_batch(root, batch.view_of(), cancel)?
@@ -1416,23 +1459,35 @@ pub fn update_many(server: str, record_ids: [str], minecraft_version: Option<str
     let plans: Vec<DownloadPlan> = []
     let total: u64 = 0
     for id in record_ids {
-        ensure_not_cancelled(cancel)?
-        let found = false
-        for record in records {
-            if record.id != id { continue }
-            found = true
-            if !record.managed { fail failure("'${record.project_title}' is not managed by BloodMC and cannot be updated automatically.") }
-            let .Some(project_id) = record.project_id.clone() else { fail failure("'${record.project_title}' has no Modrinth project ID.") }
-            let kind: ContentKind = if record.kind == "plugin" { .Plugin } else { .Datapack }
-            let resolved = resolve_download(root, project_id, kind, minecraft_version, loader, world_from_path(record.install_path), .Some(record.clone()), cancel)?
-            if resolved is .Some(next) {
-                total += next.plan.bytes.len()
-                if total > MAX_BATCH_BYTES { fail failure("The selected batch exceeds the 1 GiB download safety limit.") }
-                plans.push(next.plan)
+        try {
+            ensure_not_cancelled(cancel)?
+            let found = false
+            for record in records {
+                if record.id != id { continue }
+                found = true
+                if !record.managed { fail failure("'${record.project_title}' is not managed by BloodMC and cannot be updated automatically.") }
+                let .Some(project_id) = record.project_id.clone() else { fail failure("'${record.project_title}' has no Modrinth project ID.") }
+                let kind: ContentKind = if record.kind == "plugin" { .Plugin } else { .Datapack }
+                let resolved = resolve_download(root, project_id, kind, minecraft_version, loader, world_from_path(record.install_path), .Some(record.clone()), cancel)?
+                if resolved is .Some(next) {
+                    let size = try { std.sys.Fs.stat(next.plan.staged_download.clone())?.len } catch { e => {
+                        discard_file(next.plan.staged_download.clone())
+                        fail failure("Could not inspect the downloaded file: $e")
+                    } }
+                    total += size
+                    if total > MAX_BATCH_BYTES {
+                        discard_file(next.plan.staged_download.clone())
+                        fail failure("The selected batch exceeds the 1 GiB download safety limit.")
+                    }
+                    plans.push(next.plan)
+                }
+                break
             }
-            break
-        }
-        if !found { fail failure("Managed content record '$id' was not found.") }
+            if !found { fail failure("Managed content record '$id' was not found.") }
+        } catch { Fail { msg } => {
+            discard_plan_downloads(plans.view_of())
+            fail failure(msg)
+        } }
     }
     if plans.is_empty() { return 0 }
     apply_batch(root, plans.view_of(), cancel)?

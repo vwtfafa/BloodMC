@@ -36,7 +36,7 @@ priv fn collect(
         }
     }
     // While the Console page is open, keep tailing the log even with no request job pending.
-    let console_active = s.page == Page.Console && !s.console_directory.is_empty()
+    let console_active = s.page == Page.Console && !s.console_directory.is_empty() && !s.console_paused
     if console_active && !s.console_poll_inflight && !s.quitting {
         s.console_poll_inflight = true
         let _ = jobs.try_send(Job.ConsolePoll { directory: s.console_directory.clone(), source: s.console_source })

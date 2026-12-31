@@ -14,7 +14,7 @@ pub fn page_title(page: Page) -> str {
     match page {
         .Home => "Home"
         .Servers => "Servers"
-        .Content => "Plugins"
+        .Content => "Content"
         .Console => "Console"
         .Backups => "Backups"
         .Settings => "Settings"
@@ -24,12 +24,19 @@ pub fn page_title(page: Page) -> str {
 pub fn page_description(page: Page) -> str {
     match page {
         .Home => "Your servers and Minecraft setup at a glance."
-        .Servers => "Register and manage local Paper server profiles."
-        .Content => "Discover plugins and datapacks, and manage what is installed on your servers."
-        .Console => "Live process output will arrive with Minecraft Core."
-        .Backups => "ZIP snapshots, safe restore and automatic pre-restore copies."
-        .Settings => "Application and backend configuration."
+        .Servers => "Create a new Paper server or import an existing folder."
+        .Content => "Discover plugins and datapacks and manage what is installed."
+        .Console => "Start, stop and watch your server from one place."
+        .Backups => "ZIP snapshots, verified restores and automatic safety copies."
+        .Settings => "Java runtime, memory, JVM flags and application updates."
     }
+}
+
+/// The two setup paths on the Servers page.
+@derive(Copy, Eq)
+pub enum SetupTab {
+    Create
+    Import
 }
 
 @derive(Copy, Eq)
@@ -59,6 +66,7 @@ pub enum Job {
     ProcessStats { directory: str },
     /// IMP-28: local Server List Ping against the server's configured port.
     ServerPing { directory: str },
+    CopyText { text: str, lines: u64 },
     UpdatePaper { directory: str, version: str, build: u64, jar: str },
     AcceptEula { directory: str },
     Scan { directory: str },
@@ -100,6 +108,7 @@ pub enum Done {
     ConsoleLines { directory: str, source: LogSource, lines: Vec<str>, running: bool, exit_code: u64, now_ns: u64, error: str },
     ProcessStats { directory: str, managed: bool, pid: u32, ram_kb: u64, started_ns: u64, now_ns: u64, error: str },
     ServerPing { directory: str, online: bool, version_name: str, players_online: u64, players_max: u64, description: str, error: str },
+    ConsoleCopied { lines: u64, error: str },
     PaperUpdated { build: u64, metadata: Option<ServerMetadata>, error: str },
     Eula { error: str },
     Worlds { directory: str, level_name: str, worlds: Vec<str>, error: str },
@@ -124,6 +133,7 @@ pub enum Done {
 
 pub enum Msg {
     Nav { page: Page },
+    SetupTab { tab: SetupTab },
     CreateName { value: str },
     CreateDirectory { value: str },
     ImportName { value: str },
@@ -166,6 +176,13 @@ pub enum Msg {
     ConsoleRestart,
     ConsoleSend,
     ConsoleSource { source: LogSource },
+    ConsoleFilter { value: str },
+    ConsoleTogglePause,
+    ConsoleToggleAutoscroll,
+    ConsoleHistoryUp,
+    ConsoleHistoryDown,
+    ConsoleCopyAll,
+    ConsoleQuick { command: str },
     OpenConsoleFolder { logs: bool },
     ConfirmContentStop,
     Scan,
@@ -185,6 +202,7 @@ pub enum Msg {
     MemoryInput { value: str },
     ApplyMemory,
     ToggleAikar,
+    SetAikar { on: bool },
     ExtraArgsInput { value: str },
     ApplyExtraArgs,
     StopTimeoutInput { value: str },
@@ -193,6 +211,7 @@ pub enum Msg {
     RefreshBackups,
     BackupLabel { value: str },
     ToggleBackupSlim,
+    SetBackupSlim { slim: bool },
     CreateBackup,
     AskRestore { path: str, file_name: str },
     CancelRestore,
@@ -210,6 +229,7 @@ pub enum Msg {
 
 pub struct State {
     pub page: Page = Page.Home
+    pub setup_tab: SetupTab = SetupTab.Create
     pub connection: str = "Connecting…"
     pub online: bool = false
     pub detail: str = "Loading the server registry…"
@@ -302,6 +322,14 @@ pub struct State {
     /// IMP-28: countdown of console polls until the next auxiliary job.
     pub console_stats_tick: u64 = 0
     pub console_ping_tick: u64 = 0
+    /// IMP-12: console filter/pause/follow/history (view state only).
+    pub console_filter: str = ""
+    pub console_paused: bool = false
+    pub console_autoscroll: bool = true
+    /// Lines currently rendered in the output pane (frozen while follow is off).
+    pub console_shown_lines: Vec<str> = []
+    pub console_history: Vec<str> = []
+    pub console_history_pos: Option<u64> = .None
     /// Backups page (BMC-007).
     pub backups: Vec<BackupInfo> = []
     pub backups_server_id: Option<u64> = .None
@@ -389,6 +417,45 @@ pub fn console_slp_text(s: State) -> str {
         }
         .None => "",
     }
+}
+
+/// IMP-12: case-insensitive substring filter over the console ring; empty query keeps all lines.
+pub fn filter_console(lines: [str], query: str) -> Vec<str> {
+    let needle = lower(query.trim())
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        if needle.is_empty() || lower(lines[i]).contains(needle) {
+            out.push(lines[i].clone())
+        }
+    }
+    out
+}
+
+/// Joins console lines with newlines for the clipboard.
+pub fn join_console_lines(lines: [str]) -> str {
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0 { out = "$out\n" }
+        out = "$out${lines[i]}"
+    }
+    out
+}
+
+/// Records a sent console command in the bounded history (oldest first, max 50,
+/// duplicates moved to the end).
+pub fn remember_console_command(history: Vec<str>, command: str) -> Vec<str> {
+    let next: Vec<str> = []
+    for i in 0..history.len() {
+        if history[i] != command { next.push(history[i].clone()) }
+    }
+    next.push(command.clone())
+    if next.len() > 50 {
+        let trimmed: Vec<str> = []
+        let start = next.len() - 50
+        for i in start..next.len() { trimmed.push(next[i].clone()) }
+        return trimmed
+    }
+    next
 }
 
 /// Compares two console rings for newly arrived output. Exact element comparison

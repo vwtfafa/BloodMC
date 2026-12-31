@@ -413,6 +413,25 @@ pub fn send_command(mut m: ServerManager, directory: str, command: str) needs { 
     try { std.sys.IoChild.write_all(mut m.running[i].child, data)? } catch {
         _e => fail failure("Could not write to the server console (the process may have exited).")
     }
+    push_console_echo(mut m, directory, command)
+}
+
+/// IMP-12: adds a local `> command` echo line to the BloodMC console ring so the
+/// UI shows sent commands even before Paper logs anything.
+fn push_console_echo(mut m: ServerManager, directory: str, command: str) {
+    let key = canonical_key(directory)
+    match log_cursor_index(m.logs.view_of(), key) {
+        .Some(i) => {
+            m.logs[i].ring.push("> $command")
+            if m.logs[i].ring.len() > CONSOLE_RING_LINES {
+                let start = m.logs[i].ring.len() - CONSOLE_RING_LINES
+                let capped: Vec<str> = []
+                for j in start..m.logs[i].ring.len() { capped.push(m.logs[i].ring[j].clone()) }
+                m.logs[i].ring = capped
+            }
+        }
+        .None => {}
+    }
 }
 
 /// Graceful `stop` with a bounded wait (`timeout_s`, from AppSettings), then force-kill;

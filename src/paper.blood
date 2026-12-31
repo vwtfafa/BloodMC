@@ -167,17 +167,21 @@ pub fn check_download(build: PaperBuild) fails { Fail } {
 /// Downloads into a temporary file and checks size and SHA-256. Any failure removes the file.
 priv fn download_verified(build: PaperBuild, temp: str) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
     http_download(build.url, temp, 512 * 1024 * 1024)?
-    let bytes = try { std.sys.Fs.read(temp)? } catch { e => {
+    let size = try { std.sys.Fs.stat(temp)?.len } catch { e => {
         discard_file(temp)
-        fail failure("could not read downloaded file: $e")
+        fail failure("could not inspect downloaded file: $e")
     } }
     if build.size is .Some(expected) {
-        if bytes.len() != expected {
+        if size != expected {
             discard_file(temp)
-            fail failure("size mismatch: expected $expected bytes, got ${bytes.len()}")
+            fail failure("size mismatch: expected $expected bytes, got $size")
         }
     }
-    if sha256_hex(bytes.view_of()) != lower(build.sha256) {
+    let actual = try { hash_file_sha256(temp.clone())? } catch { Fail { msg } => {
+        discard_file(temp)
+        fail failure(msg)
+    } }
+    if actual != lower(build.sha256) {
         discard_file(temp)
         fail failure("SHA-256 verification failed; nothing was changed")
     }
