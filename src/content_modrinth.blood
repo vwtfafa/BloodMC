@@ -1,0 +1,315 @@
+namespace bloodmc
+
+// ---- Modrinth API, version matching and release comparison -----------------
+
+pub fn parse_search(text: str, kind: ContentKind) -> Vec<ModrinthProject> fails { Fail } {
+    let body = parse_json(text, "The Modrinth search response")?
+    let .Some(hits) = body.get_view("hits") else { fail failure("Modrinth search response did not contain project results.") }
+    let results: Vec<ModrinthProject> = []
+    let wanted = kind_name(kind)
+    for i in 0..hits.len() {
+        let .Some(hit) = hits.at_view(i) else { continue }
+        if !json_strings(hit, "all_project_types").contains(wanted) { continue }
+        let .Some(id) = json_str(hit, "project_id") else { continue }
+        let .Some(slug) = json_str(hit, "slug") else { continue }
+        let title: str = json_str(hit, "title") ?? slug.clone()
+        let description: str = json_str(hit, "description") ?? ""
+        results.push(ModrinthProject {
+            id: id.clone(),
+            slug: slug.clone(),
+            title,
+            description,
+            downloads: json_u64(hit, "downloads") ?? 0,
+            kind,
+        })
+    }
+    results
+}
+
+pub fn search_modrinth(query: str, kind: ContentKind) -> Vec<ModrinthProject> needs { std.sys.Process } fails { Fail } {
+    // Facets keep an empty/broad query on the right project type; without them the
+    // first 40 hits are mostly unrelated mods that the client-side type filter drops.
+    let facet = if kind == .Plugin { "[[\"project_type:plugin\"]]" } else { "[[\"project_type:datapack\"]]" }
+    let params = ["query=$query", "limit=40", "facets=$facet"]
+    let text = try { http_get("$MODRINTH_API/search", params)? } catch { Fail { msg } => fail failure("Modrinth search failed: $msg") }
+    parse_search(text, kind)?
+}
+
+/// Paper and its forks accept legacy Spigot and Bukkit plugins. Datapacks must be tagged
+/// `datapack`, so that a mod JAR can never end up in a world folder.
+pub fn loader_matches(kind: ContentKind, wanted: Option<str>, loaders: [str]) -> bool {
+    let tags: Vec<str> = []
+    for loader in loaders { tags.push(lower(loader)) }
+    let accepted: Vec<str> = []
+    if kind == .Datapack {
+        accepted.push("datapack")
+    } else {
+        let name: str = match wanted { .Some(w) => lower(w), .None => "" }
+        let list: Vec<str> = if name == "" { "paper spigot bukkit purpur folia".split(" ").clone() }
+            else if name == "paper" { "paper spigot bukkit".split(" ").clone() }
+            else if name == "purpur" { "purpur paper spigot bukkit".split(" ").clone() }
+            else if name == "spigot" { "spigot bukkit".split(" ").clone() }
+            else { "$name".split(" ").clone() }
+        for entry in list { accepted.push("$entry") }
+    }
+    for entry in accepted {
+        if tags.contains(entry) { return true }
+    }
+    false
+}
+
+/// Index of the newest compatible stable release (Modrinth lists newest first).
+pub fn find_compatible_version(versions: std.json.Value, minecraft_version: Option<str>, loader: Option<str>, kind: ContentKind) -> Option<u64> {
+    find_version_matching(versions, minecraft_version, true, loader, kind)
+}
+
+/// Latest release for the loader even when no version explicitly lists the
+/// server's Minecraft version (IMP-15 compatibility fallback).
+pub fn find_compatible_version_fallback(versions: std.json.Value, loader: Option<str>, kind: ContentKind) -> Option<u64> {
+    find_version_matching(versions, .None, false, loader, kind)
+}
+
+pub fn compat_warning_text(minecraft_version: Option<str>) -> str {
+    match minecraft_version {
+        .Some(version) => "Latest loader-compatible version is not explicitly marked for Minecraft $version.",
+        .None => "Latest loader-compatible version is not explicitly marked for the selected Minecraft version.",
+    }
+}
+
+priv fn find_version_matching(versions: std.json.Value, minecraft_version: Option<str>, require_game: bool, loader: Option<str>, kind: ContentKind) -> Option<u64> {
+    for i in 0..versions.len() {
+        let .Some(version) = versions.at_view(i) else { continue }
+        let release = match json_str(version, "version_type") {
+            .Some(t) => lower(t) == "release"
+            .None => false
+        }
+        let game_ok = if !require_game {
+            true
+        } else {
+            match minecraft_version {
+                .Some(wanted) => json_strings(version, "game_versions").contains(wanted)
+                .None => true
+            }
+        }
+        let loaders = json_strings(version, "loaders")
+        let files_ok = match version.get_view("files") {
+            .Some(files) => files.is_array() && choose_version_file(files, kind).is_some()
+            .None => false
+        }
+        if release && game_ok && loader_matches(kind, loader, loaders.view_of()) && files_ok { return .Some(i) }
+    }
+    .None
+}
+
+priv fn modrinth_json(url: str, what: str) -> std.json.Value needs { std.sys.Process } fails { Fail } {
+    let text = try { http_get(url, [])? } catch { Fail { msg } => fail failure("$what: $msg") }
+    parse_json(text, "The Modrinth response")?
+}
+
+priv fn is_alphanumeric(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { return false }
+    }
+    !text.is_empty()
+}
+
+priv fn safe_content_name(name: str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains(":")
+}
+
+priv fn excluded_artifact(name: str) -> bool {
+    let lower_name = lower(name)
+    lower_name.ends_with("-sources.jar") || lower_name.ends_with("-javadoc.jar")
+        || lower_name.ends_with("-tests.jar") || lower_name.ends_with("-sources.zip")
+        || lower_name.ends_with("-dev.jar")
+}
+
+/// Index of the installable version file (IMP-15): documentation and test
+/// artifacts are skipped, the primary file wins, otherwise the first usable
+/// `.jar` (plugins) or `.zip` (datapacks).
+pub fn choose_version_file(files: std.json.Value, kind: ContentKind) -> Option<u64> {
+    let first: Option<u64> = .None
+    for i in 0..files.len() {
+        let .Some(file) = files.at_view(i) else { continue }
+        let .Some(filename) = json_str(file, "filename") else { continue }
+        if excluded_artifact(filename.clone()) { continue }
+        let lower_name = lower(filename)
+        let usable = match kind {
+            .Plugin => lower_name.ends_with(".jar")
+            .Datapack => lower_name.ends_with(".zip")
+        }
+        if !usable { continue }
+        if file.get_view("primary") is .Some(flag) {
+            if flag.as_bool() ?? false { return .Some(i) }
+        }
+        if first.is_none() { first = .Some(i) }
+    }
+    first
+}
+
+/// True when the latest release is newer than the installed record (IMP-15).
+/// Publish dates are compared lexically as ISO-8601 UTC strings; when either
+/// side has no date the version numbers are compared instead.
+pub fn is_newer_release(installed_published: Option<str>, installed_version: Option<str>, latest_published: Option<str>, latest_version: str) -> bool {
+    match installed_published {
+        .Some(old_date) => match latest_published {
+            .Some(new_date) => new_date > old_date
+            .None => compare_versions(latest_version, installed_version ?? "") == Ordering.Greater
+        }
+        .None => compare_versions(latest_version, installed_version ?? "") == Ordering.Greater
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M-7: downgrade-safe update comparison
+// ---------------------------------------------------------------------------
+
+const MICROS_PER_SECOND: u64 = 1_000_000
+const SECONDS_PER_DAY: u64 = 86_400
+
+priv fn iso_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Parses `count` decimal digits starting at `start`, or `.None` when the
+/// slice is shorter or contains a non-digit.
+priv fn digit_run(text: str, start: u64, count: u64) -> Option<u64> {
+    if start + count > text.len() { return .None }
+    let value: u64 = 0
+    for k in 0..count {
+        let c = text.byte(start + k).to_u64()
+        if c < 48 || c > 57 { return .None }
+        value = value * 10 + (c - 48)
+    }
+    .Some(value)
+}
+
+/// Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
+/// Modrinth timestamps are modern dates, so every intermediate stays positive.
+priv fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
+    let y: u64 = if month <= 2 { year - 1 } else { year }
+    let era = y / 400
+    let yoe = y - era * 400
+    let shifted_month = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * shifted_month + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146_097 + doe - 719_468
+}
+
+/// Comparable UTC instant (microseconds since the Unix epoch) of an RFC 3339
+/// timestamp. Handles the trailing `Z` and `±HH:MM` offsets; a missing zone is
+/// read as UTC. Returns `.None` for malformed input so callers stay conservative.
+pub fn published_at_micros(raw: str) -> Option<u64> {
+    let text = raw.trim()
+    if text.len() < 19 { return .None }
+    let .Some(year) = digit_run(text, 0, 4) else { return .None }
+    if text.byte(4) != '-' || text.byte(7) != '-' || text.byte(10) != 'T' { return .None }
+    let .Some(month) = digit_run(text, 5, 2) else { return .None }
+    let .Some(day) = digit_run(text, 8, 2) else { return .None }
+    if text.byte(13) != ':' || text.byte(16) != ':' { return .None }
+    let .Some(hour) = digit_run(text, 11, 2) else { return .None }
+    let .Some(minute) = digit_run(text, 14, 2) else { return .None }
+    let .Some(second) = digit_run(text, 17, 2) else { return .None }
+    if year < 1970 || month < 1 || month > 12 || day < 1 || day > 31
+        || hour > 23 || minute > 59 || second > 60 {
+        return .None
+    }
+    let pos: u64 = 19
+    let frac: u64 = 0
+    let frac_digits: u64 = 0
+    if pos < text.len() && text.byte(pos) == '.' {
+        pos += 1
+        while pos < text.len() {
+            let c = text.byte(pos)
+            if !iso_digit(c) { break }
+            let d = c.to_u64() - 48
+            // Keep the first six fractional digits (microsecond precision).
+            if frac_digits < 6 {
+                frac = frac * 10 + d
+                frac_digits += 1
+            }
+            pos += 1
+        }
+        while frac_digits < 6 {
+            frac *= 10
+            frac_digits += 1
+        }
+    }
+    // East-positive offset: `+HH:MM` means local = UTC + offset (subtract),
+    // `-HH:MM` means local = UTC - offset (add back).
+    let offset_mag: u64 = 0
+    let offset_add: bool = false
+    if pos < text.len() {
+        let z = text.byte(pos)
+        if z == 'Z' || z == 'z' {
+            pos += 1
+        } else if z == '+' || z == '-' {
+            offset_add = z == '-'
+            let .Some(offset_hour) = digit_run(text, pos + 1, 2) else { return .None }
+            if text.byte(pos + 3) != ':' { return .None }
+            let .Some(offset_minute) = digit_run(text, pos + 4, 2) else { return .None }
+            if offset_hour > 23 || offset_minute > 59 { return .None }
+            offset_mag = offset_hour * 3600 + offset_minute * 60
+            pos += 6
+        } else {
+            return .None
+        }
+    }
+    if pos != text.len() { return .None }
+    let days = days_from_civil(year, month, day)
+    let local_seconds = days * SECONDS_PER_DAY + hour * 3600 + minute * 60 + second
+    let utc_seconds = if offset_add {
+        local_seconds + offset_mag
+    } else {
+        if local_seconds < offset_mag { return .None }
+        local_seconds - offset_mag
+    }
+    .Some(utc_seconds * MICROS_PER_SECOND + frac)
+}
+
+/// Strict chronological comparison of two ISO timestamps. Returns false when
+/// either value is malformed, so an uncertain date never raises an update mark.
+pub fn published_at_newer(candidate: str, installed: str) -> bool {
+    let .Some(candidate_micros) = published_at_micros(candidate) else { return false }
+    let .Some(installed_micros) = published_at_micros(installed) else { return false }
+    candidate_micros > installed_micros
+}
+
+/// Finds a version by its Modrinth `id` in the FULL version listing (the
+/// compatible-only index is not enough: a newer installed beta may be excluded
+/// from the stable candidate filter) and returns its `date_published`.
+pub fn version_date_for_id(versions: std.json.Value, version_id: str) -> Option<str> {
+    if version_id.is_empty() { return .None }
+    for i in 0..versions.len() {
+        let .Some(version) = versions.at_view(i) else { continue }
+        let id: str = json_str(version, "id") ?? ""
+        if id == version_id { return json_str(version, "date_published") }
+    }
+    .None
+}
+
+/// Pure M-7 decision: is the chosen compatible candidate genuinely newer than
+/// the installed release? Publication dates are authoritative. When the
+/// installed version is absent from the listing (deleted/yanked) or a date is
+/// missing, a numeric version bump is required. A different id alone (the old
+/// behaviour) is never enough, so a newer installed beta is not "updated" to an
+/// older stable release.
+pub fn candidate_is_update(
+    candidate_id: str,
+    candidate_date: Option<str>,
+    candidate_number: str,
+    installed_id: str,
+    installed_date: Option<str>,
+    installed_number: Option<str>,
+) -> bool {
+    if !candidate_id.is_empty() && candidate_id == installed_id { return false }
+    let candidate_stamp: str = candidate_date ?? ""
+    let installed_stamp: str = installed_date ?? ""
+    if !candidate_stamp.is_empty() && !installed_stamp.is_empty() {
+        return published_at_newer(candidate_stamp, installed_stamp)
+    }
+    // Conservative fallback for a missing installed release/date: only an
+    // unambiguous numeric bump counts; anything else stays unmarked.
+    let .Some(number) = installed_number else { return false }
+    if number.trim().is_empty() { return false }
+    compare_versions(candidate_number, number) == Ordering.Greater
+}
