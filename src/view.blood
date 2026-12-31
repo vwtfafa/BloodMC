@@ -763,9 +763,61 @@ priv fn backups_page(s: State, mut v: ui.View<Msg>) {
                 v.button_styled("create", if s.backups_loading { "Working..." } else { "Create backup" }, primary, Msg.CreateBackup)
                 let secondary = quiet(mut v)
                 v.button_styled("refresh", "Refresh list", secondary, Msg.RefreshBackups)
+                let folder = quiet(mut v)
+                v.button_styled("folder", "Open backup folder", folder, Msg.OpenBackupFolder)
+            }
+            v.row("profile-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let profile_style = if s.backup_slim { green(mut v) } else { quiet(mut v) }
+                v.button_styled(
+                    "profile",
+                    if s.backup_slim {
+                        "Profile: Standard (slim) - skip libraries, cache, versions, .paper, logs/*.gz"
+                    } else {
+                        "Profile: Full - every file (larger archive and more RAM)"
+                    },
+                    profile_style,
+                    Msg.ToggleBackupSlim,
+                )
+            }
+            if s.backup_estimate_files > 0 {
+                para(
+                    mut v,
+                    "estimate",
+                    "Estimated input: ${backup_size_label(s.backup_estimate_bytes)} in ${s.backup_estimate_files} file(s). Backups are compressed in memory, so peak RAM is about 2x the input size.",
+                    0xa6a9ba,
+                    12.0,
+                    100,
+                )
+            }
+            if s.backup_estimate_bytes >= BACKUP_RAM_WARN_BYTES {
+                let warn = surface(mut v, 0x3a2c17, 0x8a6420)
+                v.col("ram-warning", card(warn, 12.0, 6.0)) { mut v =>
+                    para(
+                        mut v,
+                        "text",
+                        "Large backup warning: about ${backup_size_label(s.backup_estimate_bytes)} would be archived; this can use more than 8 GB of RAM. Consider the Standard profile or stopping before a Full backup.",
+                        0xffe0a8,
+                        13.0,
+                        100,
+                    )
+                }
             }
             if !s.backups_message.is_empty() {
                 para(mut v, "message", s.backups_message, 0xe3a9b5, 13.0, 100)
+            }
+        }
+
+        if !s.delete_backup_path.is_empty() {
+            let warn = surface(mut v, 0x2a1720, 0x7a2738)
+            v.col("delete-confirm", card(warn, 16.0, 12.0)) { mut v =>
+                label(mut v, "title", "Confirm delete", 0xffd5dc, 16.0)
+                para(mut v, "text", "Delete the backup \"${s.delete_backup_name}\" permanently? This cannot be undone.", 0xe7c3cb, 13.0, 100)
+                v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                    let danger = accent(mut v)
+                    v.button_styled("confirm-delete", if s.backups_loading { "Deleting..." } else { "Delete backup" }, danger, Msg.ConfirmDeleteBackup)
+                    let secondary = quiet(mut v)
+                    v.button_styled("cancel-delete", "Cancel", secondary, Msg.CancelDeleteBackup)
+                }
             }
         }
 
@@ -801,6 +853,16 @@ priv fn backups_page(s: State, mut v: ui.View<Msg>) {
                         v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
                             let danger = accent(mut v)
                             v.button_styled("restore", "Restore this backup", danger, Msg.AskRestore {
+                                path: s.backups[i].path.clone(),
+                                file_name: s.backups[i].file_name.clone(),
+                            })
+                            let verify = green(mut v)
+                            v.button_styled("verify", "Verify", verify, Msg.VerifyBackup {
+                                path: s.backups[i].path.clone(),
+                                file_name: s.backups[i].file_name.clone(),
+                            })
+                            let remove = quiet(mut v)
+                            v.button_styled("delete", "Delete", remove, Msg.AskDeleteBackup {
                                 path: s.backups[i].path.clone(),
                                 file_name: s.backups[i].file_name.clone(),
                             })

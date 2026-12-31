@@ -17,6 +17,16 @@ namespace bloodmc
 const ZIP_ENTRY_LIMIT: u64 = 1_000_000
 const ZIP_BYTE_LIMIT: u64 = 8_000_000_000_000
 
+/// Warn before starting a very large archive (the zip package keeps the
+/// uncompressed input and output in memory, so peak use is roughly 2x).
+pub const BACKUP_RAM_WARN_BYTES: u64 = 4_294_967_296
+
+/// Which files a backup includes: `slim` skips regenerable server folders
+/// (`libraries`, `cache`, `versions`, `.paper`, old compressed logs).
+pub struct BackupProfile {
+    pub slim: bool
+}
+
 /// One backup archive as shown in the Backups page.
 pub struct BackupInfo {
     pub file_name: str
@@ -24,6 +34,12 @@ pub struct BackupInfo {
     pub size: u64
     /// Unix epoch seconds (from the file modification time when listing).
     pub created_unix: i64
+}
+
+/// Result of validating an archive without extracting it (IMP-18).
+pub struct BackupVerify {
+    pub entries: u64
+    pub uncompressed: u64
 }
 
 /// `<data_dir>/backups`, the shared root of every server's backup folder.
@@ -158,6 +174,19 @@ pub fn backup_folder_name(id: u64, name: str) -> str {
     "$base-$id"
 }
 
+/// Human-readable byte size used by backup UI messages and tests.
+pub fn backup_size_label(size: u64) -> str {
+    if size >= 1_073_741_824 {
+        "${size / 1_073_741_824} GB"
+    } else if size >= 1_048_576 {
+        "${size / 1_048_576} MB"
+    } else if size >= 1024 {
+        "${size / 1024} KB"
+    } else {
+        "$size B"
+    }
+}
+
 /// Sanitizes a user supplied backup label; `""` means "no label segment".
 priv fn clean_label(label: str) -> str {
     let trimmed = "${label.trim()}"
@@ -190,6 +219,29 @@ priv fn excluded_backup_file(name: str) -> bool {
         || n.ends_with(".bloodmc-update")
         || n.contains(".bloodmc-backup-")
         || n.starts_with(".bloodmc-restore-")
+}
+
+/// Pure exclusion rule shared by the file walker and the size estimate.
+/// `slim` additionally skips the regenerable Paper/runtime folders.
+pub fn is_excluded_rel(rel: str, slim: bool) -> bool {
+    let n = lower(rel.replace("\\", "/"))
+    let parts = n.split("/")
+    let first = if parts.len() > 0 { parts[0].clone() } else { n.clone() }
+    if excluded_top_dir(first.clone()) { return true }
+    for part in parts {
+        if excluded_backup_file(part.clone()) || part.starts_with(".bloodmc-restore-") || part.contains(".bloodmc-backup-") {
+            return true
+        }
+    }
+    if slim {
+        if first == "libraries" || first == "cache" || first == "versions" || first == ".paper" {
+            return true
+        }
+        if first == "logs" && n.ends_with(".gz") {
+            return true
+        }
+    }
+    false
 }
 
 /// True when `child` is exactly `dir` or below it (slash-normalized,
@@ -235,6 +287,7 @@ priv fn collect_backup_files(
     root_key: str,
     backup_key: str,
     target_key: str,
+    slim: bool,
     mut files: Vec<BackupFile>,
     cancel: std.sync.Atomic<bool>,
 ) needs { std.sys.Fs } fails { Fail } {
@@ -257,24 +310,41 @@ priv fn collect_backup_files(
             continue
         }
         if entry.kind == std.sys.FileKind.Dir {
-            if rel_prefix.is_empty() && excluded_top_dir(name) {
-                continue
-            }
-            if name.contains(".bloodmc-backup-") {
+            if is_excluded_rel(rel.clone(), slim) {
                 continue
             }
             if backup_key != root_key && child_key == backup_key {
                 continue
             }
-            collect_backup_files(abs, rel, root_key, backup_key, target_key, mut files, cancel)?
+            collect_backup_files(abs, rel, root_key, backup_key, target_key, slim, mut files, cancel)?
         } else if entry.kind == std.sys.FileKind.File {
-            if excluded_backup_file(name) {
+            if is_excluded_rel(rel.clone(), slim) {
                 continue
             }
             files.push(BackupFile { abs, rel })
         }
         // Symlinks and other special entries are deliberately not followed.
     }
+}
+
+/// Sums the input file sizes for the Backups page warning before a backup
+/// starts. Returns `(bytes, files)`; unreadable folders yield `(0, 0)`.
+pub fn estimate_backup_input(server_dir: str, profile: BackupProfile, cancel: std.sync.Atomic<bool>) -> (u64, u64) needs { std.sys.Fs } fails { Fail } {
+    let root = open_root(server_dir)?
+    let root_key = path_cmp_key(root)
+    let files: Vec<BackupFile> = []
+    collect_backup_files(root, "", root_key, root_key, "", profile.slim, mut files, cancel)?
+    let bytes: u64 = 0
+    let count: u64 = 0
+    for item in files {
+        ensure_not_cancelled(cancel)?
+        count += 1
+        match backup_stat(item.abs) {
+            .Some(st) => bytes += st.len,
+            .None => {}
+        }
+    }
+    (bytes, count)
 }
 
 /// Picks stored (uncompressed) entries for formats that are already compressed.
@@ -346,6 +416,7 @@ pub fn create_backup(
     server_dir: str,
     backup_root: str,
     label: str,
+    profile: BackupProfile,
     cancel: std.sync.Atomic<bool>,
 ) -> BackupInfo needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Fail } {
     ensure_not_cancelled(cancel)?
@@ -377,7 +448,7 @@ pub fn create_backup(
     let target_key = path_cmp_key(target)
 
     let files: Vec<BackupFile> = []
-    collect_backup_files(root, "", root_key, backup_key, target_key, mut files, cancel)?
+    collect_backup_files(root, "", root_key, backup_key, target_key, profile.slim, mut files, cancel)?
 
     let archive = zip.Archive.new()
     for item in files {
@@ -416,6 +487,108 @@ pub fn create_backup(
         size,
         created_unix: stamp / 1_000_000_000,
     }
+}
+
+/// True for the automatic undo copies created before every restore.
+pub fn is_pre_restore_name(file_name: str) -> bool {
+    lower(file_name).contains("-pre-restore-")
+}
+
+/// Computes which archives rotation removes: newest first, keeping `keep`
+/// regular backups and up to twice as many automatic pre-restore copies.
+/// Pure so the policy can be unit-tested without touching the file system.
+pub fn rotation_deletions(mut infos: Vec<BackupInfo>, keep: u64) -> Vec<str> {
+    infos.sort_by { a, b => compare_backups(a, b) }
+    let regular_keep = if keep == 0 { 1u64 } else { keep }
+    let pre_keep = regular_keep * 2
+    let regular_seen: u64 = 0
+    let pre_seen: u64 = 0
+    let out: Vec<str> = []
+    for info in infos {
+        if is_pre_restore_name(info.file_name.clone()) {
+            pre_seen += 1
+            if pre_seen > pre_keep {
+                out.push(info.path.clone())
+            }
+        } else {
+            regular_seen += 1
+            if regular_seen > regular_keep {
+                out.push(info.path.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Applies rotation to `backup_root` after a successful create. Deleting old
+/// snapshots is best-effort: failures are skipped and never fail the backup.
+pub fn rotate_backups(backup_root: str, keep: u64) -> Vec<str> needs { std.sys.Fs } {
+    let infos = list_backups(backup_root)
+    let doomed = rotation_deletions(mut infos, keep)
+    let removed: Vec<str> = []
+    for path in doomed {
+        if is_file(path.clone()) {
+            try {
+                std.sys.Fs.remove(path.clone())?
+                removed.push(path.clone())
+            } catch {
+                _e => {}
+            }
+        }
+    }
+    removed
+}
+
+/// Deletes one archive strictly inside the managed backup folder. The folder
+/// itself, traversal paths and non-ZIP files are rejected.
+pub fn delete_backup(backup_root: str, backup_path: str) -> str needs { std.sys.Fs } fails { Fail } {
+    ensure_backup_within_folder(backup_root, backup_path)?
+    if canonical_key(backup_root) == canonical_key(backup_path) {
+        fail failure("The backup folder itself cannot be deleted as a backup.")
+    }
+    let leaf = leaf_name(backup_path)
+    if !lower(leaf.clone()).ends_with(".zip") {
+        fail failure("Only .zip backup archives can be deleted.")
+    }
+    if !is_file(backup_path) {
+        fail failure("The backup archive no longer exists: $leaf")
+    }
+    try {
+        std.sys.Fs.remove(backup_path.clone())?
+    } catch {
+        e => fail failure("Could not delete the backup '$leaf': $e")
+    }
+    leaf
+}
+
+/// Opens a backup archive and decompresses every entry without writing
+/// anything to disk. Throws a readable error for corrupted or truncated ZIPs.
+pub fn verify_backup(backup_path: str) -> BackupVerify needs { std.sys.Fs } fails { Fail } {
+    if !is_file(backup_path) {
+        fail failure("The backup archive does not exist: $backup_path")
+    }
+    let bytes = try {
+        std.sys.Fs.read(backup_path)?
+    } catch {
+        e => fail failure("Could not read the backup archive: $e")
+    }
+    let options = relaxed_zip_options()
+    let parsed = try {
+        zip.Archive.from_bytes_with(bytes.view_of(), options)?
+    } catch {
+        e => fail failure("The backup archive is corrupted or truncated: $e")
+    }
+    let entries = parsed.entries()
+    let uncompressed: u64 = 0
+    for i in 0..entries.len() {
+        let data = try {
+            zip.Archive.bytes_at(parsed, i, options)?
+        } catch {
+            e => fail failure("Entry '${entries[i].path}' is corrupted: $e")
+        }
+        uncompressed += data.len()
+    }
+    BackupVerify { entries: entries.len(), uncompressed }
 }
 
 // ---------------------------------------------------------------------------
@@ -688,7 +861,7 @@ pub fn restore_backup(
     }
 
     // Mandatory undo point, created before the server directory is touched.
-    let pre = create_backup(root, backup_folder, "pre-restore", cancel)?
+    let pre = create_backup(root, backup_folder, "pre-restore", BackupProfile { slim: false }, cancel)?
 
     let stamp = unix_nanos()
     let wanted_staging = std.path.join(root, ".bloodmc-restore-$stamp")
