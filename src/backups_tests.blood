@@ -126,7 +126,7 @@ test "backup create, list and restore round trip on disk" {
         assert list_backups(folder).len() == 0
 
         let cancel = std.sync.Atomic.new<bool>(false)
-        let info = create_backup(srv, folder, "manual", cancel)?
+        let info = create_backup(srv, folder, "manual", BackupProfile { slim: false }, cancel)?
         assert is_file(info.path)
         assert info.file_name.contains("-manual-")
         assert info.file_name.ends_with(".zip")
@@ -259,7 +259,7 @@ test "cancelled backup and restore leave no artifacts" {
         backup_write(std.path.join(srv, "server.properties"), "level-name=world\n")?
 
         let cancel = std.sync.Atomic.new<bool>(false)
-        let good = create_backup(srv, folder, "manual", cancel)?
+        let good = create_backup(srv, folder, "manual", BackupProfile { slim: false }, cancel)?
         assert is_file(good.path)
 
         let flag = std.sync.Atomic.new<bool>(false)
@@ -268,7 +268,7 @@ test "cancelled backup and restore leave no artifacts" {
         assert cancelled(flag)
 
         let backup_problem = try {
-            let _ = create_backup(srv, folder, "manual", flag)?
+            let _ = create_backup(srv, folder, "manual", BackupProfile { slim: false }, flag)?
             ""
         } catch {
             Fail { msg } => msg
@@ -289,5 +289,159 @@ test "cancelled backup and restore leave no artifacts" {
         }
         assert !added_restore
         assert list_backups(folder).len() == 1
+    }
+}
+
+test "IMP-18 exclusion profile, rotation policy and size labels are pure" {
+    assert is_excluded_rel(".bloodmc/settings.json", false)
+    assert is_excluded_rel(".bloodmc-restore-1/tmp", false)
+    assert is_excluded_rel("plugins/x.bloodmc-download", false)
+    assert is_excluded_rel("x.bloodmc-backup-1-0", false)
+    assert !is_excluded_rel("world/region/r.0.0.mca", true)
+    assert !is_excluded_rel("plugins/MyPlugin.jar", true)
+    assert !is_excluded_rel("logs/latest.log", true)
+    assert !is_excluded_rel("bluemap/web/tiles/0.dat", true)
+    assert is_excluded_rel("libraries/net/paper.jar", true)
+    assert is_excluded_rel("cache/patched.dat", true)
+    assert is_excluded_rel("versions/1.21.11/paper.jar", true)
+    assert is_excluded_rel(".paper/versions.list", true)
+    assert is_excluded_rel("logs/2026-01-01-1.log.gz", true)
+    assert !is_excluded_rel("libraries/net/paper.jar", false)
+    assert !is_excluded_rel("cache/patched.dat", false)
+    assert !is_excluded_rel("versions/1.21.11/paper.jar", false)
+    assert !is_excluded_rel(".paper/versions.list", false)
+    assert !is_excluded_rel("logs/2026-01-01-1.log.gz", false)
+
+    let infos: Vec<BackupInfo> = []
+    for i in 0..12u64 {
+        let stamp: i64 = 100 + i.to_i64()
+        infos.push(BackupInfo {
+            file_name: "srv-manual-$i.zip",
+            path: "/b/srv-manual-$i.zip",
+            size: 1,
+            created_unix: stamp,
+        })
+    }
+    let deleted = rotation_deletions(mut infos, 10)
+    assert deleted.len() == 2
+    assert deleted.contains("/b/srv-manual-0.zip")
+    assert deleted.contains("/b/srv-manual-1.zip")
+
+    // Pre-restore copies rotate separately with a doubled allowance.
+    let mixed: Vec<BackupInfo> = []
+    for i in 0..4u64 {
+        let stamp: i64 = 200 + i.to_i64()
+        mixed.push(BackupInfo {
+            file_name: "srv-pre-restore-$i.zip",
+            path: "/b/pre-$i.zip",
+            size: 1,
+            created_unix: stamp,
+        })
+    }
+    for i in 0..3u64 {
+        let stamp: i64 = 300 + i.to_i64()
+        mixed.push(BackupInfo {
+            file_name: "srv-manual-$i.zip",
+            path: "/b/manual-$i.zip",
+            size: 1,
+            created_unix: stamp,
+        })
+    }
+    let mixed_deleted = rotation_deletions(mut mixed, 1)
+    assert mixed_deleted.len() == 4
+    assert mixed_deleted.contains("/b/pre-0.zip")
+    assert mixed_deleted.contains("/b/pre-1.zip")
+    assert mixed_deleted.contains("/b/manual-0.zip")
+    assert mixed_deleted.contains("/b/manual-1.zip")
+    assert !mixed_deleted.contains("/b/pre-2.zip")
+    assert !mixed_deleted.contains("/b/manual-2.zip")
+
+    assert backup_size_label(512) == "512 B"
+    assert backup_size_label(2048) == "2 KB"
+    assert backup_size_label(3_145_728) == "3 MB"
+    assert backup_size_label(4_294_967_296) == "4 GB"
+    assert BACKUP_RAM_WARN_BYTES == 4_294_967_296
+}
+
+test "IMP-18 slim backup, verify, rotation and delete containment on disk" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test } {
+        let base = "imp18"
+        discard_tree(base)
+        let srv = std.path.join(base, "srv")
+        let folder = std.path.join(base, "backups")
+        std.sys.Fs.make_dir_all(std.path.join(srv, "world"))?
+        std.sys.Fs.make_dir_all(std.path.join(srv, "plugins"))?
+        std.sys.Fs.make_dir_all(std.path.join(srv, "logs"))?
+        std.sys.Fs.make_dir_all(std.path.join(srv, "libraries/net"))?
+        std.sys.Fs.make_dir_all(std.path.join(srv, "cache"))?
+        std.sys.Fs.make_dir_all(std.path.join(srv, "versions/1.21"))?
+        std.sys.Fs.make_dir_all(std.path.join(srv, ".paper"))?
+        backup_write(std.path.join(srv, "world/level.dat"), "LEVEL")?
+        backup_write(std.path.join(srv, "plugins/P.jar"), "JAR")?
+        backup_write(std.path.join(srv, "logs/latest.log"), "LOG")?
+        backup_write(std.path.join(srv, "logs/old.log.gz"), "GZ")?
+        backup_write(std.path.join(srv, "libraries/net/paper.jar"), "LIB")?
+        backup_write(std.path.join(srv, "cache/cache.dat"), "CACHE")?
+        backup_write(std.path.join(srv, "versions/1.21/paper.jar"), "VER")?
+        backup_write(std.path.join(srv, ".paper/list"), "PAPER")?
+
+        let cancel = std.sync.Atomic.new<bool>(false)
+        let slim = create_backup(srv, folder, "manual", BackupProfile { slim: true }, cancel)?
+        assert is_file(slim.path.clone())
+
+        let verified = verify_backup(slim.path.clone())?
+        assert verified.entries == 3
+        assert verified.uncompressed > 0
+
+        let bytes = std.sys.Fs.read(slim.path.clone())?
+        let options = relaxed_zip_options()
+        let parsed = zip.Archive.from_bytes_with(bytes.view_of(), options)?
+        let entries = parsed.entries()
+        assert entries.len() == 3
+        for i in 0..entries.len() {
+            let path = entries[i].path.clone()
+            assert !path.starts_with("libraries/")
+            assert !path.starts_with("cache/")
+            assert !path.starts_with("versions/")
+            assert !path.starts_with(".paper/")
+            assert path != "logs/old.log.gz"
+        }
+
+        let full = create_backup(srv, folder, "manual", BackupProfile { slim: false }, cancel)?
+        let full_verified = verify_backup(full.path.clone())?
+        assert full_verified.entries == 8
+
+        backup_write(std.path.join(folder, "broken.zip"), "not a zip")?
+        let broken_problem = try {
+            let _ = verify_backup(std.path.join(folder, "broken.zip"))?
+            ""
+        } catch {
+            Fail { msg } => msg
+        }
+        assert !broken_problem.is_empty()
+        discard_file(std.path.join(folder, "broken.zip"))
+
+        // Rotation keeps one regular archive.
+        let _ = create_backup(srv, folder, "manual", BackupProfile { slim: true }, cancel)?
+        let removed = rotate_backups(folder, 1)
+        assert removed.len() >= 1
+        assert list_backups(folder).len() == 1
+
+        // Delete must not escape the managed folder.
+        let outside = std.path.join(base, "outside.zip")
+        backup_write(outside.clone(), "OUTSIDE")?
+        let escape_problem = try {
+            let _ = delete_backup(folder, outside.clone())?
+            ""
+        } catch {
+            Fail { msg } => msg
+        }
+        assert !escape_problem.is_empty()
+        assert is_file(outside.clone())
+
+        let remaining = list_backups(folder)
+        let leaf = delete_backup(folder, remaining[0].path.clone())?
+        assert leaf == remaining[0].file_name
+        assert list_backups(folder).len() == 0
     }
 }

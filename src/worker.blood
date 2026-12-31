@@ -1,5 +1,32 @@
 namespace bloodmc
 
+/// Opens a folder in the desktop file manager; the launcher process is
+/// detached and its exit code is ignored (Explorer often exits with 1).
+priv fn open_folder(folder: str) needs { std.sys.Process } fails { Fail } {
+    let program = if std.os.target() is .Windows { "explorer.exe" } else { "xdg-open" }
+    let cmd = std.sys.command(program)
+    cmd.args.push(folder.clone())
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    let child = try {
+        std.sys.spawn_io(cmd, options)?
+    } catch { _e => fail failure("Could not start the file manager for '$folder'.") }
+    match std.sys.IoChild.detach(move child) {
+        .Ok { value: _ } => {}
+        .Err { error } => {
+            let std.sys.IoDetachError { child: orphan, error: _ } = move error
+            std.sys.IoChild.abort(move orphan)
+            fail failure("Could not open the backup folder '$folder'.")
+        }
+    }
+}
+
 /// Creates `folder` if needed and verifies that a file can be written and removed there.
 /// Every failure (missing permissions, read-only media, ...) yields `false`.
 pub fn probe_writable(folder: str) -> bool needs { std.sys.Fs } {
@@ -282,20 +309,70 @@ pub fn run_job(
                 .None => .SettingsSaved { path: "", major: 0, source: "", java_error, error: "" }
             }
         } catch { Fail { msg } => .SettingsSaved { path: "", major: 0, source: "", java_error: "", error: msg } }
-        .ListBackups { server_id, server_name } => {
+        .ListBackups { server_id, server_name, directory, slim } => {
             let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
-            .BackupsListed { server_id, folder: folder.clone(), backups: list_backups(folder), error: "" }
+            let estimate_bytes: u64 = 0
+            let estimate_files: u64 = 0
+            if !directory.trim().is_empty() {
+                try {
+                    let (bytes, files) = estimate_backup_input(directory, BackupProfile { slim }, cancel)?
+                    estimate_bytes = bytes
+                    estimate_files = files
+                } catch { _e => {} }
+            }
+            .BackupsListed { server_id, folder: folder.clone(), backups: list_backups(folder), estimate_bytes, estimate_files, error: "" }
         }
-        .CreateBackup { server_id, server_name, directory, label } => {
+        .EstimateBackup { server_id, server_name, directory, slim } => {
+            try {
+                let (bytes, files) = estimate_backup_input(directory, BackupProfile { slim }, cancel)?
+                .BackupEstimated { server_id, bytes, files, error: "" }
+            } catch { Fail { msg } =>
+                .BackupEstimated { server_id, bytes: 0, files: 0, error: msg }
+            }
+        }
+        .CreateBackup { server_id, server_name, directory, label, slim } => {
             let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
             try {
                 // A running server writes world files while they are being zipped.
                 ensure_server_not_live(mut manager, directory)?
-                let info = create_backup(directory, folder, label, cancel)?
-                .BackupCreated { server_id, backups: list_backups(folder), backup_path: info.path, error: "" }
+                let settings = load_settings(dir)
+                let info = create_backup(directory, folder, label, BackupProfile { slim }, cancel)?
+                let removed = rotate_backups(folder, settings.backup_keep)
+                .BackupCreated { server_id, backups: list_backups(folder), backup_path: info.path, rotated: removed.len(), error: "" }
             } catch { Fail { msg } =>
-                .BackupCreated { server_id, backups: list_backups(folder), backup_path: "", error: msg }
+                .BackupCreated { server_id, backups: list_backups(folder), backup_path: "", rotated: 0, error: msg }
             }
+        }
+        .DeleteBackup { server_id, server_name, backup_path } => {
+            let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
+            try {
+                let _leaf = delete_backup(folder, backup_path.clone())?
+                .BackupDeleted { server_id, backups: list_backups(folder), backup_path, error: "" }
+            } catch { Fail { msg } =>
+                .BackupDeleted { server_id, backups: list_backups(folder), backup_path, error: msg }
+            }
+        }
+        .VerifyBackup { server_id, server_name, backup_path } => {
+            let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
+            try {
+                ensure_backup_within_folder(folder, backup_path.clone())?
+                let info = verify_backup(backup_path.clone())?
+                .BackupVerified { server_id, backup_path, entries: info.entries, uncompressed: info.uncompressed, error: "" }
+            } catch { Fail { msg } =>
+                .BackupVerified { server_id, backup_path, entries: 0, uncompressed: 0, error: msg }
+            }
+        }
+        .OpenBackupFolder { server_id, server_name } => {
+            let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
+            let error = try {
+                std.sys.Fs.make_dir_all(folder.clone())?
+                open_folder(folder.clone())?
+                ""
+            } catch {
+                Fail { msg } => msg
+                std.sys.IoError { .. } => "Could not create or open the backup folder."
+            }
+            .BackupFolderOpened { server_id, error }
         }
         .RestoreBackup { server_id, server_name, directory, backup_path } => {
             let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
@@ -305,6 +382,8 @@ pub fn run_job(
                 // Gate 2: the archive must be the managed backup folder, not an arbitrary path.
                 ensure_backup_within_folder(folder, backup_path)?
                 restore_backup(directory, backup_path, cancel)?
+                let settings = load_settings(dir)
+                let _removed = rotate_backups(folder, settings.backup_keep)
                 ""
             } catch { Fail { msg } => msg }
             .BackupRestored { server_id, backups: list_backups(folder), error }

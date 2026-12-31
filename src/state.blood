@@ -60,9 +60,13 @@ pub enum Job {
     InstallApp { update: UpdateInfo },
     DetectJava,
     SaveSettings { settings: AppSettings },
-    ListBackups { server_id: u64, server_name: str },
-    CreateBackup { server_id: u64, server_name: str, directory: str, label: str },
+    ListBackups { server_id: u64, server_name: str, directory: str, slim: bool },
+    EstimateBackup { server_id: u64, server_name: str, directory: str, slim: bool },
+    CreateBackup { server_id: u64, server_name: str, directory: str, label: str, slim: bool },
     RestoreBackup { server_id: u64, server_name: str, directory: str, backup_path: str },
+    DeleteBackup { server_id: u64, server_name: str, backup_path: str },
+    VerifyBackup { server_id: u64, server_name: str, backup_path: str },
+    OpenBackupFolder { server_id: u64, server_name: str },
 }
 
 /// The answer to one [[Job]].
@@ -93,9 +97,13 @@ pub enum Done {
     AppLaunched { error: str },
     JavaDetected { path: str, major: u64, source: str, error: str },
     SettingsSaved { path: str, major: u64, source: str, java_error: str, error: str },
-    BackupsListed { server_id: u64, folder: str, backups: Vec<BackupInfo>, error: str },
-    BackupCreated { server_id: u64, backups: Vec<BackupInfo>, backup_path: str, error: str },
+    BackupsListed { server_id: u64, folder: str, backups: Vec<BackupInfo>, estimate_bytes: u64, estimate_files: u64, error: str },
+    BackupEstimated { server_id: u64, bytes: u64, files: u64, error: str },
+    BackupCreated { server_id: u64, backups: Vec<BackupInfo>, backup_path: str, rotated: u64, error: str },
     BackupRestored { server_id: u64, backups: Vec<BackupInfo>, error: str },
+    BackupDeleted { server_id: u64, backups: Vec<BackupInfo>, backup_path: str, error: str },
+    BackupVerified { server_id: u64, backup_path: str, entries: u64, uncompressed: u64, error: str },
+    BackupFolderOpened { server_id: u64, error: str },
 }
 
 pub enum Msg {
@@ -163,11 +171,17 @@ pub enum Msg {
     SelectBackupServer { server_id: u64, name: str, directory: str },
     RefreshBackups,
     BackupLabel { value: str },
+    ToggleBackupSlim,
     CreateBackup,
     AskRestore { path: str, file_name: str },
     CancelRestore,
     RestoreStopConfirm,
     ConfirmRestore,
+    AskDeleteBackup { path: str, file_name: str },
+    CancelDeleteBackup,
+    ConfirmDeleteBackup,
+    VerifyBackup { path: str, file_name: str },
+    OpenBackupFolder,
     Poll,
     /// Fires after the shutdown notice frame rendered; the UI loop then ends.
     QuitNow,
@@ -258,10 +272,16 @@ pub struct State {
     pub backups_loading: bool = false
     pub backups_message: str = "Select a server to list its backups."
     pub backup_label: str = "manual"
+    /// IMP-18: default is the slim profile (regenerable Paper folders skipped).
+    pub backup_slim: bool = true
+    pub backup_estimate_bytes: u64 = 0
+    pub backup_estimate_files: u64 = 0
     pub restore_path: str = ""
     pub restore_name: str = ""
     /// Safety checkbox in the restore confirmation dialog (IMP-03).
     pub restore_stopped_confirmed: bool = false
+    pub delete_backup_path: str = ""
+    pub delete_backup_name: str = ""
     /// Jobs sent to the worker that have not answered yet.
     pub pending: u64 = 0
     pub polling: bool = false
