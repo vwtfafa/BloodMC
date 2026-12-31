@@ -63,6 +63,16 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
         .ImportDirectory { value } => s.import_directory = value
         .Query { value } => s.query = value
         .World { value } => s.world = value
+        .ToggleWorldMenu => s.world_menu_open = !s.world_menu_open
+        .PickWorld { world } => {
+            s.world = world
+            s.world_custom = false
+            s.world_menu_open = false
+        }
+        .UseCustomWorld => {
+            s.world_custom = true
+            s.world_menu_open = false
+        }
         .ChooseCreate => {
             if s.choosing_folder { return .None }
             s.choosing_folder = true
@@ -284,12 +294,17 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
                 s.content_message = "Wait for the running content operation to finish before switching servers."
                 return .None
             }
-            s.content_directory = directory
+            s.content_directory = directory.clone()
             s.content_confirmed_stopped = false
             s.installed = []
             s.selected_ids = []
             s.content_compat_warning = ""
-            s.content_message = "Server selected. Scan its content to refresh the inventory."
+            s.content_worlds = []
+            s.content_level_name = ""
+            s.world_menu_open = false
+            s.world_custom = false
+            s.content_message = "Server selected. Detecting worlds and scanning content..."
+            return .Some(.ListWorlds { directory })
         }
         .ConsoleSelect { directory } => {
             s.console_directory = directory.clone()
@@ -1082,6 +1097,27 @@ pub fn apply(mut s: State, move done: Done) {
                 s.paper_message = "EULA acceptance saved. You confirmed that you agree to the Minecraft EULA."
             } else {
                 s.paper_message = "Could not update eula.txt: $error"
+            }
+        }
+        .Worlds { directory, level_name, worlds, error } => {
+            if directory != s.content_directory { return }
+            if !error.is_empty() {
+                s.content_worlds = []
+                s.content_level_name = ""
+                s.content_message = "Could not list worlds: $error"
+                return
+            }
+            s.content_level_name = level_name.clone()
+            s.content_worlds = worlds
+            if !s.world_custom {
+                s.world = default_world(level_name.clone(), s.content_worlds.clone())
+            }
+            let count = s.content_worlds.len()
+            let chosen = s.world.clone()
+            s.content_message = if count == 0 {
+                "No world folders detected yet; using '$chosen'. Scan its content to refresh the inventory."
+            } else {
+                "Detected $count world(s); datapacks install into '$chosen'."
             }
         }
         .Scanned { directory, items, error } => {

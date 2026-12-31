@@ -342,6 +342,19 @@ priv fn read_datapack_metadata(path: str) -> (Option<str>, Option<u64>) needs { 
     (title, json_u64(pack, "pack_format"))
 }
 
+/// Picks the initial datapack world for a server: the configured
+/// `level-name` wins, then the first detected world folder, then "world".
+pub fn default_world(level_name_value: str, worlds: Vec<str>) -> str {
+    let configured = level_name_value.trim()
+    if !configured.is_empty() {
+        return configured.clone()
+    }
+    if worlds.len() > 0 {
+        return worlds[0].clone()
+    }
+    "world"
+}
+
 priv fn discover_worlds(root: str) -> Vec<str> needs { std.sys.Fs } fails { Fail } {
     let worlds: Vec<str> = []
     for name in list_names(root)? {

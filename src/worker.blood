@@ -269,6 +269,14 @@ pub fn run_job(
         .Search { query, kind } => try {
             .Searched { projects: search_modrinth(query, kind)?, error: "" }
         } catch { Fail { msg } => .Searched { projects: [], error: msg } }
+        .ListWorlds { directory } => try {
+            let metadata = scan_server(directory.clone())?
+            let props = read_optional(std.path.join(directory.clone(), "server.properties")) ?? ""
+            let level = level_name(props) ?? ""
+            .Worlds { directory: directory.clone(), level_name: level, worlds: metadata.worlds.clone(), error: "" }
+        } catch { Fail { msg } =>
+            .Worlds { directory: directory.clone(), level_name: "", worlds: [], error: msg }
+        }
         .Install { directory, project_id, kind, world } => try {
             ensure_server_not_live(mut manager, directory)?
             let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.")?
