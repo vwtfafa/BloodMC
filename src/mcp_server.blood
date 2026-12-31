@@ -1,0 +1,733 @@
+namespace bloodmc
+
+// BloodMC MCP server: a newline-delimited JSON-RPC 2.0 loop over stdio.
+//
+// Transport rules (see docs/ROADMAP.md BMC-008 and docs/MCP_TOOLS.md):
+// - stdin is read line by line, every answer is exactly one JSON line on stdout.
+// - stdout carries JSON-RPC only; all diagnostics go through std.sys.Stdio.eprintln (stderr).
+// - The exposed surface is a fixed set of safe, read-only/registry actions. There is no
+//   generic shell, terminal or process-execution tool and no server start/stop control here.
+// - Tool logic failures are returned as MCP `isError` results; JSON-RPC error codes are only
+//   used for protocol problems (-32700 parse, -32600 invalid request, -32601 method,
+//   -32602 params, -32603 internal guard).
+
+pub const MCP_PROTOCOL_VERSION: str = "2024-11-05"
+pub const MCP_SERVER_NAME: str = "bloodmc"
+pub const MCP_SERVER_VERSION: str = "0.2.0"
+
+pub const MCP_ERR_PARSE: i64 = -32700
+pub const MCP_ERR_INVALID_REQUEST: i64 = -32600
+pub const MCP_ERR_METHOD_NOT_FOUND: i64 = -32601
+pub const MCP_ERR_INVALID_PARAMS: i64 = -32602
+pub const MCP_ERR_INTERNAL: i64 = -32603
+
+// ---------------------------------------------------------------------------
+// Small JSON construction helpers. Responses are built as std.json.Value so
+// every string (including embedded JSON text) is escaped by the std encoder.
+// ---------------------------------------------------------------------------
+
+priv fn mcp_s(text: str) -> std.json.Value {
+    std.json.Value.Str { value: text.clone() }
+}
+
+priv fn mcp_bool(value: bool) -> std.json.Value {
+    std.json.Value.Bool { value }
+}
+
+priv fn mcp_null() -> std.json.Value {
+    std.json.Value.Null
+}
+
+priv fn mcp_u64(value: u64) -> std.json.Value {
+    std.json.Value.from_u64(value)
+}
+
+priv fn mcp_opt_str(value: Option<str>) -> std.json.Value {
+    match value {
+        .Some(text) => std.json.Value.Str { value: text.clone() },
+        .None => std.json.Value.Null,
+    }
+}
+
+priv fn mcp_opt_u64(value: Option<u64>) -> std.json.Value {
+    match value {
+        .Some(n) => std.json.Value.from_u64(n),
+        .None => std.json.Value.Null,
+    }
+}
+
+priv fn mcp_array(items: Vec<std.json.Value>) -> std.json.Value {
+    let buffer = std.buf.new<std.json.Value>()
+    for item in items {
+        buffer.push(item.clone())
+    }
+    std.json.Value.List { items: buffer }
+}
+
+priv fn mcp_str_array(items: Vec<str>) -> std.json.Value {
+    let values: Vec<std.json.Value> = []
+    for item in items {
+        values.push(mcp_s(item))
+    }
+    mcp_array(values)
+}
+
+priv fn mcp_encode(value: std.json.Value) -> str {
+    std.json.encode<std.json.Value>(value)
+}
+
+priv fn mcp_object() -> std.json.ObjectBuilder {
+    std.json.object()
+}
+
+/// The MCP tool result envelope: one text content item carrying JSON or plain text.
+priv fn mcp_tool_result(text: str, is_error: bool) -> std.json.Value {
+    let item = mcp_object()
+    item.push("type", mcp_s("text"))
+    item.push("text", mcp_s(text))
+    let content: Vec<std.json.Value> = []
+    content.push(item.finish())
+
+    let root = mcp_object()
+    root.push("content", mcp_array(content))
+    if is_error {
+        root.push("isError", mcp_bool(true))
+    }
+    root.finish()
+}
+
+priv fn mcp_result_envelope(id: std.json.Value, result: std.json.Value) -> std.json.Value {
+    let root = mcp_object()
+    root.push("jsonrpc", mcp_s("2.0"))
+    root.push("id", id)
+    root.push("result", result)
+    root.finish()
+}
+
+priv fn mcp_error_envelope(id: std.json.Value, code: i64, message: str) -> std.json.Value {
+    let error = mcp_object()
+    error.push("code", std.json.Value.from_i64(code))
+    error.push("message", mcp_s(message))
+
+    let root = mcp_object()
+    root.push("jsonrpc", mcp_s("2.0"))
+    root.push("id", id)
+    root.push("error", error.finish())
+    root.finish()
+}
+
+// ---------------------------------------------------------------------------
+// Tool schemas and descriptors (tools/list).
+// ---------------------------------------------------------------------------
+
+priv fn mcp_string_prop(description: str) -> std.json.Value {
+    let prop = mcp_object()
+    prop.push("type", mcp_s("string"))
+    prop.push("description", mcp_s(description))
+    prop.finish()
+}
+
+priv fn mcp_empty_schema() -> std.json.Value {
+    let schema = mcp_object()
+    schema.push("type", mcp_s("object"))
+    schema.push("properties", mcp_object().finish())
+    schema.push("required", mcp_str_array(Vec<str>.new()))
+    schema.push("additionalProperties", mcp_bool(false))
+    schema.finish()
+}
+
+priv fn mcp_register_schema() -> std.json.Value {
+    let properties = mcp_object()
+    properties.push("name", mcp_string_prop("Human-readable server profile name, for example \"Local Paper\"."))
+    properties.push("directory", mcp_string_prop("Absolute path to the existing server folder to register."))
+
+    let required: Vec<str> = []
+    required.push("name")
+    required.push("directory")
+
+    let schema = mcp_object()
+    schema.push("type", mcp_s("object"))
+    schema.push("properties", properties.finish())
+    schema.push("required", mcp_str_array(required))
+    schema.push("additionalProperties", mcp_bool(false))
+    schema.finish()
+}
+
+priv fn mcp_directory_schema(description: str) -> std.json.Value {
+    let properties = mcp_object()
+    properties.push("directory", mcp_string_prop(description))
+
+    let required: Vec<str> = []
+    required.push("directory")
+
+    let schema = mcp_object()
+    schema.push("type", mcp_s("object"))
+    schema.push("properties", properties.finish())
+    schema.push("required", mcp_str_array(required))
+    schema.push("additionalProperties", mcp_bool(false))
+    schema.finish()
+}
+
+priv fn mcp_version_schema() -> std.json.Value {
+    let properties = mcp_object()
+    properties.push("version", mcp_string_prop("Minecraft version, for example \"1.21.4\"."))
+
+    let required: Vec<str> = []
+    required.push("version")
+
+    let schema = mcp_object()
+    schema.push("type", mcp_s("object"))
+    schema.push("properties", properties.finish())
+    schema.push("required", mcp_str_array(required))
+    schema.push("additionalProperties", mcp_bool(false))
+    schema.finish()
+}
+
+priv fn mcp_search_schema() -> std.json.Value {
+    let kind_prop = mcp_object()
+    kind_prop.push("type", mcp_s("string"))
+    kind_prop.push("description", mcp_s("Content type to search on Modrinth."))
+    let kind_values: Vec<str> = []
+    kind_values.push("plugin")
+    kind_values.push("datapack")
+    kind_prop.push("enum", mcp_str_array(kind_values))
+
+    let properties = mcp_object()
+    properties.push("query", mcp_string_prop("Search text. An empty/broad query is allowed and returns popular results for the kind."))
+    properties.push("kind", kind_prop.finish())
+
+    let required: Vec<str> = []
+    required.push("query")
+    required.push("kind")
+
+    let schema = mcp_object()
+    schema.push("type", mcp_s("object"))
+    schema.push("properties", properties.finish())
+    schema.push("required", mcp_str_array(required))
+    schema.push("additionalProperties", mcp_bool(false))
+    schema.finish()
+}
+
+priv fn mcp_tool_descriptor(name: str, description: str, schema: std.json.Value) -> std.json.Value {
+    let tool = mcp_object()
+    tool.push("name", mcp_s(name))
+    tool.push("description", mcp_s(description))
+    tool.push("inputSchema", schema)
+    tool.finish()
+}
+
+priv fn mcp_tools_list_result() -> std.json.Value {
+    let tools: Vec<std.json.Value> = []
+
+    // Canonical tool names for this module.
+    tools.push(mcp_tool_descriptor(
+        "server.list",
+        "List all registered BloodMC server profiles from servers.json, including id, name and directory. Read-only; takes no parameters.",
+        mcp_empty_schema(),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "server.register",
+        "Register an existing server folder in BloodMC's servers.json. This only updates the local registry; it never starts, stops or modifies the server.",
+        mcp_register_schema(),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "server.scan",
+        "Inspect a server directory and return its detected server type, Minecraft version, JAR name/Paper build, plugin count, EULA state and worlds. Read-only.",
+        mcp_directory_schema("Absolute path to the server folder to inspect."),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "paper.versions",
+        "List the Minecraft versions offered by the PaperMC API, newest first. Read-only network request; takes no parameters.",
+        mcp_empty_schema(),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "paper.builds",
+        "List Paper builds for one Minecraft version, newest first, with channel, filename, download URL, SHA-256 and size. Read-only network request.",
+        mcp_version_schema(),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "content.search",
+        "Search Modrinth for plugins or datapacks and return matching projects (id, slug, title, description, downloads). Read-only network request.",
+        mcp_search_schema(),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "content.inventory",
+        "List installed plugins and datapacks found in a server directory, both BloodMC-managed and unmanaged files. Read-only.",
+        mcp_directory_schema("Absolute path to the server folder whose plugins/datapacks should be listed."),
+    ))
+
+    // Compatibility aliases for the snake_case names in docs/MCP_TOOLS.md (the 0.1 plan).
+    tools.push(mcp_tool_descriptor(
+        "server_list",
+        "Alias of server.list using the docs/MCP_TOOLS.md name.",
+        mcp_empty_schema(),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "server_status",
+        "Alias of server.scan using the docs/MCP_TOOLS.md name; returns the detected server status/metadata for a directory.",
+        mcp_directory_schema("Absolute path to the server folder to inspect."),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "plugin_search",
+        "Alias of content.search for plugins using the docs/MCP_TOOLS.md name. When kind is omitted it defaults to plugin.",
+        mcp_search_schema(),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "plugin_list",
+        "Alias of content.inventory using the docs/MCP_TOOLS.md name; lists installed plugins and datapacks.",
+        mcp_directory_schema("Absolute path to the server folder whose content should be listed."),
+    ))
+
+    let result = mcp_object()
+    result.push("tools", mcp_array(tools))
+    result.finish()
+}
+
+priv fn mcp_initialize_result() -> std.json.Value {
+    let tools_capability = mcp_object()
+    let capabilities = mcp_object()
+    capabilities.push("tools", tools_capability.finish())
+
+    let server_info = mcp_object()
+    server_info.push("name", mcp_s(MCP_SERVER_NAME))
+    server_info.push("version", mcp_s(MCP_SERVER_VERSION))
+
+    let result = mcp_object()
+    result.push("protocolVersion", mcp_s(MCP_PROTOCOL_VERSION))
+    result.push("capabilities", capabilities.finish())
+    result.push("serverInfo", server_info.finish())
+    result.finish()
+}
+
+// ---------------------------------------------------------------------------
+// Parameter helpers.
+// ---------------------------------------------------------------------------
+
+priv fn mcp_require_string(arguments: std.json.Value, key: str) -> str fails { Fail } {
+    let value = json_str(arguments, key) ?? ""
+    if value.trim().is_empty() {
+        fail failure("Missing or empty required parameter '$key'.")
+    }
+    value
+}
+
+priv fn mcp_parse_kind(raw: str) -> ContentKind fails { Fail } {
+    let kind = lower(raw.trim())
+    if kind == "" || kind == "plugin" || kind == "plugins" {
+        return ContentKind.Plugin
+    }
+    if kind == "datapack" || kind == "datapacks" {
+        return ContentKind.Datapack
+    }
+    fail failure("Invalid content kind '$raw': expected \"plugin\" or \"datapack\".")
+}
+
+/// Maps the docs/MCP_TOOLS.md snake_case names onto the canonical dotted tool names.
+priv fn mcp_canonical_name(name: str) -> str {
+    if name == "server_list" { return "server.list" }
+    if name == "server_status" { return "server.scan" }
+    if name == "plugin_search" { return "content.search" }
+    if name == "plugin_list" { return "content.inventory" }
+    name.clone()
+}
+
+priv fn mcp_tool_known(name: str) -> bool {
+    let canonical = mcp_canonical_name(name)
+    canonical == "server.list"
+        || canonical == "server.register"
+        || canonical == "server.scan"
+        || canonical == "paper.versions"
+        || canonical == "paper.builds"
+        || canonical == "content.search"
+        || canonical == "content.inventory"
+}
+
+// ---------------------------------------------------------------------------
+// Tool implementations: thin JSON views over the existing bloodmc functions.
+// Every function returns the text placed in the MCP content item and reports
+// expected problems through `Fail`, which the caller turns into isError.
+// ---------------------------------------------------------------------------
+
+priv fn mcp_tool_server_list() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Fail } {
+    let directory = data_dir()
+    let registry_path = std.path.join(directory, "servers.json")
+    let registry = load_registry_file(registry_path)?
+
+    let servers: Vec<std.json.Value> = []
+    for profile in registry.servers {
+        let item = mcp_object()
+        item.push("id", mcp_u64(profile.id))
+        item.push("name", mcp_s(profile.name))
+        item.push("directory", mcp_s(profile.directory))
+        servers.push(item.finish())
+    }
+
+    let result = mcp_object()
+    result.push("servers", mcp_array(servers))
+    result.push("count", mcp_u64(registry.servers.len()))
+    result.push("registry_path", mcp_s(registry_path))
+    mcp_encode(result.finish())
+}
+
+priv fn mcp_tool_server_register(name: str, directory: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Fail } {
+    let data_directory = data_dir()
+    try {
+        std.sys.Fs.make_dir_all(data_directory)?
+    } catch {
+        e => fail failure("Could not create the BloodMC data folder: $e")
+    }
+    let registry_path = std.path.join(data_directory, "servers.json")
+    let registry = register_server_at(registry_path, name, directory)?
+
+    let servers: Vec<std.json.Value> = []
+    for profile in registry.servers {
+        let item = mcp_object()
+        item.push("id", mcp_u64(profile.id))
+        item.push("name", mcp_s(profile.name))
+        item.push("directory", mcp_s(profile.directory))
+        servers.push(item.finish())
+    }
+
+    let result = mcp_object()
+    result.push("registered", mcp_bool(true))
+    result.push("name", mcp_s(name))
+    result.push("directory", mcp_s(directory))
+    result.push("servers", mcp_array(servers))
+    result.push("count", mcp_u64(registry.servers.len()))
+    result.push("registry_path", mcp_s(registry_path))
+    mcp_encode(result.finish())
+}
+
+priv fn mcp_tool_server_scan(directory: str) -> str needs { std.sys.Fs } fails { Fail } {
+    let metadata = scan_server(directory)?
+
+    let worlds: Vec<std.json.Value> = []
+    for world in metadata.worlds {
+        worlds.push(mcp_s(world))
+    }
+
+    let result = mcp_object()
+    result.push("directory", mcp_s(directory))
+    result.push("server_type", mcp_s(metadata.server_type))
+    result.push("minecraft_version", mcp_opt_str(metadata.minecraft_version.clone()))
+    result.push("jar_name", mcp_opt_str(metadata.jar_name.clone()))
+    result.push("paper_build", mcp_opt_u64(metadata.paper_build))
+    result.push("plugin_count", mcp_u64(metadata.plugin_count))
+    result.push("has_server_properties", mcp_bool(metadata.has_server_properties))
+    result.push("eula_accepted", mcp_bool(metadata.eula_accepted))
+    result.push("worlds", mcp_array(worlds))
+    mcp_encode(result.finish())
+}
+
+priv fn mcp_tool_paper_versions() -> str needs { std.sys.Process } fails { Fail } {
+    let versions = paper_versions()?
+
+    let values: Vec<std.json.Value> = []
+    for version in versions {
+        values.push(mcp_s(version))
+    }
+
+    let result = mcp_object()
+    result.push("versions", mcp_array(values))
+    result.push("count", mcp_u64(versions.len()))
+    mcp_encode(result.finish())
+}
+
+priv fn mcp_tool_paper_builds(version: str) -> str needs { std.sys.Process } fails { Fail } {
+    let builds = paper_builds(version)?
+
+    let values: Vec<std.json.Value> = []
+    for build in builds {
+        let item = mcp_object()
+        item.push("id", mcp_u64(build.id))
+        item.push("channel", mcp_s(build.channel))
+        item.push("name", mcp_s(build.name))
+        item.push("url", mcp_s(build.url))
+        item.push("sha256", mcp_s(build.sha256))
+        item.push("size", mcp_opt_u64(build.size))
+        values.push(item.finish())
+    }
+
+    let result = mcp_object()
+    result.push("version", mcp_s(version))
+    result.push("builds", mcp_array(values))
+    result.push("count", mcp_u64(builds.len()))
+    mcp_encode(result.finish())
+}
+
+priv fn mcp_tool_content_search(query: str, kind: ContentKind) -> str needs { std.sys.Process } fails { Fail } {
+    let projects = search_modrinth(query, kind)?
+
+    let values: Vec<std.json.Value> = []
+    for project in projects {
+        let item = mcp_object()
+        item.push("id", mcp_s(project.id))
+        item.push("slug", mcp_s(project.slug))
+        item.push("title", mcp_s(project.title))
+        item.push("description", mcp_s(project.description))
+        item.push("downloads", mcp_u64(project.downloads))
+        item.push("kind", mcp_s(kind_name(project.kind)))
+        values.push(item.finish())
+    }
+
+    let result = mcp_object()
+    result.push("query", mcp_s(query))
+    result.push("kind", mcp_s(kind_name(kind)))
+    result.push("projects", mcp_array(values))
+    result.push("count", mcp_u64(projects.len()))
+    mcp_encode(result.finish())
+}
+
+priv fn mcp_tool_content_inventory(directory: str) -> str needs { std.sys.Fs } fails { Fail } {
+    let items = inventory(directory)?
+
+    let values: Vec<std.json.Value> = []
+    for installed in items {
+        let record = installed.record
+        let item = mcp_object()
+        item.push("id", mcp_s(record.id))
+        item.push("title", mcp_s(record.project_title))
+        item.push("kind", mcp_s(record.kind))
+        item.push("filename", mcp_s(record.filename))
+        item.push("version_number", mcp_opt_str(record.version_number.clone()))
+        item.push("install_path", mcp_s(record.install_path))
+        item.push("managed", mcp_bool(record.managed))
+        item.push("update_available", mcp_bool(installed.update_available))
+        values.push(item.finish())
+    }
+
+    let result = mcp_object()
+    result.push("directory", mcp_s(directory))
+    result.push("items", mcp_array(values))
+    result.push("count", mcp_u64(items.len()))
+    mcp_encode(result.finish())
+}
+
+// ---------------------------------------------------------------------------
+// Fixed dispatch: tool name -> one safe action. No dynamic evaluation.
+// ---------------------------------------------------------------------------
+
+priv fn mcp_dispatch(name: str, arguments: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail } {
+    let canonical = mcp_canonical_name(name)
+
+    if canonical == "server.list" {
+        let text = mcp_tool_server_list()?
+        return text
+    }
+    if canonical == "server.register" {
+        let profile_name = mcp_require_string(arguments, "name")?
+        let directory = mcp_require_string(arguments, "directory")?
+        let text = mcp_tool_server_register(profile_name, directory)?
+        return text
+    }
+    if canonical == "server.scan" {
+        let directory = mcp_require_string(arguments, "directory")?
+        let text = mcp_tool_server_scan(directory)?
+        return text
+    }
+    if canonical == "paper.versions" {
+        let text = mcp_tool_paper_versions()?
+        return text
+    }
+    if canonical == "paper.builds" {
+        let version = mcp_require_string(arguments, "version")?
+        let text = mcp_tool_paper_builds(version)?
+        return text
+    }
+    if canonical == "content.search" {
+        let query = json_str(arguments, "query") ?? ""
+        let kind_raw = json_str(arguments, "kind") ?? ""
+        let kind = mcp_parse_kind(kind_raw)?
+        let text = mcp_tool_content_search(query, kind)?
+        return text
+    }
+    if canonical == "content.inventory" {
+        let directory = mcp_require_string(arguments, "directory")?
+        let text = mcp_tool_content_inventory(directory)?
+        return text
+    }
+
+    fail failure("Unknown tool: $name")
+}
+
+/// Runs a known tool and converts expected failures into an MCP isError result.
+priv fn mcp_handle_tool_call(name: str, arguments: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    try {
+        let text = mcp_dispatch(name, arguments)?
+        mcp_tool_result(text, false)
+    } catch {
+        Fail { msg } => mcp_tool_result("$msg", true)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON-RPC request routing. Returns the response line, or None for notifications.
+// Declared `fails { Fail }` as a last-resort boundary even though every expected
+// failure is handled closer to the tool, so the stdio loop can never die on one message.
+// ---------------------------------------------------------------------------
+
+priv fn mcp_process_line(line: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { Fail } {
+    let request = try {
+        std.json.Value.parse(line)?
+    } catch {
+        _e => return .Some(mcp_encode(mcp_error_envelope(mcp_null(), MCP_ERR_PARSE, "Parse error: the message was not valid JSON.")))
+    }
+
+    if !request.is_object() {
+        return .Some(mcp_encode(mcp_error_envelope(mcp_null(), MCP_ERR_INVALID_REQUEST, "Invalid Request: expected a JSON object.")))
+    }
+
+    // A missing `id` means a JSON-RPC notification: it gets no response, even if the
+    // method itself is unknown. An explicit null id still receives a response.
+    let id = match request.get_view("id") {
+        .Some(view) => view.to_owned(),
+        .None => return .None,
+    }
+
+    let method = json_str(request, "method") ?? ""
+    if method.is_empty() {
+        return .Some(mcp_encode(mcp_error_envelope(id, MCP_ERR_INVALID_REQUEST, "Invalid Request: missing string member 'method'.")))
+    }
+
+    if method.starts_with("notifications/") {
+        return .None
+    }
+
+    if method == "initialize" {
+        return .Some(mcp_encode(mcp_result_envelope(id, mcp_initialize_result())))
+    }
+
+    if method == "ping" {
+        return .Some(mcp_encode(mcp_result_envelope(id, mcp_object().finish())))
+    }
+
+    if method == "tools/list" {
+        return .Some(mcp_encode(mcp_result_envelope(id, mcp_tools_list_result())))
+    }
+
+    if method == "tools/call" {
+        let params = match request.get_view("params") {
+            .Some(view) => view.to_owned(),
+            .None => mcp_object().finish(),
+        }
+
+        let tool_name = json_str(params, "name") ?? ""
+        if tool_name.is_empty() {
+            return .Some(mcp_encode(mcp_error_envelope(id, MCP_ERR_INVALID_PARAMS, "Invalid params: tools/call requires a string member 'name'.")))
+        }
+        if !mcp_tool_known(tool_name) {
+            return .Some(mcp_encode(mcp_error_envelope(id, MCP_ERR_INVALID_PARAMS, "Unknown tool: $tool_name")))
+        }
+
+        let arguments = match params.get_view("arguments") {
+            .Some(view) => if view.is_object() { view.to_owned() } else { mcp_object().finish() },
+            .None => mcp_object().finish(),
+        }
+
+        let tool_result = mcp_handle_tool_call(tool_name, arguments)
+        return .Some(mcp_encode(mcp_result_envelope(id, tool_result)))
+    }
+
+    .Some(mcp_encode(mcp_error_envelope(id, MCP_ERR_METHOD_NOT_FOUND, "Method not found: $method")))
+}
+
+/// Last-resort guard: turns any failure escaping the router into a JSON-RPC internal error
+/// instead of killing the connection.
+priv fn mcp_process_line_guarded(line: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    try {
+        mcp_process_line(line)?
+    } catch {
+        Fail { msg } => .Some(mcp_encode(mcp_error_envelope(mcp_null(), MCP_ERR_INTERNAL, "Internal error: $msg")))
+    }
+}
+
+/// Writes one compact JSON line to stdout. A broken/closed stdout pipe ends the loop.
+priv fn mcp_emit_line(response: str) -> bool needs { std.sys.Stdio } {
+    let buffer = std.bytes.Bytes.with_capacity(response.len() + 1)
+    buffer.push_str(response)
+    buffer.push_byte('\n')
+    try {
+        std.sys.Stdio.write_out(buffer.view_of())?
+        true
+    } catch {
+        _e => false
+    }
+}
+
+/// True when the first command-line argument asks for the stdio MCP mode.
+/// Blood exposes arguments by index: arg(0) is argv[1], the first arg after the program.
+pub fn mcp_stdio_requested() -> bool needs { std.sys.Env } {
+    match std.sys.Env.arg(0) {
+        .Some(argument) => argument == "mcp" || argument == "--mcp",
+        .None => false,
+    }
+}
+
+/// Runs the MCP stdio JSON-RPC loop until stdin closes or stdout breaks. Returns the process
+/// exit code. All filesystem/network access goes through the fixed bloodmc tool functions.
+pub fn run_stdio() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    std.sys.Stdio.eprintln("[bloodmc-mcp] stdio JSON-RPC server ready (protocol 2024-11-05)")
+
+    let pending = std.bytes.Bytes.with_capacity(8192)
+
+    loop {
+        let chunk = std.bytes.Bytes.with_capacity(8192)
+        let read: Option<u64> = try {
+            Option<u64>.Some(std.sys.Stdio.read_in(mut chunk)?)
+        } catch {
+            _e => Option<u64>.None
+        }
+
+        let .Some(read_count) = read else {
+            std.sys.Stdio.eprintln("[bloodmc-mcp] failed to read stdin; closing")
+            return 1
+        }
+
+        if read_count == 0 {
+            // EOF: tolerate a final message that was not terminated by a newline.
+            if pending.len() > 0 {
+                let tail = std.text.from_utf8_lossy(pending.view_of())
+                let trimmed = tail.trim()
+                if !trimmed.is_empty() {
+                    match mcp_process_line_guarded(trimmed) {
+                        .Some(response) => {
+                            if !mcp_emit_line(response) {
+                                return 0
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            std.sys.Stdio.eprintln("[bloodmc-mcp] stdin closed; exiting")
+            return 0
+        }
+
+        pending.push_bytes(chunk.view_of())
+
+        // Extract every complete newline-delimited message currently buffered.
+        loop {
+            let newline_at = std.bytes.find_byte(pending.view_of(), 0, pending.len(), '\n')
+            if newline_at == pending.len() {
+                break
+            }
+
+            let raw_line = std.text.from_utf8_lossy(pending.view_range(0, newline_at))
+            pending.consume(newline_at + 1)
+            let line = raw_line.trim()
+            if line.is_empty() {
+                continue
+            }
+
+            match mcp_process_line_guarded(line) {
+                .Some(response) => {
+                    if !mcp_emit_line(response) {
+                        std.sys.Stdio.eprintln("[bloodmc-mcp] stdout unavailable; exiting")
+                        return 0
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+}

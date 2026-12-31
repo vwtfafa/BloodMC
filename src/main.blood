@@ -41,7 +41,11 @@ priv fn collect(
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    // `BloodMC.exe mcp` runs the fixed-tool MCP server over stdio (BMC-008) instead of the window.
+    if mcp_stdio_requested() {
+        return run_stdio()
+    }
     provide { std.tasks.PoolTasks, ui.WindowHost } {
         let dir = data_dir()
         let temp: str = std.sys.Env.var("TEMP") ?? "."
