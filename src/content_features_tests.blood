@@ -1,0 +1,254 @@
+namespace bloodmc
+
+// Pure tests for the content-manager improvements M-6 (required dependency
+// selection), M-7 (downgrade-safe update checks) and M-8 (world picker data).
+// Everything here is effect-free so it runs under `blood test --engine vm`.
+
+// ---------------------------------------------------------------------------
+// M-7: publication timestamp comparison and update decision
+// ---------------------------------------------------------------------------
+
+test "M-7 ISO timestamps compare chronologically across Z and offsets" {
+    assert published_at_newer("2026-02-01T10:00:00Z", "2026-01-01T10:00:00Z")
+    assert !published_at_newer("2026-01-01T10:00:00Z", "2026-02-01T10:00:00Z")
+    assert !published_at_newer("2026-01-01T10:00:00Z", "2026-01-01T10:00:00Z")
+    // Z and +00:00 denote the same instant.
+    assert !published_at_newer("2026-01-01T10:00:00+00:00", "2026-01-01T10:00:00Z")
+    assert published_at_newer("2026-01-01T11:00:00+00:00", "2026-01-01T10:00:00Z")
+    // +02:00 local 12:00 is 10:00 UTC, equal to the Z stamp.
+    assert !published_at_newer("2026-01-01T12:00:00+02:00", "2026-01-01T10:00:00Z")
+    // -05:00 local 05:00 is 10:00 UTC as well.
+    assert !published_at_newer("2026-01-01T05:00:00-05:00", "2026-01-01T10:00:00Z")
+    // Fractional seconds order within the same whole second.
+    assert published_at_newer("2026-01-01T10:00:00.500Z", "2026-01-01T10:00:00.250Z")
+    assert !published_at_newer("not-a-date", "2026-01-01T10:00:00Z")
+    assert !published_at_newer("2026-01-01T10:00:00Z", "garbage")
+    // Epoch is zero and a one-day jump is exactly 86 400 seconds in micros.
+    assert (published_at_micros("1970-01-01T00:00:00Z") ?? 1) == 0
+    let first = published_at_micros("2026-01-01T00:00:00Z") ?? 0
+    let second = published_at_micros("2026-01-02T00:00:00Z") ?? 0
+    assert second - first == 86_400_000_000
+}
+
+test "M-7 update decision never downgrades a newer installed release" {
+    // Same version id is never an update, even with differing stamps.
+    assert !candidate_is_update(
+        "v2", .Some("2026-01-02T00:00:00Z"), "1.0.0",
+        "v2", .Some("2026-01-01T00:00:00Z"), .Some("1.0.0"),
+    )
+    // Newer installed beta vs older stable candidate: no downgrade mark.
+    assert !candidate_is_update(
+        "stable1", .Some("2025-06-01T00:00:00Z"), "1.0.0",
+        "beta9", .Some("2026-01-01T00:00:00Z"), .Some("2.0.0-beta.9"),
+    )
+    // Genuinely newer candidate: marked.
+    assert candidate_is_update(
+        "new", .Some("2026-02-01T00:00:00Z"), "1.1.0",
+        "old", .Some("2026-01-01T00:00:00Z"), .Some("1.0.0"),
+    )
+    // Installed release missing from the listing but numeric bump is clear.
+    assert candidate_is_update(
+        "new", .Some("2026-02-01T00:00:00Z"), "2.0.0",
+        "gone", .None, .Some("1.9.0"),
+    )
+    // Missing installed release and no version number: stay conservative.
+    assert !candidate_is_update(
+        "new", .Some("2026-02-01T00:00:00Z"), "1.0.0",
+        "gone", .None, .None,
+    )
+    // Missing installed release where the candidate number is older: no mark.
+    assert !candidate_is_update(
+        "old", .Some("2025-01-01T00:00:00Z"), "1.0.0",
+        "gone", .None, .Some("2.0.0"),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// M-8: world picker options
+// ---------------------------------------------------------------------------
+
+test "M-8 world options put level-name first and de-duplicate folders" {
+    let folders: Vec<str> = []
+    folders.push("world")
+    folders.push("creative")
+    let merged = merge_world_options(.Some("creative"), folders.view_of())
+    assert merged.len() == 2
+    assert merged[0] == "creative"
+    assert merged[1] == "world"
+
+    // level-name that is also a scanned folder appears only once.
+    let folders2: Vec<str> = []
+    folders2.push("world")
+    let merged2 = merge_world_options(.Some("world"), folders2.view_of())
+    assert merged2.len() == 1
+    assert merged2[0] == "world"
+
+    // No configured level keeps the discovered order.
+    let merged3 = merge_world_options(.None, folders.view_of())
+    assert merged3.len() == 2
+    assert merged3[0] == "world"
+
+    // Blank level-name is ignored.
+    let merged4 = merge_world_options(.Some("  "), folders.view_of())
+    assert merged4[0] == "world"
+}
+
+test "M-8 detected worlds are stored per server and switching servers clears them" {
+    let worlds: Vec<str> = []
+    worlds.push("world")
+    worlds.push("creative")
+    let s = State { content_directory: "G:/srv" }
+    apply(mut s, Done.Worlds { directory: "G:/srv", level_name: "creative", worlds, error: "" })
+    assert s.content_worlds.len() == 2
+    assert s.content_level_name == "creative"
+    assert s.world == "creative"
+
+    // A late answer for another server must not replace this server's worlds.
+    let other_worlds: Vec<str> = []
+    other_worlds.push("nether")
+    apply(mut s, Done.Worlds { directory: "G:/other", level_name: "nether", worlds: other_worlds, error: "" })
+    assert s.content_worlds.len() == 2
+    assert s.content_level_name == "creative"
+
+    // Selecting another server clears stale worlds until that server is scanned.
+    let _ = handle(mut s, Msg.SelectServer { directory: "G:/next" })
+    assert s.content_worlds.is_empty()
+    assert s.content_level_name.is_empty()
+}
+
+test "M-8 world chip message updates the selected world name" {
+    let s = State {}
+    let job = handle(mut s, Msg.World { value: "creative" })
+    assert job.is_none()
+    assert s.world == "creative"
+    // A chosen name is preserved verbatim for the install path.
+    let job2 = handle(mut s, Msg.World { value: "My World" })
+    assert job2.is_none()
+    assert s.world == "My World"
+}
+
+test "M-7 version lookup finds the installed id in the full listing" {
+    let versions = parse_json("[{\"id\":\"a\",\"date_published\":\"2025-01-01T00:00:00Z\"},{\"id\":\"b\",\"date_published\":\"2026-03-01T00:00:00Z\"}]", "versions")?
+    assert (version_date_for_id(versions, "b") ?? "") == "2026-03-01T00:00:00Z"
+    assert version_date_for_id(versions, "missing").is_none()
+    assert version_date_for_id(versions, "").is_none()
+}
+
+// ---------------------------------------------------------------------------
+// M-6: required dependency parsing, skip matching and selection
+// ---------------------------------------------------------------------------
+
+test "M-6 dependency refs keep only required entries and de-duplicate" {
+    let version = parse_json("{\"dependencies\":[{\"project_id\":\"aaa\",\"dependency_type\":\"required\"},{\"project_id\":\"bbb\",\"dependency_type\":\"optional\"},{\"project_id\":\"ccc\",\"dependency_type\":\"embedded\"},{\"version_id\":\"vvv\",\"dependency_type\":\"required\"},{\"project_id\":\"aaa\",\"dependency_type\":\"required\"},{\"dependency_type\":\"required\"}]}", "version")?
+    let refs = parse_dependency_refs(version)
+    assert refs.len() == 6
+    let required = required_dependency_refs(refs)
+    // aaa (duplicate removed), the version-only vvv; optional/embedded/no-id dropped.
+    assert required.len() == 2
+    assert (required[0].project_id.clone() ?? "") == "aaa"
+    assert (required[1].version_id.clone() ?? "") == "vvv"
+
+    // The first-level resolution is capped.
+    let many: Vec<DependencyRef> = []
+    for i in 0..12 {
+        many.push(DependencyRef {
+            project_id: .Some("p$i"),
+            version_id: .None,
+            dependency_type: "required",
+        })
+    }
+    assert required_dependency_refs(many).len() == MAX_DEPENDENCY_PLANS
+}
+
+test "M-6 dependency name matching recognises versioned JARs and avoids prefix collisions" {
+    assert dependency_name_matches("vault", "Vault", "Vault-1.7.3.jar")
+    assert dependency_name_matches("vault", "Vault", "Vault.jar")
+    assert dependency_name_matches("vault-unlocked", "VaultUnlocked", "VaultUnlocked-2.13.0.jar")
+    assert dependency_name_matches("placeholderapi", "PlaceholderAPI", "PlaceholderAPI-2.11.6.jar")
+    // Slug prefix alone is not enough when letters (not a version) follow.
+    assert !dependency_name_matches("vault", "VaultAPI", "VaultAPI-1.0.0.jar")
+    assert !dependency_name_matches("vault", "Unrelated", "Other-1.0.jar")
+    assert !dependency_name_matches("", "Vault", "Vault.jar")
+}
+
+test "M-6 selection skips managed and JAR-present deps and keeps the rest once" {
+    let installed: Vec<InstalledPlugin> = []
+    installed.push(InstalledPlugin {
+        project_id: .Some("vault-id"),
+        slug: .Some("vault"),
+        filename: "Vault-1.7.3.jar",
+        title: "Vault",
+    })
+    installed.push(InstalledPlugin {
+        project_id: .None,
+        slug: .None,
+        filename: "PlaceholderAPI-2.11.6.jar",
+        title: "PlaceholderAPI-2.11.6.jar",
+    })
+
+    let vault = DependencyNeed { project_id: "vault-id", slug: "vault", title: "Vault" }
+    let papi = DependencyNeed { project_id: "papi-id", slug: "placeholderapi", title: "PlaceholderAPI" }
+    let fresh = DependencyNeed { project_id: "fresh-id", slug: "freshplugin", title: "FreshPlugin" }
+
+    assert dependency_covered(vault.clone(), installed.view_of())
+    // PlaceholderAPI has no managed id but its JAR is present and name-matches.
+    assert dependency_covered(papi.clone(), installed.view_of())
+    assert !dependency_covered(fresh.clone(), installed.view_of())
+
+    let needs: Vec<DependencyNeed> = []
+    needs.push(vault)
+    needs.push(papi)
+    needs.push(fresh.clone())
+    needs.push(fresh.clone())
+    let missing = select_missing_needs(needs, installed.view_of(), 8)
+    assert missing.len() == 1
+    assert missing[0].project_id == "fresh-id"
+
+    // The limit is honoured even when everything is missing.
+    let all_missing: Vec<DependencyNeed> = []
+    for i in 0..5 {
+        all_missing.push(DependencyNeed { project_id: "m$i", slug: "m$i", title: "M$i" })
+    }
+    assert select_missing_needs(all_missing, installed.view_of(), 2).len() == 2
+}
+
+test "M-6 install success message reports the extra dependency count" {
+    let one_name: Vec<str> = []
+    one_name.push("Vault")
+    let s = State { content_directory: "G:/srv" }
+    apply(mut s, Done.Installed {
+        directory: "G:/srv",
+        items: [],
+        dependency_count: 1,
+        dependency_names: one_name,
+        warning: "",
+        error: "",
+    })
+    assert s.content_message.contains("1 required dependency")
+    assert s.content_message.contains("Vault")
+
+    let two_names: Vec<str> = []
+    two_names.push("Vault")
+    two_names.push("PlaceholderAPI")
+    apply(mut s, Done.Installed {
+        directory: "G:/srv",
+        items: [],
+        dependency_count: 2,
+        dependency_names: two_names,
+        warning: "",
+        error: "",
+    })
+    assert s.content_message.contains("2 required dependencies")
+    assert s.content_message.contains("Vault")
+    assert s.content_message.contains("PlaceholderAPI")
+
+    apply(mut s, Done.Installed {
+        directory: "G:/srv",
+        items: [],
+        dependency_count: 0,
+        dependency_names: [],
+        warning: "",
+        error: "",
+    })
+    assert s.content_message == "Content installed and verified successfully."
+}
