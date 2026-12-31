@@ -151,8 +151,15 @@ priv fn move_file(from: str, to: str, what: str) needs { std.sys.Fs } fails { Fa
     try { std.sys.Fs.rename(from, to)? } catch { e => fail failure("$what: $e") }
 }
 
-priv fn write_text_file(path: str, text: str) needs { std.sys.Fs } fails { Fail } {
-    try { std.sys.write_text(path, text)? } catch { e => fail failure("Could not write $path: $e") }
+/// Moves the previous JAR backup back to `target` after a failed update.
+/// Returns `""` on success, or an honest warning that names the kept backup path.
+fn restore_jar_backup(backup: str, target: str) -> str needs { std.sys.Fs } {
+    let detail = try { std.sys.Fs.rename(backup, target)?; "" } catch { e => "$e" }
+    if detail.is_empty() {
+        ""
+    } else {
+        " The previous JAR could not be restored automatically ($detail); it remains safely at $backup."
+    }
 }
 
 /// Downloads a freshly resolved build into an empty directory and writes an unaccepted EULA.
@@ -176,13 +183,10 @@ pub fn create_server_files(version: str, build_id: u64, directory: str) -> Paper
         fail failure(msg)
     } }
 
-    let eula_temp = std.path.join(directory, ".eula.txt.$suffix.bloodmc-tmp")
     let eula_path = std.path.join(directory, "eula.txt")
     try {
-        write_text_file(eula_temp, "${EULA_HEADER}eula=false\n")?
-        move_file(eula_temp, eula_path, "Could not install EULA file")?
+        atomic_write_text(eula_path, "${EULA_HEADER}eula=false\n")?
     } catch { Fail { msg } => {
-        discard_file(eula_temp)
         discard_file(jar_path)
         fail failure(msg)
     } }
@@ -216,19 +220,21 @@ pub fn update_server_jar(version: str, installed_build: u64, jar_name: str, dire
         discard_file(temp)
         fail failure(msg)
     } }
-    try { move_file(temp, target, "Could not install update; previous JAR was restored")? } catch { Fail { msg } => {
-        try { std.sys.Fs.rename(backup, target)? } catch { _e => {} }
+    try { move_file(temp, target, "Could not install the update JAR")? } catch { Fail { msg } => {
+        let rollback_note = restore_jar_backup(backup, target)
         discard_file(temp)
-        fail failure(msg)
+        fail failure("$msg$rollback_note")
     } }
-    try { write_text_file(std.path.join(directory, ".bloodmc-paper-build"), "$jar_name|${fresh.id}\n")? } catch { Fail { msg } => {
+    let marker_path = std.path.join(directory, ".bloodmc-paper-build")
+    try { atomic_write_text(marker_path, "$jar_name|${fresh.id}\n")? } catch { Fail { msg } => {
+        // The new JAR is in place but its marker failed: remove it, then restore the old JAR.
         discard_file(target)
-        try { std.sys.Fs.rename(backup, target)? } catch { _e => {} }
-        fail failure("Could not save installed build metadata; previous JAR was restored: $msg")
+        let rollback_note = restore_jar_backup(backup, target)
+        fail failure("Could not save installed build metadata: $msg$rollback_note")
     } }
     fresh
 }
 
 pub fn accept_eula(directory: str) needs { std.sys.Fs } fails { Fail } {
-    write_text_file(std.path.join(directory, "eula.txt"), "${EULA_HEADER}eula=true\n")?
+    atomic_write_text(std.path.join(directory, "eula.txt"), "${EULA_HEADER}eula=true\n")?
 }

@@ -43,6 +43,8 @@ pub fn current_exe() -> str needs { std.sys.Fs, std.sys.Process } fails { Fail }
         let cmd = std.sys.command("powershell.exe")
         let args = ["-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-Process -Id ${std.os.current_pid()}).Path"]
         for arg in args { cmd.args.push(arg.clone()) }
+        // A blocked/slow PowerShell must not hang startup or the update flow (IMP-06).
+        cmd.timeout_ns = 8_000_000_000
         let output = try { std.sys.Process.run(cmd.clone())? } catch {
             std.sys.IoError { .. } => fail failure("Could not locate the running BloodMC executable.")
             std.sys.Nonzero { .. } => fail failure("Could not locate the running BloodMC executable.")

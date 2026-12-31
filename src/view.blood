@@ -603,6 +603,8 @@ priv fn backups_page(s: State, mut v: ui.View<Msg>) {
             v.col("restore-confirm", card(warn, 16.0, 12.0)) { mut v =>
                 label(mut v, "title", "Confirm restore", 0xffd5dc, 16.0)
                 para(mut v, "text", "Restore \"${s.restore_name}\" into the selected server folder? Current files are overwritten. BloodMC data in .bloodmc stays untouched, and a pre-restore ZIP is created first.", 0xe7c3cb, 13.0, 100)
+                let stopped_style = if s.restore_stopped_confirmed { green(mut v) } else { quiet(mut v) }
+                v.button_styled("restore-stopped", if s.restore_stopped_confirmed { "✓ Server is stopped — confirmed" } else { "Confirm the server is stopped" }, stopped_style, Msg.RestoreStopConfirm)
                 v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
                     let danger = accent(mut v)
                     v.button_styled("confirm", if s.backups_loading { "Restoring..." } else { "Restore now" }, danger, Msg.ConfirmRestore)

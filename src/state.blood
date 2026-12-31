@@ -132,6 +132,7 @@ pub enum Msg {
     CreateBackup,
     AskRestore { path: str, file_name: str },
     CancelRestore,
+    RestoreStopConfirm,
     ConfirmRestore,
     Poll,
 }
@@ -178,6 +179,8 @@ pub struct State {
     pub console_exit_code: u64 = 0
     pub console_busy: bool = false
     pub console_poll_inflight: bool = false
+    /// Consecutive console polls that returned no new line (drives adaptive backoff).
+    pub console_idle_polls: u64 = 0
     pub console_message: str = "Start a server to see its live console."
     /// Backups page (BMC-007).
     pub backups: Vec<BackupInfo> = []
@@ -189,11 +192,40 @@ pub struct State {
     pub backup_label: str = "manual"
     pub restore_path: str = ""
     pub restore_name: str = ""
+    /// Safety checkbox in the restore confirmation dialog (IMP-03).
+    pub restore_stopped_confirmed: bool = false
     /// Jobs sent to the worker that have not answered yet.
     pub pending: u64 = 0
     pub polling: bool = false
     pub quit: bool = false
     pub choosing_folder: bool = false
+}
+
+/// Console tail polls are self-managed (see `collect` in `main.blood`): their
+/// `ConsoleLines` answers must never decrement the pending job counter.
+pub fn done_is_console_lines(done: Done) -> bool {
+    match done {
+        .ConsoleLines { .. } => true,
+        _ => false,
+    }
+}
+
+/// True when a submitted job is one of the uncounted console tail polls.
+pub fn job_is_console_poll(job: Job) -> bool {
+    match job {
+        .ConsolePoll { .. } => true,
+        _ => false,
+    }
+}
+
+/// Compares two console rings for newly arrived output. Exact element comparison
+/// is cheap for the bounded (~200 line) ring and drives adaptive poll backoff.
+pub fn console_output_changed(old: [str], next: [str]) -> bool {
+    if old.len() != next.len() { return true }
+    for i in 0..old.len() {
+        if old[i] != next[i] { return true }
+    }
+    false
 }
 
 /// The server the EULA card acts on, if any.

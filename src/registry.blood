@@ -14,12 +14,75 @@ pub struct Registry {
     pub next_id: u64
 }
 
-/// Normalizes a directory for duplicate detection: trimmed, forward slashes,
-/// ASCII lowercase, and one trailing slash ignored.
-pub fn same_directory(left: str, right: str) -> bool {
-    let a = lower(left.trim().replace("\\", "/"))
-    let b = lower(right.trim().replace("\\", "/"))
-    a == b || a == "${b}/" || b == "${a}/"
+/// True when `path` starts with a Windows drive prefix such as `G:` or `c:`.
+pub fn is_drive_path(path: str) -> bool {
+    if path.len() < 2 { return false }
+    let c = path.byte(0)
+    let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+    letter && path.byte(1) == ':'
+}
+
+/// Removes the trailing dots/spaces Windows silently strips from path components.
+fn strip_windows_component_tail(part: str) -> str {
+    let end = part.len()
+    let cut = end
+    while cut > 0 {
+        let b = part.byte(cut - 1)
+        if b == '.' || b == ' ' { cut -= 1 } else { break }
+    }
+    if cut == end { part.clone() } else { "${part[0..cut]}" }
+}
+
+/// Pure lexical path key for duplicate detection and containment checks.
+///
+/// Unlike `std.path.resolve` this never touches the file system, so it also
+/// works for paths that do not exist yet and inside the VM test engine. It
+/// trims, normalizes separators, folds `.`/`..`, collapses duplicate slashes,
+/// drops trailing separators, lower-cases (the app targets Windows) and applies
+/// the Windows trailing-dot/space and verbatim-prefix quirks.
+pub fn canonical_key(path: str) -> str {
+    let trimmed = path.trim()
+    let windows_shape = trimmed.contains("\\") || is_drive_path(trimmed)
+    let unified = trimmed.replace("\\", "/")
+    // Drop the Windows verbatim prefix (`\\?\` -> `//?/`) that `Fs.resolve` may return.
+    let unified = if unified.starts_with("//?/") {
+        "${unified[4..unified.len()]}"
+    } else {
+        unified
+    }
+    let leading_slash = unified.starts_with("/")
+    let parts: Vec<str> = []
+    for raw in unified.split("/") {
+        if raw.is_empty() || raw == "." { continue }
+        if raw == ".." {
+            let last = parts.len()
+            if last > 0 && parts[last - 1] != ".." {
+                try { let _ = std.Vec.remove(mut parts, last - 1)? } catch { _e => {} }
+            } else {
+                parts.push("..".clone())
+            }
+            continue
+        }
+        let cleaned = if windows_shape { strip_windows_component_tail(raw) } else { raw.clone() }
+        if cleaned.is_empty() { continue }
+        parts.push(lower(cleaned))
+    }
+    let joined = std.text.join(parts, "/")
+    if leading_slash && !joined.starts_with("/") { "/$joined" } else { joined }
+}
+
+/// File-system-aware key: existing paths are resolved (symlinks followed,
+/// `.`/`..` folded by the OS); missing paths fall back to the lexical key.
+pub fn canonical_existing_key(path: str) -> str needs { std.sys.Fs } {
+    let resolved = try { std.path.resolve(path)? } catch { _e => path.clone() }
+    canonical_key(resolved)
+}
+
+/// True when two directory strings name the same location. Existing
+/// directories are compared through `std.path.resolve`; missing ones use the
+/// robust lexical key, so this never fails merely because a path is absent.
+pub fn same_directory(left: str, right: str) -> bool needs { std.sys.Fs } {
+    canonical_existing_key(left) == canonical_existing_key(right)
 }
 
 pub fn load_registry_file(path: str) -> Registry needs { std.sys.Fs } fails { Fail } {
@@ -37,7 +100,7 @@ pub fn save_registry_file(registry: Registry, path: str) needs { std.sys.Fs } fa
     try { std.sys.Fs.write_atomic(path, bytes)? } catch { e => fail failure("Could not save the server registry: $e") }
 }
 
-pub fn register_profile(mut registry: Registry, name: str, directory: str) -> ServerProfile fails { Fail } {
+pub fn register_profile(mut registry: Registry, name: str, directory: str) -> ServerProfile needs { std.sys.Fs } fails { Fail } {
     if name.trim().is_empty() || directory.trim().is_empty() {
         fail failure("name and directory must not be empty")
     }

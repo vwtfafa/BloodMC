@@ -1,0 +1,240 @@
+namespace bloodmc
+
+// W1 hardening tests (IMP-01..IMP-08). Everything here is effect-free so the
+// cases execute under `blood test --engine vm`; Fs/Process scenarios stay in
+// the native test files / CI.
+
+test "IMP-07 canonical key folds windows case slashes dots and parent refs" {
+    let base = canonical_key("G:\\mc")
+    assert canonical_key("G:/mc/") == base
+    assert canonical_key("G:\\mc\\.") == base
+    assert canonical_key("G:\\mc\\sub\\..") == base
+    assert canonical_key("g:\\Mc") == base
+    assert canonical_key("G:/mc.") == base
+    assert canonical_key("G:\\mc \\sub") == canonical_key("g:/mc/sub")
+    assert canonical_key("G:/mc2") != base
+    // Parent references above the root stay stable too.
+    assert canonical_key("G:/a/b/../../mc") == base
+}
+
+test "IMP-07 canonical key keeps posix roots and collapses slashes" {
+    assert canonical_key("/home/user/../user") == "/home/user"
+    assert canonical_key("/home//user/") == "/home/user"
+    assert canonical_key("relative/./path") == "relative/path"
+}
+
+test "IMP-03 backup containment accepts the managed folder and rejects escapes" {
+    let folder = "G:/data/backups/Server-3"
+    let good = "G:/data/backups/Server-3/manual-1.zip"
+    let accepted = try {
+        ensure_backup_within_folder(folder, good)?
+        true
+    } catch { Fail { .. } => false }
+    assert accepted
+
+    let traversal = "G:/data/backups/Server-3/../../evil.zip"
+    let rejected = try {
+        ensure_backup_within_folder(folder, traversal)?
+        false
+    } catch { Fail { .. } => true }
+    assert rejected
+
+    let other_drive = "D:/else/evil.zip"
+    let rejected_drive = try {
+        ensure_backup_within_folder(folder, other_drive)?
+        false
+    } catch { Fail { .. } => true }
+    assert rejected_drive
+}
+
+test "IMP-05 curl stderr summary keeps the last lines and strips CR" {
+    let raw = "\r\ncurl: (22) The requested URL returned error: 404\r\n"
+    let summary = summarize_curl_stderr(raw)
+    assert summary.contains("404")
+    assert !summary.contains("\r")
+
+    let many = "line0\nline1\nline2\nline3\nline4\nline5\nline6\nline7\n"
+    let tail = summarize_curl_stderr(many)
+    assert tail.contains("line7")
+    assert tail.contains("line3")
+    assert !tail.contains("line2")
+
+    assert truncate_utf8("abcdef", 3) == "abc"
+}
+
+test "IMP-05 curl failure message names exit code hint and detail" {
+    let http = curl_failure_message(22, "curl: (22) error 404")
+    assert http.contains("22")
+    assert http.contains("HTTP")
+    assert http.contains("404")
+
+    let connect = curl_failure_message(7, "")
+    assert connect.contains("7")
+    assert connect.contains("connect")
+
+    let generic = curl_failure_message(0, "")
+    assert generic.contains("Network")
+}
+
+test "IMP-08 log chunk feed handles CRLF fragments and caps the ring" {
+    let ring: Vec<str> = []
+    let pending = feed_log_lines(mut ring, "", "line1\nline2\n", 200)
+    assert pending == ""
+    assert ring.len() == 2
+    assert ring[0] == "line1"
+    assert ring[1] == "line2"
+
+    let ring2: Vec<str> = []
+    let p1 = feed_log_lines(mut ring2, "", "a\r\nb", 200)
+    assert ring2.len() == 1
+    assert ring2[0] == "a"
+    assert p1 == "b"
+    let p2 = feed_log_lines(mut ring2, p1, "\r\nc\r\n", 200)
+    assert p2 == ""
+    assert ring2.len() == 3
+    assert ring2[1] == "b"
+    assert ring2[2] == "c"
+
+    let ring3: Vec<str> = []
+    let _ = feed_log_lines(mut ring3, "", "l1\nl2\nl3\nl4\n", 2)
+    assert ring3.len() == 2
+    assert ring3[0] == "l3"
+    assert ring3[1] == "l4"
+}
+
+test "IMP-08 read window and rotation decisions are pure" {
+    assert !log_was_rotated(100, 150)
+    assert log_was_rotated(100, 50)
+    assert log_read_start(100, 150, 1024) == 100
+    assert log_read_start(0, 5_000_000, 1_048_576) == 3_951_424
+    assert log_read_start(100, 50, 1024) == 100
+    assert skip_first_line("partial\ncomplete") == "complete"
+    assert skip_first_line("no newline") == ""
+}
+
+test "IMP-01 exit history replaces per directory and can be cleared" {
+    let empty: Vec<ExitRecord> = []
+    let one = upsert_exit(empty.view_of(), "G:/srv", 7)
+    assert one.len() == 1
+    let replaced = upsert_exit(one.view_of(), "g:\\srv\\", 3)
+    assert replaced.len() == 1
+    assert replaced[0].code == 3
+    let code = exit_code_for(replaced.view_of(), "G:/srv/sub/..") ?? 0
+    assert code == 3
+    assert exit_code_for(replaced.view_of(), "G:/other").is_none()
+    let cleared = without_exit(replaced.view_of(), "G:/srv")
+    assert cleared.len() == 0
+}
+
+test "IMP-06 data dir chooser order and fallback" {
+    let env_wins = choose_data_dir(
+        Option<str>.Some("D:/data"),
+        Option<str>.Some("C:/app"),
+        Option<str>.Some("C:/Users/x/AppData/Local"),
+        true,
+    )
+    assert env_wins.source == "env"
+    assert env_wins.path == "D:/data"
+
+    let blank_env = choose_data_dir(
+        Option<str>.Some("   "),
+        Option<str>.Some("C:/app"),
+        Option<str>.None,
+        true,
+    )
+    assert blank_env.source == "exe"
+    assert canonical_key(blank_env.path) == canonical_key("C:/app/.bloodmc")
+
+    let appdata = choose_data_dir(
+        Option<str>.None,
+        Option<str>.Some("C:/Program Files/BloodMC"),
+        Option<str>.Some("D:/local"),
+        false,
+    )
+    assert appdata.source == "appdata"
+    assert canonical_key(appdata.path) == canonical_key("D:/local/BloodMC")
+
+    let last = choose_data_dir(Option<str>.None, Option<str>.None, Option<str>.None, false)
+    assert last.source == "cwd"
+    assert last.path == ".bloodmc"
+}
+
+test "IMP-06 data dir notice explains fallback and legacy registry" {
+    assert data_dir_notice("exe", Option<str>.None) == ""
+    let app_note = data_dir_notice("appdata", Option<str>.None)
+    assert app_note.contains("LOCALAPPDATA")
+    let legacy_note = data_dir_notice("appdata", Option<str>.Some("G:/old/servers.json"))
+    assert legacy_note.contains("G:/old/servers.json")
+    assert data_dir_notice("cwd", Option<str>.None).len() > 0
+}
+
+test "IMP-04 rollback summary reports counts and first failure" {
+    let none: Vec<str> = []
+    let ok = rollback_summary(none.view_of(), 2)
+    assert ok.contains("2")
+
+    let failures: Vec<str> = []
+    failures.push("could not restore a.jar from a.jar.bloodmc-backup-1")
+    let one = rollback_summary(failures.view_of(), 1)
+    assert one.contains("a.jar")
+    assert one.contains("one restore problem")
+
+    failures.push("could not restore b.jar")
+    let two = rollback_summary(failures.view_of(), 2)
+    assert two.contains("2 restore problem")
+    assert two.contains("and 1 more")
+}
+
+test "IMP-02 console done and job classification plus line change detection" {
+    let lines: Vec<str> = []
+    let console_done = Done.ConsoleLines {
+        directory: "G:/srv",
+        lines,
+        running: false,
+        exit_code: 0,
+        error: "",
+    }
+    assert done_is_console_lines(console_done)
+    let other = Done.Refreshed { servers: [], error: "" }
+    assert !done_is_console_lines(other)
+
+    assert job_is_console_poll(Job.ConsolePoll { directory: "G:/srv" })
+    assert !job_is_console_poll(Job.Refresh)
+
+    let a: Vec<str> = []
+    let b: Vec<str> = []
+    assert !console_output_changed(a.view_of(), b.view_of())
+    let c: Vec<str> = []
+    c.push("x")
+    assert console_output_changed(a.view_of(), c.view_of())
+    let d: Vec<str> = []
+    d.push("x")
+    assert !console_output_changed(c.view_of(), d.view_of())
+}
+
+test "IMP-02 restore confirm gate and console nav arm the pump" {
+    let s = State {}
+    s.restore_path = "G:/bak/x.zip"
+    s.restore_name = "x.zip"
+    s.backups_server_id = Option<u64>.Some(3)
+    s.backups_directory = "G:/srv"
+    let blocked = handle(mut s, Msg.ConfirmRestore)
+    assert blocked.is_none()
+    assert s.backups_message.contains("stopped")
+    s.restore_stopped_confirmed = true
+    let allowed = handle(mut s, Msg.ConfirmRestore)
+    assert allowed.is_some()
+
+    let console = State {}
+    console.servers.push(ServerProfile { id: 1, name: "Paper", directory: "G:/srv" })
+    let nav_job = handle(mut console, Msg.Nav { page: Page.Console })
+    assert nav_job.is_some()
+    assert console.console_poll_inflight
+    assert console.console_directory == "G:/srv"
+
+    let picked = State {}
+    let select_job = handle(mut picked, Msg.ConsoleSelect { directory: "G:/other" })
+    assert select_job.is_some()
+    assert picked.console_poll_inflight
+    assert picked.console_directory == "G:/other"
+}

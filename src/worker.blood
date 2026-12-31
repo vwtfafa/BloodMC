@@ -1,15 +1,54 @@
 namespace bloodmc
 
-/// The folder that holds `servers.json`: `BLOODMC_DATA_DIR`, else `.bloodmc` next to the executable.
-pub fn data_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    if std.sys.Env.var("BLOODMC_DATA_DIR") is .Some(dir) {
-        if !dir.is_empty() { return dir.clone() }
-    }
+/// Creates `folder` if needed and verifies that a file can be written and removed there.
+/// Every failure (missing permissions, read-only media, ...) yields `false`.
+pub fn probe_writable(folder: str) -> bool needs { std.sys.Fs } {
     try {
+        std.sys.Fs.make_dir_all(folder)?
+        let probe = std.path.join(folder, ".write-test-${std.os.current_pid()}")
+        let bytes: [u8] = "ok"
+        std.sys.Fs.write_atomic(probe, bytes)?
+        let _ = std.sys.Fs.read(probe)?
+        discard_file(probe)
+        true
+    } catch {
+        _e => false
+    }
+}
+
+/// Resolves the folder that holds `servers.json`, probing candidates for writability
+/// and falling back to the per-user folder before the relative `./.bloodmc` last resort.
+pub fn resolve_data_dir() -> DataDirChoice needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let env_override = std.sys.Env.var("BLOODMC_DATA_DIR")
+    // `std.path.parent` is POSIX-only, so use the separator-aware `parent_of`.
+    let exe_dir: Option<str> = try {
         let exe = current_exe()?
-        let parent = std.path.parent(exe)?
-        std.path.join(parent, ".bloodmc")
-    } catch { _e => ".bloodmc" }
+        .Some(parent_of(exe))
+    } catch {
+        _e => .None
+    }
+    let exe_candidate = exe_data_folder(exe_dir)
+    let exe_writable = match exe_candidate {
+        .Some(folder) => probe_writable(folder),
+        .None => false,
+    }
+    let state_base = std.sys.state_dir()
+    let app_candidate: Option<str> = match state_base {
+        .Some(base) => Option<str>.Some(join_data_path(base, "BloodMC")),
+        .None => Option<str>.None,
+    }
+    let app_writable = match app_candidate {
+        .Some(folder) => probe_writable(folder),
+        .None => false,
+    }
+    // Only offer the per-user folder to the pure chooser when it is actually writable.
+    let app_arg: Option<str> = if app_writable { state_base } else { Option<str>.None }
+    choose_data_dir(env_override, exe_dir, app_arg, exe_writable)
+}
+
+/// The folder that holds `servers.json` (convenience wrapper for callers that only need the path).
+pub fn data_dir() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    resolve_data_dir().path
 }
 
 priv fn registry_file(dir: str) -> str { std.path.join(dir, "servers.json") }
@@ -53,6 +92,8 @@ priv fn pick_folder() -> str needs { std.sys.Process } fails { Fail } {
     let cmd = std.sys.command("powershell.exe")
     let args = ["-NoProfile", "-STA", "-Command", script]
     for arg in args { cmd.args.push(arg.clone()) }
+    // A dismissed/blocked dialog must not pin the worker thread forever (IMP-06).
+    cmd.timeout_ns = 300_000_000_000
     let output = try { std.sys.Process.run(cmd)? } catch {
         std.sys.IoError { .. } => fail failure(unavailable)
         std.sys.Nonzero { .. } => fail failure(unavailable)
@@ -86,8 +127,7 @@ pub fn run_job(
             .ConsoleCommandSent { directory, error: "" }
         } catch { Fail { msg } => .ConsoleCommandSent { directory, error: msg } }
         .ConsolePoll { directory } => {
-            let (running, code) = refresh_server(mut manager, directory)
-            let lines = console_log_tail(console_log_path(directory))
+            let (lines, running, code) = poll_console(mut manager, directory)
             .ConsoleLines { directory, lines, running, exit_code: code, error: "" }
         }
         .ChooseFolder { create } => try {
@@ -181,6 +221,10 @@ pub fn run_job(
         .RestoreBackup { server_id, server_name, directory, backup_path } => {
             let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
             let error = try {
+                // Gate 1: BloodMC must not still own a live child for this server.
+                ensure_server_stopped(manager, directory)?
+                // Gate 2: the archive must be the managed backup folder, not an arbitrary path.
+                ensure_backup_within_folder(folder, backup_path)?
                 restore_backup(directory, backup_path)?
                 ""
             } catch { Fail { msg } => msg }

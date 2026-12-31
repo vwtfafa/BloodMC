@@ -10,13 +10,38 @@ pub struct RunningServer {
     pub exit_code: u64
 }
 
+/// Remembers how a self-exited child ended after its handle was reaped, so the
+/// UI can keep showing the exit code across later tail polls.
+pub struct ExitRecord {
+    pub directory: str
+    pub code: u64
+}
+
+/// Incremental tail cursor for one server's `.bloodmc/console.log`.
+pub struct LogCursor {
+    pub key: str
+    pub path: str
+    /// File byte offset already folded into `ring`.
+    pub position: u64
+    /// Last incomplete line fragment (no trailing newline yet).
+    pub pending: str
+    /// Bounded ring of complete lines (oldest first).
+    pub ring: Vec<str>
+}
+
 /// All server processes this BloodMC session launched. Lives on the worker thread.
 pub struct ServerManager {
-    pub running: Vec<RunningServer>
+    pub running: Vec<RunningServer>,
+    pub exits: Vec<ExitRecord>,
+    pub logs: Vec<LogCursor>,
 }
 
 pub fn manager_new() -> ServerManager {
-    ServerManager { running: std.Vec.new_linear<RunningServer>() }
+    ServerManager {
+        running: std.Vec.new_linear<RunningServer>(),
+        exits: [],
+        logs: [],
+    }
 }
 
 pub fn console_log_path(directory: str) -> str {
@@ -30,9 +55,51 @@ pub fn java_executable(java_home: str) -> str {
     std.path.join(std.path.join(java_home, "bin"), exe)
 }
 
-fn manager_index(m: ServerManager, directory: str) -> Option<u64> {
+fn manager_index(m: ServerManager, directory: str) -> Option<u64> needs { std.sys.Fs } {
     for i in 0..m.running.len() {
         if same_directory(m.running[i].directory, directory) { return .Some(i) }
+    }
+    .None
+}
+
+/// Restore guard (IMP-03): a server BloodMC still has a live child for must be
+/// stopped before its files are overwritten by a restore.
+pub fn ensure_server_stopped(m: ServerManager, directory: str) needs { std.sys.Fs } fails { Fail } {
+    if manager_index(m, directory).is_some() {
+        fail failure("Stop the server from the Console page before restoring a backup.")
+    }
+}
+
+/// Replaces any exit record for `directory` (newest wins, at most one per directory).
+pub fn upsert_exit(exits: [ExitRecord], directory: str, code: u64) -> Vec<ExitRecord> {
+    let out: Vec<ExitRecord> = []
+    let key = canonical_key(directory)
+    for record in exits {
+        if canonical_key(record.directory) != key {
+            out.push(ExitRecord { directory: record.directory.clone(), code: record.code })
+        }
+    }
+    out.push(ExitRecord { directory: directory.clone(), code })
+    out
+}
+
+/// Drops the exit record for `directory` (used before a fresh start).
+pub fn without_exit(exits: [ExitRecord], directory: str) -> Vec<ExitRecord> {
+    let out: Vec<ExitRecord> = []
+    let key = canonical_key(directory)
+    for record in exits {
+        if canonical_key(record.directory) != key {
+            out.push(ExitRecord { directory: record.directory.clone(), code: record.code })
+        }
+    }
+    out
+}
+
+/// The remembered exit code for a directory, if its child ended and was reaped.
+pub fn exit_code_for(exits: [ExitRecord], directory: str) -> Option<u64> {
+    let key = canonical_key(directory)
+    for record in exits {
+        if canonical_key(record.directory) == key { return .Some(record.code) }
     }
     .None
 }
@@ -46,9 +113,22 @@ pub fn start_server(
     java_exe: str,
     memory_mb: u64,
 ) -> u32 needs { std.sys.Process, std.sys.Fs } fails { Fail } {
-    if manager_index(m, directory).is_some() {
-        fail failure("This server is already running under BloodMC.")
+    // A leftover entry already flagged exited is reaped here so a crashed or
+    // stopped server can be started again without restarting the app.
+    match manager_index(m, directory) {
+        .Some(i) => {
+            if !m.running[i].exited {
+                fail failure("This server is already running under BloodMC.")
+            }
+            let stale = try { std.Vec.remove(mut m.running, i)? } catch {
+                _e => fail failure("Could not reap the stopped server process.")
+            }
+            std.sys.IoChild.abort(move stale.child)
+        }
+        .None => {}
     }
+    m.exits = without_exit(m.exits.view_of(), directory)
+
     if !safe_jar_name(jar) { fail failure("The detected server JAR name is unsafe.") }
     let jar_path = std.path.join(directory, jar)
     if !is_file(jar_path) { fail failure("The detected server JAR is missing: $jar") }
@@ -97,24 +177,41 @@ pub fn start_server(
     pid
 }
 
-/// Polls process state. Returns (running, exit_code). Never throws to the caller.
-pub fn refresh_server(mut m: ServerManager, directory: str) -> (bool, u64) needs { std.sys.Process } {
-    let .Some(i) = manager_index(m, directory) else { return (false, 0) }
+/// Polls process state. Returns (running, exit_code). A child that exited on its
+/// own is reaped and removed here, which makes an immediate restart possible.
+/// Never throws to the caller.
+pub fn refresh_server(mut m: ServerManager, directory: str) -> (bool, u64) needs { std.sys.Process, std.sys.Fs } {
+    let .Some(i) = manager_index(m, directory) else {
+        let remembered = exit_code_for(m.exits.view_of(), directory) ?? 0
+        return (false, remembered)
+    }
     if !m.running[i].exited {
         let status = try { std.sys.IoChild.try_wait(mut m.running[i].child)? } catch { _e => .None }
         if status is .Some(exit) {
-            m.running[i].exited = true
-            m.running[i].exit_code = match exit {
+            let code = match exit {
                 .Code { code } => code.to_u64(),
-                _ => 0,
+                _ => 0u64,
             }
+            let dead = try { std.Vec.remove(mut m.running, i)? } catch {
+                _e => {
+                    // Defensive fallback if the entry could not be removed.
+                    m.running[i].exited = true
+                    m.running[i].exit_code = code
+                    return (false, code)
+                }
+            }
+            // The child already exited; abort closes pipes and reaps the handle.
+            std.sys.IoChild.abort(move dead.child)
+            m.exits = upsert_exit(m.exits.view_of(), directory.clone(), code)
+            return (false, code)
         }
+        return (true, 0)
     }
-    (!m.running[i].exited, m.running[i].exit_code)
+    (false, m.running[i].exit_code)
 }
 
 /// Writes one console command to the server stdin.
-pub fn send_command(mut m: ServerManager, directory: str, command: str) needs { std.sys.Process } fails { Fail } {
+pub fn send_command(mut m: ServerManager, directory: str, command: str) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
     let .Some(i) = manager_index(m, directory) else {
         fail failure("This server is not running under BloodMC. Start it from the Console page.")
     }
@@ -127,9 +224,10 @@ pub fn send_command(mut m: ServerManager, directory: str, command: str) needs { 
 }
 
 /// Graceful `stop` with a bounded wait, then force-kill; `force` skips the graceful attempt.
-pub fn stop_server(mut m: ServerManager, directory: str, force: bool) needs { std.sys.Process } fails { Fail } {
+pub fn stop_server(mut m: ServerManager, directory: str, force: bool) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
     let .Some(i) = manager_index(m, directory) else {
-        fail failure("This server is not running under BloodMC.")
+        // Already exited and reaped by the poller (or never started here): stopping is idempotent.
+        return
     }
     if i >= m.running.len() { fail failure("Server entry vanished.") }
     let rs = try { std.Vec.remove(mut m.running, i)? } catch { _e => fail failure("Could not detach the server process.") }
@@ -152,7 +250,7 @@ pub fn stop_server(mut m: ServerManager, directory: str, force: bool) needs { st
 /// Best-effort cleanup when the worker thread shuts down with the application.
 /// Consumes the manager (and every linear child handle).
 pub fn shutdown_all(move m: ServerManager) needs { std.sys.Process } {
-    let ServerManager { running } = m
+    let ServerManager { running, exits: _, logs: _ } = m
     std.Vec.drain_with(move running) { move rs =>
         if !rs.exited {
             let payload = "stop\n"
@@ -164,14 +262,151 @@ pub fn shutdown_all(move m: ServerManager) needs { std.sys.Process } {
     }
 }
 
-/// Last console lines from the appended log file (bounded for the UI).
-pub fn console_log_tail(path: str) -> Vec<str> needs { std.sys.Fs } {
-    let lines: Vec<str> = []
-    let text = read_optional(path) ?? ""
-    for raw in text.lines() { lines.push(raw.clone()) }
-    let max_lines: u64 = 200
-    let start = if lines.len() > max_lines { lines.len() - max_lines } else { 0 }
-    let out: Vec<str> = []
-    for i in start..lines.len() { out.push(lines[i].clone()) }
-    out
+/// Number of complete console lines retained per server (the UI ring).
+pub const CONSOLE_RING_LINES: u64 = 200
+
+/// Largest byte range read in one poll when a log grew a lot between polls.
+const CONSOLE_MAX_READ: u64 = 1_048_576
+
+/// True when the file was rotated/truncated below the consumed offset.
+pub fn log_was_rotated(position: u64, size: u64) -> bool {
+    size < position
+}
+
+/// Offset to read from: the cursor position, unless the backlog exceeds the
+/// per-poll cap, in which case we jump to the newest bytes.
+pub fn log_read_start(position: u64, size: u64, max_read: u64) -> u64 {
+    if size <= position { return position }
+    let behind = size - position
+    if behind > max_read { size - max_read } else { position }
+}
+
+/// After a tail jump the chunk may start in the middle of a line; drop that
+/// first fragment up to and including the first newline.
+pub fn skip_first_line(text: str) -> str {
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' { return "${text[(i + 1)..text.len()]}" }
+    }
+    ""
+}
+
+/// Folds one decoded log chunk into the bounded line ring.
+///
+/// `pending` holds the incomplete final line between chunks. Splitting is on
+/// `\n`; a trailing `\r` of every complete line is removed so CRLF logs render
+/// without stray carriage returns. When `chunk` ends without a newline, its
+/// last segment becomes the new pending fragment.
+pub fn feed_log_lines(mut ring: Vec<str>, pending: str, chunk: str, max_lines: u64) -> str {
+    let combined = if pending.is_empty() { chunk.clone() } else { "$pending$chunk" }
+    let segments: Vec<str> = []
+    for part in combined.split("\n") { segments.push(part.clone()) }
+
+    let next_pending = ""
+    let complete_count = segments.len()
+    if combined.ends_with("\n") {
+        if complete_count > 0 { complete_count -= 1 }
+    } else if complete_count > 0 {
+        next_pending = segments[complete_count - 1].clone()
+        complete_count -= 1
+    }
+
+    for i in 0..complete_count {
+        let line = segments[i].clone()
+        if line.ends_with("\r") {
+            line = "${line[0..(line.len() - 1)]}"
+        }
+        ring.push(line)
+    }
+
+    if ring.len() > max_lines {
+        let start = ring.len() - max_lines
+        let capped: Vec<str> = []
+        for i in start..ring.len() { capped.push(ring[i].clone()) }
+        ring = capped
+    }
+    next_pending
+}
+
+fn log_cursor_index(cursors: [LogCursor], directory: str) -> Option<u64> {
+    let key = canonical_key(directory)
+    for i in 0..cursors.len() {
+        if canonical_key(cursors[i].key) == key { return .Some(i) }
+    }
+    .None
+}
+
+/// Reads exactly `[start, start+len)` from a file through a short-lived fd.
+/// Returns `.None` when the file cannot be opened or the range read fails; the
+/// caller then keeps its old offset and retries on the next poll.
+fn read_log_range(path: str, start: u64, len: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let opened: Option<std.os.Fd> =
+        try { .Some(std.sys.Fs.open(path, .Read)?) } catch { _e => .None }
+    let .Some(fd) = opened else { return .None }
+    let bytes = try { std.sys.Fs.read_exact_at(fd, start, len)? } catch {
+        _e => {
+            std.sys.Fs.close_quiet(fd)
+            return .None
+        }
+    }
+    std.sys.Fs.close_quiet(fd)
+    .Some(bytes)
+}
+
+/// Incrementally tails the console log for `directory`, refreshes process
+/// state and returns the bounded line ring together with `(running, code)`.
+/// Only newly appended bytes are read; a rotated/truncated log resets the
+/// cursor. This function never throws to the worker.
+pub fn poll_console(mut m: ServerManager, directory: str) -> (Vec<str>, bool, u64) needs { std.sys.Process, std.sys.Fs } {
+    let (running, code) = refresh_server(mut m, directory)
+    let path = console_log_path(directory)
+
+    let cursor = match log_cursor_index(m.logs.view_of(), directory) {
+        .Some(i) => i,
+        .None => {
+            m.logs.push(LogCursor {
+                key: directory.clone(),
+                path: path.clone(),
+                position: 0,
+                pending: "",
+                ring: [],
+            })
+            m.logs.len() - 1
+        }
+    }
+
+    let stat: Option<std.sys.Stat> =
+        try { .Some(std.sys.Fs.stat(path)?) } catch { _e => .None }
+    let .Some(info) = stat else {
+        return (m.logs[cursor].ring.clone(), running, code)
+    }
+    let size = info.len
+    let position = m.logs[cursor].position
+    let rotated = log_was_rotated(position, size)
+    let base = if rotated { 0 } else { position }
+    let start = log_read_start(base, size, CONSOLE_MAX_READ)
+    let jumped = start > base
+
+    if rotated {
+        m.logs[cursor].ring = []
+        m.logs[cursor].pending = ""
+    }
+
+    let next_position = if size > start {
+        let length = size - start
+        match read_log_range(path, start, length) {
+            .Some(bytes) => {
+                let text = std.text.from_utf8_lossy(bytes.view_of())
+                if jumped { text = skip_first_line(text) }
+                let old_pending = m.logs[cursor].pending.clone()
+                let pending = feed_log_lines(mut m.logs[cursor].ring, old_pending, text, CONSOLE_RING_LINES)
+                m.logs[cursor].pending = pending
+                size
+            }
+            .None => if rotated { 0 } else { position },
+        }
+    } else {
+        size
+    }
+    m.logs[cursor].position = next_position
+    (m.logs[cursor].ring.clone(), running, code)
 }

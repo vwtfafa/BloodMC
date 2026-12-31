@@ -203,6 +203,18 @@ priv fn path_within(dir: str, child: str) -> bool {
     c.starts_with("$d/")
 }
 
+/// Restore containment gate (IMP-03): the archive selected for restore must be
+/// the managed per-server backup folder itself or a file inside it. The lexical
+/// `canonical_key` folds `..`/`.` first, so traversal sequences cannot smuggle
+/// a path past the prefix check.
+pub fn ensure_backup_within_folder(folder: str, backup_path: str) fails { Fail } {
+    let root_key = canonical_key(folder)
+    let candidate_key = canonical_key(backup_path)
+    if candidate_key != root_key && !candidate_key.starts_with("${root_key}/") {
+        fail failure("The selected backup path is outside the managed backup folder.")
+    }
+}
+
 priv fn backup_stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
     try {
         .Some(std.sys.Fs.stat(path)?)
@@ -590,8 +602,8 @@ priv fn single_top_folder(staging: str) -> Option<str> needs { std.sys.Fs } {
 
 /// Recursively copies `src` over `dst`, replacing files and merging folders.
 /// At the top level, BloodMC state (`.bloodmc`) and restore staging folders
-/// are never overwritten from an archive.
-priv fn merge_tree(src: str, dst: str, top: bool) needs { std.sys.Fs } fails { Fail } {
+/// are never overwritten from an archive. Returns the number of files copied.
+priv fn merge_tree(src: str, dst: str, top: bool) -> u64 needs { std.sys.Fs } fails { Fail } {
     try {
         std.sys.Fs.make_dir_all(dst)?
     } catch {
@@ -602,6 +614,7 @@ priv fn merge_tree(src: str, dst: str, top: bool) needs { std.sys.Fs } fails { F
     } catch {
         e => fail failure("Could not read extracted folder '$src': $e")
     }
+    let copied: u64 = 0
     for entry in entries {
         let name = entry.name.clone()
         if top && (name == ".bloodmc" || name.starts_with(".bloodmc-restore-")) {
@@ -614,7 +627,7 @@ priv fn merge_tree(src: str, dst: str, top: bool) needs { std.sys.Fs } fails { F
             if is_file(to) {
                 discard_file(to)
             }
-            merge_tree(from, to, false)?
+            copied += merge_tree(from, to, false)?
         } else if entry.kind == std.sys.FileKind.File {
             // A directory standing where the archive wants a file is removed.
             if is_dir(to) {
@@ -623,10 +636,12 @@ priv fn merge_tree(src: str, dst: str, top: bool) needs { std.sys.Fs } fails { F
             try {
                 std.sys.Fs.copy_file(from, to)?
             } catch {
-                e => fail failure("Could not replace '$name' while restoring: $e")
+                e => fail failure("Could not replace '$name' after $copied restored file(s): $e")
             }
+            copied += 1
         }
     }
+    copied
 }
 
 /// Restores `backup_file` into the registered server directory.
@@ -683,7 +698,7 @@ pub fn restore_backup(
             .Some(wrapped) => wrapped,
             .None => staging.clone(),
         }
-        merge_tree(source, root, true)?
+        let _copied = merge_tree(source, root, true)?
         ""
     } catch {
         Fail { msg } => msg
@@ -691,7 +706,7 @@ pub fn restore_backup(
 
     if !problem.is_empty() {
         discard_tree(staging)
-        fail failure("Restore failed: $problem The server was not fully restored. The pre-restore safety backup was kept at ${pre.path}; restore that ZIP to return to the previous state.")
+        fail failure("Restore of '$archive_path' failed: $problem The server was not fully restored. The pre-restore safety backup was kept at ${pre.path}; restore that ZIP to return to the previous state.")
     }
 
     discard_tree(staging)
