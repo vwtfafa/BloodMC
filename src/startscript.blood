@@ -1,0 +1,195 @@
+namespace bloodmc
+
+/// Launch settings parsed from a Windows batch file or Unix shell script.
+pub struct ParsedStartScript {
+    pub java_exe: Option<str>
+    pub xms_mb: Option<u64>
+    pub xmx_mb: Option<u64>
+    pub jar_name: Option<str>
+    pub extra_jvm_args: Vec<str>
+    pub nogui: bool
+}
+
+priv fn startscript_is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Parses an inline Java heap flag and converts its value to whole MiB.
+pub fn parse_memory_mb(flag: str) -> Option<u64> {
+    let normalized = lower(flag.clone())
+    if !normalized.starts_with("-xmx") && !normalized.starts_with("-xms") { return .None }
+    if normalized.len() <= 4 { return .None }
+
+    let end = normalized.len()
+    let last = normalized.byte(end - 1)
+    let unit = if startscript_is_digit(last) { 'm' } else { last }
+    let digits_end = if startscript_is_digit(last) { end } else { end - 1 }
+    if digits_end <= 4 { return .None }
+    for i in 4..digits_end {
+        if !startscript_is_digit(normalized.byte(i)) { return .None }
+    }
+    if unit != 'k' && unit != 'm' && unit != 'g' { return .None }
+
+    let digits = "${normalized[4..digits_end]}"
+    let value = try { Option<u64>.Some(std.num.parse_u64(digits)?) } catch { _e => .None }
+    let .Some(amount) = value else { return .None }
+    let mb = if unit == 'g' {
+        if amount > 18014398509481983u64 {
+            Option<u64>.None
+        } else {
+            Option<u64>.Some(amount * 1024u64)
+        }
+    } else if unit == 'k' {
+        Option<u64>.Some(amount / 1024u64)
+    } else {
+        Option<u64>.Some(amount)
+    }
+    match mb {
+        .Some(result) => if result > 0 { .Some(result) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn is_space(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+/// Splits a command line on unquoted whitespace and removes matching quotes.
+pub fn tokenize_command_line(line: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let token = ""
+    let in_token = false
+    let quote: u8 = 0
+    let segment_start: u64 = 0
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if quote != 0 {
+            if c == quote {
+                token = "${token}${line[segment_start..i]}"
+                quote = 0
+                in_token = true
+                segment_start = i + 1
+            }
+        } else if c == '"' || c == '\'' {
+            token = "${token}${line[segment_start..i]}"
+            quote = c
+            in_token = true
+            segment_start = i + 1
+        } else if is_space(c) {
+            token = "${token}${line[segment_start..i]}"
+            if in_token {
+                tokens.push(token)
+                token = ""
+                in_token = false
+            }
+            segment_start = i + 1
+        } else {
+            in_token = true
+        }
+        i += 1
+    }
+    token = "${token}${line[segment_start..line.len()]}"
+    if in_token || !token.is_empty() { tokens.push(token) }
+    tokens
+}
+
+priv fn is_java_command(raw: str) -> bool {
+    let command = lower(raw.clone())
+    if command == "java" || command == "java.exe" || command == "%java%"
+        || command == "$$java" || command == "$${java}" { return true }
+    command.ends_with("\\java") || command.ends_with("/java")
+        || command.ends_with("\\java.exe") || command.ends_with("/java.exe")
+}
+
+priv fn jar_leaf(path: str) -> Option<str> {
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < path.len() {
+        let c = path.byte(i)
+        if c == '/' || c == '\\' { start = i + 1 }
+        i += 1
+    }
+    let leaf = "${path[start..path.len()]}"
+    if safe_jar_name(leaf.clone()) { .Some(leaf) } else { .None }
+}
+
+priv fn is_comment(line: str) -> bool {
+    let trimmed = line.trim()
+    let normalized = lower(trimmed.clone())
+    normalized.starts_with("#") || normalized.starts_with("::")
+        || normalized == "rem" || normalized.starts_with("rem ")
+        || normalized.starts_with("rem\t") || normalized.starts_with("@echo off")
+}
+
+/// Parses a Java `-jar` launch command from batch or shell script text.
+pub fn parse_start_script(text: str) -> ParsedStartScript {
+    let empty = ParsedStartScript {
+        java_exe: .None,
+        xms_mb: .None,
+        xmx_mb: .None,
+        jar_name: .None,
+        extra_jvm_args: [],
+        nogui: false,
+    }
+
+    for raw_line in text.split("\n") {
+        if is_comment(raw_line.clone()) { continue }
+        let tokens = tokenize_command_line(raw_line.clone())
+        let java_index: Option<u64> = .None
+        let java_token = ""
+        for i in 0..tokens.len() {
+            let candidate = tokens[i].clone()
+            let normalized = if candidate.starts_with("@") {
+                "${candidate[1..candidate.len()]}"
+            } else {
+                candidate.clone()
+            }
+            if is_java_command(normalized.clone()) {
+                java_index = .Some(i)
+                java_token = normalized
+                break
+            }
+        }
+        let .Some(start_index) = java_index else { continue }
+
+        let jar_index: Option<u64> = .None
+        for i in (start_index + 1)..tokens.len() {
+            if lower(tokens[i].clone()) == "-jar" {
+                jar_index = .Some(i)
+                break
+            }
+        }
+        let .Some(jar_option_index) = jar_index else { continue }
+        if jar_option_index + 1 >= tokens.len() { continue }
+
+        let parsed = empty
+        let normalized_java = lower(java_token.clone())
+        if normalized_java != "java" && normalized_java != "java.exe"
+            && !java_token.contains("%") && !java_token.contains("$") {
+            parsed.java_exe = .Some(java_token.clone())
+        }
+        parsed.jar_name = jar_leaf(tokens[jar_option_index + 1].clone())
+
+        for i in (start_index + 1)..jar_option_index {
+            let argument = tokens[i].clone()
+            let normalized = lower(argument.clone())
+            if normalized.starts_with("-xms") {
+                parsed.xms_mb = parse_memory_mb(argument.clone())
+            } else if normalized.starts_with("-xmx") {
+                parsed.xmx_mb = parse_memory_mb(argument.clone())
+            } else if normalized.starts_with("-xx:") || normalized.starts_with("-d")
+                || (normalized.starts_with("-x") && !normalized.starts_with("-xms")
+                    && !normalized.starts_with("-xmx")) {
+                parsed.extra_jvm_args.push(argument)
+            }
+        }
+        for i in (jar_option_index + 2)..tokens.len() {
+            let argument = lower(tokens[i].clone())
+            if argument == "nogui" || argument == "--nogui" {
+                parsed.nogui = true
+            }
+        }
+        return parsed
+    }
+
+    empty
+}
