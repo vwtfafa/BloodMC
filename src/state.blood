@@ -62,6 +62,7 @@ pub enum Job {
     StopServer { directory: str, force: bool },
     ConsoleCommand { directory: str, command: str },
     ConsolePoll { directory: str, source: LogSource },
+    CopyText { text: str, lines: u64 },
     UpdatePaper { directory: str, version: str, build: u64, jar: str },
     AcceptEula { directory: str },
     Scan { directory: str },
@@ -101,6 +102,7 @@ pub enum Done {
     ServerStopped { directory: str, error: str },
     ConsoleCommandSent { directory: str, error: str },
     ConsoleLines { directory: str, source: LogSource, lines: Vec<str>, running: bool, exit_code: u64, now_ns: u64, error: str },
+    ConsoleCopied { lines: u64, error: str },
     PaperUpdated { build: u64, metadata: Option<ServerMetadata>, error: str },
     Eula { error: str },
     Worlds { directory: str, level_name: str, worlds: Vec<str>, error: str },
@@ -168,6 +170,13 @@ pub enum Msg {
     ConsoleRestart,
     ConsoleSend,
     ConsoleSource { source: LogSource },
+    ConsoleFilter { value: str },
+    ConsoleTogglePause,
+    ConsoleToggleAutoscroll,
+    ConsoleHistoryUp,
+    ConsoleHistoryDown,
+    ConsoleCopyAll,
+    ConsoleQuick { command: str },
     OpenConsoleFolder { logs: bool },
     ConfirmContentStop,
     Scan,
@@ -296,6 +305,14 @@ pub struct State {
     /// Restart flow: graceful stop requested, and "Start again" offered afterwards.
     pub console_restart_pending: bool = false
     pub console_restart_ready: bool = false
+    /// IMP-12: console filter/pause/follow/history (view state only).
+    pub console_filter: str = ""
+    pub console_paused: bool = false
+    pub console_autoscroll: bool = true
+    /// Lines currently rendered in the output pane (frozen while follow is off).
+    pub console_shown_lines: Vec<str> = []
+    pub console_history: Vec<str> = []
+    pub console_history_pos: Option<u64> = .None
     /// Backups page (BMC-007).
     pub backups: Vec<BackupInfo> = []
     pub backups_server_id: Option<u64> = .None
@@ -338,6 +355,45 @@ pub fn job_is_console_poll(job: Job) -> bool {
         .ConsolePoll { .. } => true,
         _ => false,
     }
+}
+
+/// IMP-12: case-insensitive substring filter over the console ring; empty query keeps all lines.
+pub fn filter_console(lines: [str], query: str) -> Vec<str> {
+    let needle = lower(query.trim())
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        if needle.is_empty() || lower(lines[i]).contains(needle) {
+            out.push(lines[i].clone())
+        }
+    }
+    out
+}
+
+/// Joins console lines with newlines for the clipboard.
+pub fn join_console_lines(lines: [str]) -> str {
+    let out = ""
+    for i in 0..lines.len() {
+        if i > 0 { out = "$out\n" }
+        out = "$out${lines[i]}"
+    }
+    out
+}
+
+/// Records a sent console command in the bounded history (oldest first, max 50,
+/// duplicates moved to the end).
+pub fn remember_console_command(history: Vec<str>, command: str) -> Vec<str> {
+    let next: Vec<str> = []
+    for i in 0..history.len() {
+        if history[i] != command { next.push(history[i].clone()) }
+    }
+    next.push(command.clone())
+    if next.len() > 50 {
+        let trimmed: Vec<str> = []
+        let start = next.len() - 50
+        for i in start..next.len() { trimmed.push(next[i].clone()) }
+        return trimmed
+    }
+    next
 }
 
 /// Compares two console rings for newly arrived output. Exact element comparison

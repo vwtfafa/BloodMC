@@ -1583,6 +1583,36 @@ priv fn console_page(s: State, mut v: ui.View<Msg>) {
                     100,
                 )
             }
+            v.row("toolbar", ui.Box { justify: .SpaceBetween, align: .End, gap: 10.0 }) { mut v =>
+                v.col("filter-field", ui.Box { gap: 6.0, w: .Fixed { pt: 280.0 } }) { mut v =>
+                    eyebrow(mut v, "label", "FILTER LINES")
+                    input(
+                        mut v,
+                        "input",
+                        "Filter by text…",
+                        s.console_filter,
+                        { move value => Msg.ConsoleFilter { value } },
+                    )
+                }
+                v.row("tools", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    let pause_style = if s.console_paused { chip_selected(mut v) } else { btn_secondary(mut v) }
+                    v.button_styled(
+                        "pause",
+                        if s.console_paused { "Resume tail" } else { "Pause tail" },
+                        pause_style,
+                        Msg.ConsoleTogglePause,
+                    )
+                    let follow_style = if s.console_autoscroll { chip_selected(mut v) } else { btn_secondary(mut v) }
+                    v.button_styled(
+                        "follow",
+                        if s.console_autoscroll { "Follow: on" } else { "Follow: off" },
+                        follow_style,
+                        Msg.ConsoleToggleAutoscroll,
+                    )
+                    let copy_style = btn_secondary(mut v)
+                    v.button_styled("copy", "Copy visible", copy_style, Msg.ConsoleCopyAll)
+                }
+            }
             let out_st = v.style(ui.Style {
                 bg: .Some(rgb(C_INSET)),
                 border: .Some(rgb(C_BORDER)),
@@ -1590,19 +1620,26 @@ priv fn console_page(s: State, mut v: ui.View<Msg>) {
                 radius: 10.0,
             })
             let line_style = ink(mut v, 0xd3d0dc, 12.0)
+            let shown = filter_console(s.console_shown_lines.view_of(), s.console_filter.clone())
             v.scroll("console-out", ui.Box { style: out_st, h: .Fixed { pt: 340.0 }, gap: 1.0, pad: ui.Insets.all(12.0) }) { mut v =>
-                if s.console_lines.is_empty() {
-                    let empty_text: str = if s.console_source == .Paper {
-                        "No lines yet in logs/latest.log. Start the server (even outside BloodMC) and this tail updates automatically."
+                if shown.is_empty() {
+                    let empty_text: str = if !s.console_filter.trim().is_empty() {
+                        "No console lines match the filter."
+                    } else if s.console_lines.is_empty() {
+                        if s.console_source == .Paper {
+                            "No lines yet in logs/latest.log. Start the server (even outside BloodMC) and this tail updates automatically."
+                        } else {
+                            "No log lines yet. Start the server, or select it to load the tail of .bloodmc/console.log."
+                        }
                     } else {
-                        "No log lines yet. Start the server, or select it to load the tail of .bloodmc/console.log."
+                        "No visible lines. Turn Follow on to catch up to the live output."
                     }
                     label(mut v, "empty", empty_text, C_FAINT, 12.0)
                 } else {
                     v.col("lines", ui.Box { gap: 1.0 }) { mut v =>
-                        for i in 0..s.console_lines.len() {
+                        for i in 0..shown.len() {
                             v.row_ix(i, ui.Box {}) { mut v =>
-                                v.text("l", s.console_lines[i], line_style)
+                                v.text("l", shown[i], line_style)
                             }
                         }
                     }
@@ -1619,8 +1656,23 @@ priv fn console_page(s: State, mut v: ui.View<Msg>) {
                         { move value => Msg.ConsoleInput { value } },
                     )
                 }
+                let hist_prev = btn_subtle(mut v)
+                v.button_styled("history-prev", "↑", hist_prev, Msg.ConsoleHistoryUp)
+                let hist_next = btn_subtle(mut v)
+                v.button_styled("history-next", "↓", hist_next, Msg.ConsoleHistoryDown)
                 let send = btn_primary(mut v)
                 v.button_styled("send", "Send command", send, Msg.ConsoleSend)
+            }
+            v.row("quick-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                eyebrow(mut v, "label", "QUICK COMMANDS")
+                let cmds = ["list", "save-all", "seed", "whitelist list"]
+                for i in 0..cmds.len() {
+                    let style = btn_subtle(mut v)
+                    let cmd = cmds[i].clone()
+                    v.row_ix(i, ui.Box {}) { mut v =>
+                        v.button_styled("quick", cmd.clone(), style, Msg.ConsoleQuick { command: cmd })
+                    }
+                }
             }
         }
     }

@@ -34,6 +34,16 @@ priv fn content_target(s: State) -> str {
     if s.servers.len() > 0 { s.servers[0].directory.clone() } else { "" }
 }
 
+/// IMP-12: validates and records a console command in the history before sending it.
+priv fn console_send_command(mut s: State, command: str) -> Option<Job> {
+    let trimmed = command.trim().clone()
+    if trimmed.is_empty() || s.console_directory.is_empty() { return .None }
+    s.console_history = remember_console_command(s.console_history, trimmed.clone())
+    s.console_history_pos = .None
+    s.console_input = ""
+    .Some(.ConsoleCommand { directory: s.console_directory.clone(), command: trimmed })
+}
+
 /// Handles a user message. Returns the work for the background thread, if any.
 pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
     match move msg {
@@ -310,6 +320,9 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
         .ConsoleSelect { directory } => {
             s.console_directory = directory.clone()
             s.console_lines = []
+            s.console_shown_lines = []
+            s.console_paused = false
+            s.console_history_pos = .None
             s.console_running = false
             s.console_exit_code = 0
             // The returned poll is in flight for the newly selected directory.
@@ -327,6 +340,8 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             if s.console_busy || s.console_poll_inflight && source == s.console_source { return .None }
             s.console_source = source
             s.console_lines = []
+            s.console_shown_lines = []
+            s.console_paused = false
             s.console_poll_inflight = false
             s.console_idle_polls = 0
             s.console_restart_pending = false
@@ -348,6 +363,60 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             return .Some(.OpenConsoleFolder { directory: s.console_directory.clone(), logs })
         }
         .ConsoleInput { value } => s.console_input = value
+        .ConsoleFilter { value } => s.console_filter = value
+        .ConsoleTogglePause => {
+            s.console_paused = !s.console_paused
+            s.console_idle_polls = 0
+            if s.console_paused {
+                s.console_message = "Console paused: the display stays frozen while the ring keeps collecting output."
+            } else {
+                s.console_message = "Console resumed."
+                if s.page == Page.Console && !s.console_directory.is_empty() && !s.console_poll_inflight && !s.console_busy {
+                    s.console_poll_inflight = true
+                    return .Some(.ConsolePoll { directory: s.console_directory.clone(), source: s.console_source })
+                }
+            }
+        }
+        .ConsoleToggleAutoscroll => {
+            s.console_autoscroll = !s.console_autoscroll
+            if s.console_autoscroll { s.console_shown_lines = s.console_lines.clone() }
+        }
+        .ConsoleHistoryUp => {
+            if !s.console_history.is_empty() {
+                let next: u64 = match s.console_history_pos {
+                    .Some(pos) => if pos > 0 { pos - 1 } else { 0 }
+                    .None => s.console_history.len() - 1
+                }
+                s.console_history_pos = .Some(next)
+                s.console_input = s.console_history[next].clone()
+            }
+        }
+        .ConsoleHistoryDown => {
+            match s.console_history_pos {
+                .Some(pos) => {
+                    if pos + 1 < s.console_history.len() {
+                        let next = pos + 1
+                        s.console_history_pos = .Some(next)
+                        s.console_input = s.console_history[next].clone()
+                    } else {
+                        s.console_history_pos = .None
+                        s.console_input = ""
+                    }
+                }
+                .None => {}
+            }
+        }
+        .ConsoleCopyAll => {
+            let visible = filter_console(s.console_shown_lines.view_of(), s.console_filter.clone())
+            if visible.is_empty() {
+                s.console_message = "Nothing to copy: the console is empty or the filter matches no lines."
+                return .None
+            }
+            let text = join_console_lines(visible.view_of())
+            let lines = visible.len()
+            return .Some(.CopyText { text, lines })
+        }
+        .ConsoleQuick { command } => return console_send_command(mut s, command)
         .ConsoleStart => {
             if s.console_busy { return .None }
             if s.console_directory.is_empty() {
@@ -386,10 +455,8 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             return .Some(.StopServer { directory: s.console_directory.clone(), force: false })
         }
         .ConsoleSend => {
-            let command = s.console_input.trim().clone()
-            if command.is_empty() || s.console_directory.is_empty() { return .None }
-            s.console_input = ""
-            return .Some(.ConsoleCommand { directory: s.console_directory.clone(), command })
+            let typed = s.console_input.clone()
+            return console_send_command(mut s, typed)
         }
         .ScanServer { directory } => {
             if s.paper_loading { return .None }
@@ -1091,6 +1158,13 @@ pub fn apply(mut s: State, move done: Done) {
         .ConsoleCommandSent { directory: _, error } => {
             if !error.is_empty() { s.console_message = "Command failed: $error" }
         }
+        .ConsoleCopied { lines, error } => {
+            if error.is_empty() {
+                s.console_message = "Copied $lines console line(s) to the clipboard."
+            } else {
+                s.console_message = "Copy failed: $error"
+            }
+        }
         .ConsoleLines { directory, source, lines, running, exit_code, now_ns, error } => {
             // A late answer for a previously selected server or source must not
             // clear the in-flight state of the current console poll.
@@ -1099,6 +1173,7 @@ pub fn apply(mut s: State, move done: Done) {
                 let changed = console_output_changed(s.console_lines.view_of(), lines.view_of())
                 s.console_idle_polls = if changed { 0 } else { s.console_idle_polls + 1 }
                 s.console_lines = lines
+                if s.console_autoscroll { s.console_shown_lines = s.console_lines.clone() }
                 s.console_running = running
                 s.console_exit_code = exit_code
                 if source == .Paper {
