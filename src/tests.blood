@@ -484,3 +484,69 @@ test "IMP-27 paper log and console folder paths live under the server directory"
         assert console_folder_path("G:/srv").ends_with(".bloodmc")
     }
 }
+
+test "IMP-12 console filter is case-insensitive and preserves order" {
+    let lines: Vec<str> = ["[12:00] Server started", "[12:01] Alice joined", "[12:02] ERROR: boom"]
+    let all = filter_console(lines.view_of(), "")
+    assert all.len() == 3
+    let hits = filter_console(lines.view_of(), "ALICE")
+    assert hits.len() == 1
+    assert hits[0].contains("Alice")
+    let errors = filter_console(lines.view_of(), "error")
+    assert errors.len() == 1
+    assert filter_console(lines.view_of(), "nothing-matches").is_empty()
+}
+
+test "IMP-12 console history deduplicates, caps and joins text" {
+    let history: Vec<str> = []
+    history = remember_console_command(history, "list")
+    history = remember_console_command(history, "seed")
+    history = remember_console_command(history, "list")
+    assert history.len() == 2
+    assert history[0] == "seed"
+    assert history[1] == "list"
+    for i in 0..55 {
+        history = remember_console_command(history, "cmd$i")
+    }
+    assert history.len() == 50
+    assert history[49] == "cmd54"
+    assert history[0] == "cmd5"
+
+    let lines: Vec<str> = ["a", "b", "c"]
+    assert join_console_lines(lines.view_of()) == "a\nb\nc"
+}
+
+test "IMP-12 console quick command sends, records history and supports pause/copy" {
+    let s = State { console_directory: "G:/srv" }
+    let sent = handle(mut s, Msg.ConsoleQuick { command: " list " })
+    let ok = match sent {
+        .Some(.ConsoleCommand { directory, command }) => directory == "G:/srv" && command == "list"
+        _ => false,
+    }
+    assert ok
+    assert s.console_history.len() == 1
+    assert s.console_history[0] == "list"
+    assert s.console_input.is_empty()
+
+    assert handle(mut s, Msg.ConsoleHistoryUp).is_none()
+    assert s.console_input == "list"
+    assert handle(mut s, Msg.ConsoleHistoryDown).is_none()
+    assert s.console_input.is_empty()
+
+    assert handle(mut s, Msg.ConsoleTogglePause).is_none()
+    assert s.console_paused
+    assert handle(mut s, Msg.ConsoleTogglePause).is_none()
+    assert !s.console_paused
+
+    s.console_shown_lines.push("alpha")
+    s.console_shown_lines.push("beta")
+    s.console_filter = "alp"
+    let copied = handle(mut s, Msg.ConsoleCopyAll)
+    let lines = match copied {
+        .Some(.CopyText { text, lines }) => text == "alpha" && lines == 1
+        _ => false,
+    }
+    assert lines
+    s.console_filter = "zzz"
+    assert handle(mut s, Msg.ConsoleCopyAll).is_none()
+}
