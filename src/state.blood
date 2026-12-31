@@ -41,6 +41,9 @@ pub enum Job {
     Create { name: str, directory: str, version: str, build: u64 },
     Import { name: str, directory: str },
     Register { name: str, directory: str },
+    RenameServer { id: u64, name: str },
+    DuplicateServer { id: u64 },
+    DeleteServer { id: u64, delete_files: bool, confirm_name: str },
     ScanServer { directory: str },
     StartServer { directory: str },
     StopServer { directory: str, force: bool },
@@ -71,6 +74,9 @@ pub enum Done {
     Created { directory: str, version: str, build: u64, servers: Vec<ServerProfile>, installed: bool, error: str },
     Imported { directory: str, metadata: Option<ServerMetadata>, servers: Vec<ServerProfile>, error: str },
     Registered { servers: Vec<ServerProfile>, error: str },
+    ServerRenamed { servers: Vec<ServerProfile>, error: str },
+    ServerDuplicated { servers: Vec<ServerProfile>, error: str },
+    ServerRemoved { id: u64, directory: str, delete_files: bool, servers: Vec<ServerProfile>, error: str },
     ServerScanned { directory: str, metadata: Option<ServerMetadata>, error: str },
     ServerStarted { directory: str, pid: u32, started_ns: u64, warning: str, error: str },
     ServerStopped { directory: str, error: str },
@@ -110,6 +116,17 @@ pub enum Msg {
     Create,
     Import,
     Register,
+    BeginRenameServer { id: u64 },
+    RenameInput { value: str },
+    CancelRenameServer,
+    ConfirmRenameServer,
+    DuplicateServer { id: u64 },
+    AskRemoveServer { id: u64 },
+    RemoveToggleFiles,
+    RemoveInput { value: str },
+    CancelRemoveServer,
+    RemoveKeepFiles,
+    RemoveWithFiles,
     ConfirmUpdateStop,
     UpdatePaper,
     AcceptEula,
@@ -162,6 +179,15 @@ pub struct State {
     pub online: bool = false
     pub detail: str = "Loading the server registry…"
     pub servers: Vec<ServerProfile> = []
+    /// Profile management (IMP-13): inline rename and the remove confirmation panel.
+    pub profile_busy: bool = false
+    pub rename_server_id: Option<u64> = .None
+    pub rename_server_name: str = ""
+    pub remove_confirm_id: Option<u64> = .None
+    pub remove_confirm_name: str = ""
+    pub remove_confirm_directory: str = ""
+    pub remove_delete_files: bool = false
+    pub remove_confirm_input: str = ""
     pub create_name: str = ""
     pub create_directory: str = ""
     pub import_name: str = ""

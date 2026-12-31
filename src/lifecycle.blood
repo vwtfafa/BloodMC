@@ -235,6 +235,15 @@ pub fn ensure_server_stopped(m: ServerManager, directory: str) needs { std.sys.F
     }
 }
 
+/// Delete guard (IMP-13): reaps stale entries and refuses while the process is
+/// still live, so files cannot be deleted underneath a running server.
+pub fn ensure_server_not_live(mut m: ServerManager, directory: str) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+    let (running, _) = refresh_server(mut m, directory)
+    if running {
+        fail failure("Stop the server first: it is still running under BloodMC.")
+    }
+}
+
 /// Replaces any exit record for `directory` (newest wins, at most one per directory).
 pub fn upsert_exit(exits: [ExitRecord], directory: str, code: u64) -> Vec<ExitRecord> {
     let out: Vec<ExitRecord> = []

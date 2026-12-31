@@ -140,6 +140,102 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             s.paper_message = "Registering profile..."
             return .Some(.Register { name, directory })
         }
+        .BeginRenameServer { id } => {
+            if s.profile_busy { return .None }
+            let found = profile_for_id(s, id)
+            let .Some(profile) = found else {
+                s.paper_message = "That server profile no longer exists."
+                return .None
+            }
+            s.rename_server_id = .Some(id)
+            s.rename_server_name = profile.name.clone()
+            s.paper_message = "Renaming '${profile.name}'. Server files are not touched."
+        }
+        .RenameInput { value } => s.rename_server_name = value
+        .CancelRenameServer => {
+            s.rename_server_id = .None
+            s.rename_server_name = ""
+            s.paper_message = "Rename cancelled."
+        }
+        .ConfirmRenameServer => {
+            if s.profile_busy { return .None }
+            let .Some(id) = s.rename_server_id else {
+                s.paper_message = "Choose a server profile to rename first."
+                return .None
+            }
+            let name: str = s.rename_server_name.trim().clone()
+            if name.is_empty() {
+                s.paper_message = "Enter a non-empty profile name."
+                return .None
+            }
+            s.profile_busy = true
+            s.paper_message = "Renaming profile..."
+            return .Some(.RenameServer { id, name })
+        }
+        .DuplicateServer { id } => {
+            if s.profile_busy { return .None }
+            let found = profile_for_id(s, id)
+            let .Some(profile) = found else {
+                s.paper_message = "That server profile no longer exists."
+                return .None
+            }
+            s.profile_busy = true
+            s.paper_message = "Duplicating '${profile.name}' (the copy shares the same server folder)..."
+            return .Some(.DuplicateServer { id })
+        }
+        .AskRemoveServer { id } => {
+            if s.profile_busy { return .None }
+            let found = profile_for_id(s, id)
+            let .Some(profile) = found else {
+                s.paper_message = "That server profile no longer exists."
+                return .None
+            }
+            s.remove_confirm_id = .Some(id)
+            s.remove_confirm_name = profile.name.clone()
+            s.remove_confirm_directory = profile.directory.clone()
+            s.remove_delete_files = false
+            s.remove_confirm_input = ""
+            s.rename_server_id = .None
+            s.paper_message = "Confirm removing '${profile.name}'. Server files are kept by default."
+        }
+        .RemoveToggleFiles => {
+            s.remove_delete_files = !s.remove_delete_files
+            s.remove_confirm_input = ""
+        }
+        .RemoveInput { value } => s.remove_confirm_input = value
+        .CancelRemoveServer => {
+            s.remove_confirm_id = .None
+            s.remove_confirm_name = ""
+            s.remove_confirm_directory = ""
+            s.remove_delete_files = false
+            s.remove_confirm_input = ""
+            s.paper_message = "Removal cancelled."
+        }
+        .RemoveKeepFiles => {
+            if s.profile_busy { return .None }
+            let .Some(id) = s.remove_confirm_id else {
+                s.paper_message = "Choose a server profile to remove first."
+                return .None
+            }
+            s.profile_busy = true
+            s.paper_message = "Removing profile '${s.remove_confirm_name}' (server files are kept)..."
+            return .Some(.DeleteServer { id, delete_files: false, confirm_name: "" })
+        }
+        .RemoveWithFiles => {
+            if s.profile_busy { return .None }
+            let .Some(id) = s.remove_confirm_id else {
+                s.paper_message = "Choose a server profile to remove first."
+                return .None
+            }
+            if !delete_files_allowed(s.remove_confirm_name.clone(), s.remove_confirm_directory.clone(), s.remove_confirm_input.clone()) {
+                s.paper_message = "Type the exact profile name or folder name to confirm deleting server files."
+                return .None
+            }
+            let typed: str = s.remove_confirm_input.trim().clone()
+            s.profile_busy = true
+            s.paper_message = "Deleting profile '${s.remove_confirm_name}' and its server files..."
+            return .Some(.DeleteServer { id, delete_files: true, confirm_name: typed })
+        }
         .ConfirmUpdateStop => s.update_confirmed_stopped = !s.update_confirmed_stopped
         .UpdatePaper => {
             if s.paper_loading { return .None }
@@ -533,6 +629,81 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
     .None
 }
 
+priv fn profile_for_id(s: State, id: u64) -> Option<ServerProfile> {
+    for profile in s.servers {
+        if profile.id == id { return .Some(profile.clone()) }
+    }
+    Option<ServerProfile>.None
+}
+
+/// Drops selections that pointed at a removed profile (IMP-13), so Console,
+/// Content, Backups and metadata never stay attached to a vanished entry.
+/// A duplicated profile shares its folder, so directory-keyed selections stay
+/// while another remaining profile still points at the same directory.
+priv fn clear_removed_selections(mut s: State, id: u64, directory: str, remaining: [ServerProfile]) {
+    let dir_still = false
+    for profile in remaining {
+        if profile.directory == directory { dir_still = true }
+    }
+    if s.console_directory == directory && !dir_still {
+        s.console_directory = ""
+        s.console_lines = []
+        s.console_running = false
+        s.console_exit_code = 0
+        s.console_busy = false
+        s.console_poll_inflight = false
+        s.console_idle_polls = 0
+        s.console_message = "Start a server to see its live console."
+        s.console_started_ns = 0
+        s.console_diagnosis = ""
+        s.console_warning = ""
+        s.console_restart_pending = false
+        s.console_restart_ready = false
+    }
+    if s.content_directory == directory && !dir_still {
+        s.content_directory = ""
+        s.installed = []
+        s.selected_ids = []
+        s.content_confirmed_stopped = false
+        s.content_message = "Select a server, then scan its installed content."
+    }
+    let backups_match: bool = match s.backups_server_id {
+        .Some(server_id) => server_id == id,
+        .None => !dir_still && s.backups_directory == directory,
+    }
+    if backups_match {
+        s.backups = []
+        s.backups_server_id = .None
+        s.backups_server_name = ""
+        s.backups_directory = ""
+        s.backups_message = "Select a server to list its backups."
+        s.restore_path = ""
+        s.restore_name = ""
+        s.restore_stopped_confirmed = false
+    }
+    let metadata_match: bool = match s.metadata_directory {
+        .Some(selected) => selected == directory && !dir_still,
+        .None => false,
+    }
+    if metadata_match {
+        s.metadata = .None
+        s.metadata_directory = .None
+    }
+    let created_match: bool = match s.created_directory {
+        .Some(created) => created == directory && !dir_still,
+        .None => false,
+    }
+    if created_match { s.created_directory = .None }
+    let rename_match: bool = match s.rename_server_id {
+        .Some(renaming) => renaming == id,
+        .None => false,
+    }
+    if rename_match {
+        s.rename_server_id = .None
+        s.rename_server_name = ""
+    }
+}
+
 priv fn set_servers(mut s: State, servers: [ServerProfile]) {
     let next: Vec<ServerProfile> = []
     for server in servers { next.push(server.clone()) }
@@ -633,6 +804,51 @@ pub fn apply(mut s: State, move done: Done) {
                 s.detail = s.paper_message.clone()
             } else {
                 s.paper_message = "Registration failed: $error"
+                s.detail = error
+            }
+        }
+        .ServerRenamed { servers, error } => {
+            s.profile_busy = false
+            if error.is_empty() {
+                s.rename_server_id = .None
+                s.rename_server_name = ""
+                set_servers(mut s, servers.view_of())
+                s.paper_message = "Profile renamed. Server files were not touched."
+                s.detail = s.paper_message.clone()
+            } else {
+                s.paper_message = "Rename failed: $error"
+                s.detail = error
+            }
+        }
+        .ServerDuplicated { servers, error } => {
+            s.profile_busy = false
+            if error.is_empty() {
+                set_servers(mut s, servers.view_of())
+                s.paper_message = "Profile duplicated. The copy shares the same server folder as the original."
+                s.detail = s.paper_message.clone()
+            } else {
+                s.paper_message = "Duplicate failed: $error"
+                s.detail = error
+            }
+        }
+        .ServerRemoved { id, directory, delete_files, servers, error } => {
+            s.profile_busy = false
+            if error.is_empty() {
+                s.remove_confirm_id = .None
+                s.remove_confirm_name = ""
+                s.remove_confirm_directory = ""
+                s.remove_delete_files = false
+                s.remove_confirm_input = ""
+                clear_removed_selections(mut s, id, directory, servers.view_of())
+                set_servers(mut s, servers.view_of())
+                s.paper_message = if delete_files {
+                    "Server profile and its files were deleted."
+                } else {
+                    "Server profile removed. Server files were kept."
+                }
+                s.detail = s.paper_message.clone()
+            } else {
+                s.paper_message = "Removal failed: $error"
                 s.detail = error
             }
         }

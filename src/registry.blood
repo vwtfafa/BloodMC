@@ -126,3 +126,144 @@ pub fn register_server_at(path: str, name: str, directory: str) -> Registry need
     save_registry_file(registry, path)?
     registry
 }
+
+// ---------------------------------------------------------------------------
+// IMP-13: profile management (rename, remove, duplicate)
+// ---------------------------------------------------------------------------
+
+pub fn find_profile(registry: Registry, id: u64) -> Option<ServerProfile> {
+    for profile in registry.servers {
+        if profile.id == id { return .Some(profile.clone()) }
+    }
+    Option<ServerProfile>.None
+}
+
+/// Renames one profile in memory. Trims the name and rejects empty names or
+/// unknown IDs; touching the registry only, never server files.
+pub fn rename_profile(mut registry: Registry, id: u64, new_name: str) fails { Fail } {
+    let trimmed = new_name.trim().clone()
+    if trimmed.is_empty() { fail failure("name must not be empty") }
+    let found = false
+    for i in 0..registry.servers.len() {
+        if registry.servers[i].id == id {
+            registry.servers[i].name = trimmed.clone()
+            found = true
+            break
+        }
+    }
+    if !found { fail failure("server profile not found") }
+}
+
+/// Removes one profile entry from memory. Server files are never touched here.
+pub fn remove_profile(mut registry: Registry, id: u64) fails { Fail } {
+    let index: Option<u64> = .None
+    for i in 0..registry.servers.len() {
+        if registry.servers[i].id == id {
+            index = .Some(i)
+            break
+        }
+    }
+    let .Some(found) = index else { fail failure("server profile not found") }
+    try { let _ = std.Vec.remove(mut registry.servers, found)? } catch { _e => fail failure("Could not remove the server profile.") }
+}
+
+/// Adds a copy of profile `id` with a new ID and name. The copy intentionally
+/// shares the same server folder ("profile clone" for different settings).
+pub fn duplicate_profile(mut registry: Registry, id: u64, new_name: str) fails { Fail } {
+    let trimmed = new_name.trim().clone()
+    if trimmed.is_empty() { fail failure("name must not be empty") }
+    let source = find_profile(registry.clone(), id)
+    let .Some(original) = source else { fail failure("server profile not found") }
+    let copy = ServerProfile {
+        id: registry.next_id,
+        name: trimmed.clone(),
+        directory: original.directory.clone(),
+    }
+    registry.next_id += 1
+    registry.servers.push(copy)
+}
+
+priv fn profile_name_taken(registry: Registry, name: str) -> bool {
+    let wanted = name.trim()
+    for profile in registry.servers {
+        if profile.name.trim() == wanted { return true }
+    }
+    false
+}
+
+/// `"<name> copy"`, or `"<name> copy 2"`, ... when that name already exists.
+pub fn suggest_copy_name(registry: Registry, base: str) -> str {
+    let stem = base.trim().clone()
+    let candidate = "$stem copy"
+    if !profile_name_taken(registry.clone(), candidate.clone()) { return candidate }
+    let n = 2u64
+    while n < 10000u64 {
+        let next = "$stem copy $n"
+        if !profile_name_taken(registry.clone(), next.clone()) { return next }
+        n += 1
+    }
+    candidate
+}
+
+/// Renames a profile and persists the registry. Returns the new registry content.
+pub fn rename_server_at(path: str, id: u64, new_name: str) -> Registry needs { std.sys.Fs } fails { Fail } {
+    let registry = load_registry_file(path)?
+    rename_profile(mut registry, id, new_name)?
+    save_registry_file(registry, path)?
+    registry
+}
+
+/// Removes a profile from the registry and persists it (files stay untouched).
+pub fn remove_server_at(path: str, id: u64) -> Registry needs { std.sys.Fs } fails { Fail } {
+    let registry = load_registry_file(path)?
+    remove_profile(mut registry, id)?
+    save_registry_file(registry, path)?
+    registry
+}
+
+/// Duplicates a profile under an automatic unique copy name and persists it.
+pub fn duplicate_server_at(path: str, id: u64) -> Registry needs { std.sys.Fs } fails { Fail } {
+    let registry = load_registry_file(path)?
+    let source = find_profile(registry.clone(), id)
+    let .Some(original) = source else { fail failure("server profile not found") }
+    let name = suggest_copy_name(registry.clone(), original.name.clone())
+    duplicate_profile(mut registry, id, name)?
+    save_registry_file(registry, path)?
+    registry
+}
+
+/// Typed confirmation for deleting profile files: exact profile name.
+pub fn delete_confirms(name: str, typed: str) -> bool {
+    let expected = name.trim()
+    let got = typed.trim()
+    !expected.is_empty() && !got.is_empty() && got == expected
+}
+
+/// Accepts the exact profile name or the folder leaf as typed confirmation.
+pub fn delete_files_allowed(profile_name: str, directory: str, typed: str) -> bool {
+    if delete_confirms(profile_name.clone(), typed.clone()) { return true }
+    let leaf = leaf_name(directory.clone())
+    delete_confirms(leaf, typed)
+}
+
+/// Refuses obviously dangerous delete targets (empty paths, drive roots, `/`).
+pub fn safe_to_delete_files(directory: str) -> bool {
+    if directory.trim().is_empty() { return false }
+    let key = canonical_key(directory)
+    if key.is_empty() || key == "/" { return false }
+    if key.len() <= 1 { return false }
+    if key.len() == 2 && key.byte(1) == ':' { return false }
+    true
+}
+
+/// Pure pre-check before deleting server files (IMP-13): the typed text must
+/// match the profile name or folder leaf, and the target must not be a root.
+/// Runs before any disk mutation so a wrong confirmation never deletes files.
+pub fn validate_delete_request(name: str, directory: str, typed: str) fails { Fail } {
+    if !delete_files_allowed(name, directory, typed) {
+        fail failure("Type the exact profile name or folder name to confirm deleting server files.")
+    }
+    if !safe_to_delete_files(directory) {
+        fail failure("Refusing to delete this folder: it looks like a drive or system root.")
+    }
+}
