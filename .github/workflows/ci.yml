@@ -72,7 +72,7 @@ jobs:
         run: |
           mkdir -p dist
           blood build bloodmc.main -o dist/BloodMC.exe
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: BloodMC-windows-${{ github.sha }}
           path: dist/BloodMC.exe
@@ -93,7 +93,7 @@ jobs:
           fetch-depth: 0
 
       - name: Download Windows executable
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           name: BloodMC-windows-${{ github.sha }}
           path: dist
@@ -124,7 +124,7 @@ jobs:
             > dist/BloodMC-update.json
 
       - name: Publish commit-tagged release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: build-${{ github.sha }}
           name: BloodMC build ${{ github.sha }}
