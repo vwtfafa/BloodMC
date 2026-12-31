@@ -1,0 +1,297 @@
+namespace bloodmc
+
+// ---- Content --------------------------------------------------------------
+
+priv fn content_page(s: State, mut v: ui.View<Msg>) {
+    let panel = panel_style(mut v)
+    let item = item_style(mut v)
+    let inset = inset_style(mut v)
+
+    v.col("server-card", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "Target server", C_TEXT, 17.0)
+            label(
+                mut v,
+                "intro",
+                "Choose the server to manage. Installing and updating requires it to be fully stopped.",
+                C_MUTED,
+                12.5,
+            )
+        }
+        if s.servers.is_empty() {
+            v.col("empty", ui.Box { style: inset, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                label_semi(mut v, "title", "No server registered", C_TEXT, 14.0)
+                label(mut v, "text", "Add or import a server first, then come back to manage its content.", C_MUTED, 12.5)
+                v.row("action", ui.Box {}) { mut v =>
+                    let primary = btn_primary(mut v)
+                    v.button_styled("go-servers", "Open Servers", primary, Msg.Nav { page: .Servers })
+                }
+            }
+        } else {
+            v.col("servers", ui.Box { gap: 6.0 }) { mut v =>
+                for i in 0..s.servers.len() {
+                    let selected = s.content_directory == s.servers[i].directory
+                    v.row_ix(i, ui.Box {}) { mut v =>
+                        let style = if selected { chip_selected(mut v) } else { item_button_idle(mut v) }
+                        let mark = if selected { "✓" } else { "·" }
+                        v.button_box(
+                            "server",
+                            "$mark  ${s.servers[i].name}  ·  ${s.servers[i].directory}",
+                            .Fill,
+                            .Hug,
+                            style,
+                            Msg.SelectServer { directory: s.servers[i].directory.clone() },
+                        )
+                    }
+                }
+            }
+            v.row("confirm-row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                let confirm = if s.content_confirmed_stopped { toggle_on(mut v) } else { btn_secondary(mut v) }
+                v.button_styled(
+                    "confirm-stopped",
+                    if s.content_confirmed_stopped { "✓ Server stopped — confirmed" } else { "Confirm server is fully stopped" },
+                    confirm,
+                    Msg.ConfirmContentStop,
+                )
+            }
+            v.row("inventory-actions", ui.Box { gap: 8.0 }) { mut v =>
+                let scan_style = btn_secondary(mut v)
+                v.button_styled(
+                    "scan",
+                    if s.content_loading { "Working..." } else { "Scan installed content" },
+                    scan_style,
+                    Msg.Scan,
+                )
+                let check_style = btn_secondary(mut v)
+                v.button_styled("check", "Check for updates", check_style, Msg.CheckUpdates)
+                let update_style = btn_primary(mut v)
+                v.button_styled(
+                    "update-selected",
+                    "Update selected (${s.selected_ids.len()})",
+                    update_style,
+                    Msg.UpdateSelected,
+                )
+            }
+        }
+        if !s.content_message.is_empty() {
+            label(mut v, "message", s.content_message, C_MUTED, 12.5)
+        }
+        if !s.content_compat_warning.is_empty() {
+            banner(
+                mut v,
+                "compat-warning",
+                "Compatibility warning",
+                s.content_compat_warning,
+                C_WARN,
+                C_WARN_SOFT,
+                C_WARN_BORDER,
+                100,
+            )
+        }
+    }
+
+    v.col("installed-card", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            label_semi(mut v, "title", "Installed on this server", C_TEXT, 17.0)
+            badge(mut v, "count", "${s.installed.len()}", C_MUTED, C_CARD_HEAD, C_BORDER)
+        }
+        if s.installed.is_empty() {
+            v.col("empty", ui.Box { style: inset, gap: 4.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                label_semi(mut v, "title", "Nothing listed yet", C_TEXT, 13.5)
+                label(
+                    mut v,
+                    "text",
+                    "Select a server and scan its installed content to see plugins and datapacks.",
+                    C_MUTED,
+                    12.5,
+                )
+            }
+        }
+        v.col("installed", ui.Box { gap: 8.0 }) { mut v =>
+            for i in 0..s.installed.len() {
+                let managed = s.installed[i].record.managed
+                let check_failed = !s.installed[i].check_error.is_empty()
+                let update_available = s.installed[i].update_available
+                v.col_ix(i, ui.Box { style: item, gap: 6.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                        label_med(mut v, "title", s.installed[i].record.project_title, C_TEXT, 14.0)
+                        if !managed {
+                            badge(mut v, "status", "Detected", C_MUTED, C_INSET, C_BORDER)
+                        } else if check_failed {
+                            badge(mut v, "status", "Update check failed", C_DANGER, C_DANGER_SOFT, C_DANGER_BORDER)
+                        } else if update_available {
+                            badge(mut v, "status", "Update available", C_WARN, C_WARN_SOFT, C_WARN_BORDER)
+                        } else {
+                            badge(mut v, "status", "Managed · current", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
+                        }
+                    }
+                    let version: str = s.installed[i].record.version_number.clone() ?? "version unknown"
+                    label(
+                        mut v,
+                        "meta",
+                        "${s.installed[i].record.kind} · $version · ${s.installed[i].record.install_path}",
+                        C_MUTED,
+                        12.0,
+                    )
+                    if check_failed {
+                        para(mut v, "check-error", "Update check failed: ${s.installed[i].check_error}", C_DANGER, 12.0, 100)
+                    }
+                    if !s.installed[i].compat_warning.is_empty() {
+                        para(mut v, "compat-warning", s.installed[i].compat_warning, C_WARN, 12.0, 100)
+                    }
+                    if managed && update_available && !check_failed {
+                        let selected = s.selected_ids.contains(s.installed[i].record.id)
+                        let style = if selected { toggle_on(mut v) } else { btn_secondary(mut v) }
+                        v.row("select-row", ui.Box {}) { mut v =>
+                            v.button_styled(
+                                "select",
+                                if selected { "✓ Selected for update" } else { "Select for update" },
+                                style,
+                                Msg.ToggleSelect { id: s.installed[i].record.id.clone() },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    v.col("discover-card", ui.Box { style: panel, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "Discover on Modrinth", C_TEXT, 17.0)
+            label(
+                mut v,
+                "intro",
+                "Search compatible plugins and datapacks and install them with hash verification.",
+                C_MUTED,
+                12.5,
+            )
+        }
+        v.row("kinds", ui.Box { gap: 6.0 }) { mut v =>
+            let plugin_style = if s.kind == .Plugin { chip_selected(mut v) } else { chip_idle(mut v) }
+            v.button_styled("plugins", "Plugins", plugin_style, Msg.Kind { kind: .Plugin })
+            let pack_style = if s.kind == .Datapack { chip_selected(mut v) } else { chip_idle(mut v) }
+            v.button_styled("datapacks", "Datapacks", pack_style, Msg.Kind { kind: .Datapack })
+        }
+        v.row("search-row", ui.Box { gap: 10.0, align: .End }) { mut v =>
+            v.col("query", ui.Box { gap: 6.0 }) { mut v =>
+                eyebrow(mut v, "label", "MODRINTH SEARCH")
+                input(mut v, "input", "Search Modrinth…", s.query, { move value => Msg.Query { value } })
+            }
+            let search_style = btn_primary(mut v)
+            v.button_styled(
+                "search",
+                if s.content_loading { "Searching..." } else { "Search Modrinth" },
+                search_style,
+                Msg.Search,
+            )
+        }
+        if s.kind == .Datapack {
+            v.col("world", ui.Box { gap: 6.0 }) { mut v =>
+                eyebrow(mut v, "label", "DATAPACK WORLD FOLDER")
+                let current = if s.world_custom {
+                    "Custom: ${s.world}"
+                } else if !s.content_level_name.is_empty() && s.world == s.content_level_name {
+                    "${s.world} (primary)"
+                } else {
+                    "${s.world}"
+                }
+                let arrow = if s.world_menu_open { "▴" } else { "▾" }
+                let closed = dropdown_style(mut v)
+                v.button_box("world-dropdown", "$current  $arrow", .Fill, .Hug, closed, Msg.ToggleWorldMenu)
+                if s.world_menu_open {
+                    let menu = v.style(ui.Style {
+                        bg: .Some(rgb(C_CARD)),
+                        border: .Some(rgb(C_BORDER_STRONG)),
+                        border_w: 1.0,
+                        radius: 10.0,
+                    })
+                    v.scroll("world-menu", ui.Box { style: menu, h: .Fixed { pt: 170.0 }, gap: 4.0, pad: ui.Insets.all(6.0) }) { mut v =>
+                        if !s.content_level_name.is_empty() {
+                            let chosen = s.world == s.content_level_name && !s.world_custom
+                            let style = if chosen { chip_selected(mut v) } else { item_button_idle(mut v) }
+                            v.button_box(
+                                "primary",
+                                "Primary world (level-name): ${s.content_level_name}",
+                                .Fill,
+                                .Hug,
+                                style,
+                                Msg.PickWorld { world: s.content_level_name.clone() },
+                            )
+                        }
+                        for i in 0..s.content_worlds.len() {
+                            if s.content_worlds[i] == s.content_level_name { continue }
+                            let chosen = s.world == s.content_worlds[i] && !s.world_custom
+                            let style = if chosen { chip_selected(mut v) } else { item_button_idle(mut v) }
+                            v.row_ix(i, ui.Box {}) { mut v =>
+                                v.button_box(
+                                    "pick",
+                                    s.content_worlds[i].clone(),
+                                    .Fill,
+                                    .Hug,
+                                    style,
+                                    Msg.PickWorld { world: s.content_worlds[i].clone() },
+                                )
+                            }
+                        }
+                        let custom_style = if s.world_custom { chip_selected(mut v) } else { item_button_idle(mut v) }
+                        v.button_box("custom", "Custom folder…", .Fill, .Hug, custom_style, Msg.UseCustomWorld)
+                    }
+                }
+                if s.world_custom {
+                    input(mut v, "input", "World folder", s.world, { move value => Msg.World { value } })
+                }
+                para(
+                    mut v,
+                    "hint",
+                    "Datapacks install into <selected world>/datapacks. The nether and end dimensions share this world selection.",
+                    C_MUTED,
+                    12.0,
+                    95,
+                )
+            }
+        }
+        if s.results.is_empty() {
+            v.col("no-results", ui.Box { style: inset, gap: 4.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                label_semi(mut v, "title", "Nothing to show yet", C_TEXT, 13.5)
+                label(
+                    mut v,
+                    "text",
+                    if s.query.trim().is_empty() {
+                        "Search Modrinth to discover plugins or datapacks."
+                    } else {
+                        "No projects found. Try another search term or switch the content type."
+                    },
+                    C_MUTED,
+                    12.5,
+                )
+            }
+        }
+        v.col("results", ui.Box { gap: 8.0 }) { mut v =>
+            for i in 0..s.results.len() {
+                v.col_ix(i, ui.Box { style: item, gap: 6.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.row("top", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                        label_med(mut v, "title", s.results[i].title, C_TEXT, 14.0)
+                        label(
+                            mut v,
+                            "meta",
+                            "${s.results[i].downloads} downloads · ${s.results[i].slug}",
+                            C_MUTED,
+                            12.0,
+                        )
+                    }
+                    para(mut v, "description", s.results[i].description, C_MUTED, 12.5, 100)
+                    v.row("action", ui.Box { justify: .End }) { mut v =>
+                        let go = btn_primary(mut v)
+                        v.button_styled(
+                            "install",
+                            "Install & verify",
+                            go,
+                            Msg.Install { project_id: s.results[i].id.clone(), kind: s.results[i].kind },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

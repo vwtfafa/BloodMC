@@ -1,0 +1,287 @@
+namespace bloodmc
+
+// ---- Backups --------------------------------------------------------------
+
+priv fn backup_time_text(seconds: i64) -> str {
+    if seconds <= 0 {
+        "time unknown"
+    } else {
+        let stamp = std.time.Timestamp { ns: seconds * 1_000_000_000 }
+        std.time.format_rfc3339(stamp)
+    }
+}
+
+priv fn backups_page(s: State, mut v: ui.View<Msg>) {
+    let panel = panel_style(mut v)
+    let item = item_style(mut v)
+    let inset = inset_style(mut v)
+
+    v.col("intro", ui.Box { style: panel, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "Server backups", C_TEXT, 17.0)
+            label(
+                mut v,
+                "intro",
+                "Create ZIP snapshots and restore them safely. Every restore writes an automatic pre-restore backup first; stop the server before restoring.",
+                C_MUTED,
+                12.5,
+            )
+        }
+        if s.servers.is_empty() {
+            v.col("empty", ui.Box { style: inset, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                label_semi(mut v, "title", "No server registered", C_TEXT, 14.0)
+                label(
+                    mut v,
+                    "text",
+                    "Add or import a server first, then come back to create and restore backups.",
+                    C_MUTED,
+                    12.5,
+                )
+                v.row("action", ui.Box {}) { mut v =>
+                    let primary = btn_primary(mut v)
+                    v.button_styled("go-servers", "Open Servers", primary, Msg.Nav { page: .Servers })
+                }
+            }
+        } else {
+            v.col("select-wrap", ui.Box { gap: 6.0 }) { mut v =>
+                eyebrow(mut v, "label", "SERVER")
+                v.row("selector", ui.Box { gap: 6.0 }) { mut v =>
+                    for i in 0..s.servers.len() {
+                        let selected = s.backups_server_id == .Some(s.servers[i].id)
+                        let style = if selected { chip_selected(mut v) } else { chip_idle(mut v) }
+                        let name = if selected { "✓ ${s.servers[i].name}" } else { s.servers[i].name }
+                        v.row_ix(i, ui.Box {}) { mut v =>
+                            v.button_styled(
+                                "b",
+                                name,
+                                style,
+                                Msg.SelectBackupServer {
+                                    server_id: s.servers[i].id,
+                                    name: s.servers[i].name.clone(),
+                                    directory: s.servers[i].directory.clone(),
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !s.servers.is_empty() {
+        v.col("actions-card", ui.Box { style: panel, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+                label_semi(mut v, "title", "Create a backup", C_TEXT, 17.0)
+                v.row("secondary-actions", ui.Box { gap: 6.0 }) { mut v =>
+                    let secondary = btn_secondary(mut v)
+                    v.button_styled("refresh", "Refresh list", secondary, Msg.RefreshBackups)
+                    let folder = btn_secondary(mut v)
+                    v.button_styled("folder", "Open backup folder", folder, Msg.OpenBackupFolder)
+                }
+            }
+            v.row("create-row", ui.Box { gap: 8.0, align: .End }) { mut v =>
+                v.col("label-field", ui.Box { gap: 6.0, w: .Fixed { pt: 320.0 } }) { mut v =>
+                    eyebrow(mut v, "label", "BACKUP LABEL")
+                    input(
+                        mut v,
+                        "label-input",
+                        "e.g. manual or pre-restore",
+                        s.backup_label,
+                        { move value => Msg.BackupLabel { value } },
+                    )
+                }
+                let primary = btn_primary(mut v)
+                v.button_styled(
+                    "create",
+                    if s.backups_loading { "Working…" } else { "Create backup" },
+                    primary,
+                    Msg.CreateBackup,
+                )
+            }
+            v.row("profile-row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                eyebrow(mut v, "label", "PROFILE")
+                let standard = if s.backup_slim { chip_selected(mut v) } else { chip_idle(mut v) }
+                v.button_styled("profile-standard", "Standard", standard, Msg.SetBackupSlim { slim: true })
+                let full = if !s.backup_slim { chip_selected(mut v) } else { chip_idle(mut v) }
+                v.button_styled("profile-full", "Full", full, Msg.SetBackupSlim { slim: false })
+                label(
+                    mut v,
+                    "profile-note",
+                    if s.backup_slim {
+                        "world, config, plugins and data · regenerable Paper folders skipped"
+                    } else {
+                        "every file · larger archive and more RAM"
+                    },
+                    C_MUTED,
+                    12.0,
+                )
+            }
+            if s.backup_estimate_files > 0 {
+                v.col("estimate-box", ui.Box { style: inset, gap: 0.0, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+                    label(
+                        mut v,
+                        "estimate",
+                        "Estimated input: ${backup_size_label(s.backup_estimate_bytes)} in ${s.backup_estimate_files} file(s). Backups are compressed in memory, so peak RAM is about 2× the input size.",
+                        C_MUTED,
+                        12.0,
+                    )
+                }
+            }
+            if s.backup_estimate_bytes >= BACKUP_RAM_WARN_BYTES {
+                banner(
+                    mut v,
+                    "ram-warning",
+                    "Large backup warning",
+                    "About ${backup_size_label(s.backup_estimate_bytes)} would be archived; this can use more than 8 GB of RAM. Consider the Standard profile or stopping before a Full backup.",
+                    C_WARN,
+                    C_WARN_SOFT,
+                    C_WARN_BORDER,
+                    100,
+                )
+            }
+            if !s.backups_message.is_empty() {
+                label(mut v, "message", s.backups_message, C_TEXT_SOFT, 12.5)
+            }
+        }
+
+        if !s.delete_backup_path.is_empty() {
+            let warn_st = v.style(ui.Style {
+                bg: .Some(rgb(C_DANGER_SOFT)),
+                border: .Some(rgb(C_DANGER_BORDER)),
+                border_w: 1.0,
+                radius: 12.0,
+                pad: ui.Insets.all(18.0),
+            })
+            v.col("delete-confirm", ui.Box { style: warn_st, gap: 10.0 }) { mut v =>
+                label_semi(mut v, "title", "Delete backup", C_DANGER, 15.0)
+                para(
+                    mut v,
+                    "text",
+                    "Delete the backup \"${s.delete_backup_name}\" permanently? This cannot be undone.",
+                    C_TEXT_SOFT,
+                    12.5,
+                    100,
+                )
+                v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                    let danger = btn_danger_solid(mut v)
+                    v.button_styled(
+                        "confirm-delete",
+                        if s.backups_loading { "Deleting…" } else { "Delete backup" },
+                        danger,
+                        Msg.ConfirmDeleteBackup,
+                    )
+                    let secondary = btn_secondary(mut v)
+                    v.button_styled("cancel-delete", "Cancel", secondary, Msg.CancelDeleteBackup)
+                }
+            }
+        }
+
+        if !s.restore_path.is_empty() {
+            let warn_st = v.style(ui.Style {
+                bg: .Some(rgb(C_WARN_SOFT)),
+                border: .Some(rgb(C_WARN_BORDER)),
+                border_w: 1.0,
+                radius: 12.0,
+                pad: ui.Insets.all(18.0),
+            })
+            v.col("restore-confirm", ui.Box { style: warn_st, gap: 10.0 }) { mut v =>
+                label_semi(mut v, "title", "Confirm restore", C_WARN, 15.0)
+                para(
+                    mut v,
+                    "text",
+                    "Restore \"${s.restore_name}\" into the selected server folder? Current files are overwritten. BloodMC data in .bloodmc stays untouched, and a pre-restore ZIP is created first.",
+                    C_TEXT_SOFT,
+                    12.5,
+                    100,
+                )
+                let stopped_style = if s.restore_stopped_confirmed { toggle_on(mut v) } else { btn_secondary(mut v) }
+                v.row("stopped-row", ui.Box {}) { mut v =>
+                    v.button_styled(
+                        "restore-stopped",
+                        if s.restore_stopped_confirmed {
+                            "✓ Server is stopped — confirmed"
+                        } else {
+                            "Confirm the server is stopped"
+                        },
+                        stopped_style,
+                        Msg.RestoreStopConfirm,
+                    )
+                }
+                v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+                    let danger = btn_danger_solid(mut v)
+                    v.button_styled(
+                        "confirm",
+                        if s.backups_loading { "Restoring…" } else { "Restore now" },
+                        danger,
+                        Msg.ConfirmRestore,
+                    )
+                    let secondary = btn_secondary(mut v)
+                    v.button_styled("cancel", "Cancel", secondary, Msg.CancelRestore)
+                }
+            }
+        }
+
+        v.col("list-card", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            v.row("head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                label_semi(mut v, "list-title", "Backup archives", C_TEXT, 17.0)
+                badge(mut v, "count", "${s.backups.len()}", C_MUTED, C_CARD_HEAD, C_BORDER)
+            }
+            if s.backups.is_empty() {
+                v.col("empty", ui.Box { style: inset, gap: 4.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                    label_semi(mut v, "title", "No archives yet", C_TEXT, 13.5)
+                    label(
+                        mut v,
+                        "text",
+                        "Create the first backup for the selected server above.",
+                        C_MUTED,
+                        12.5,
+                    )
+                }
+            }
+            v.col("archives", ui.Box { gap: 8.0 }) { mut v =>
+                for i in 0..s.backups.len() {
+                    v.col_ix(i, ui.Box { style: item, gap: 6.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                            label_med(mut v, "name", s.backups[i].file_name.clone(), C_TEXT, 14.0)
+                            badge(mut v, "size", backup_size_label(s.backups[i].size), C_ACCENT_TEXT, C_ACCENT_SOFT, C_ACCENT_BORDER)
+                        }
+                        label(mut v, "time", backup_time_text(s.backups[i].created_unix), C_TEXT_SOFT, 12.0)
+                        para(mut v, "path", s.backups[i].path.clone(), C_FAINT, 11.5, 110)
+                        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+                            let danger = btn_danger(mut v)
+                            v.button_styled(
+                                "restore",
+                                "Restore this backup",
+                                danger,
+                                Msg.AskRestore {
+                                    path: s.backups[i].path.clone(),
+                                    file_name: s.backups[i].file_name.clone(),
+                                },
+                            )
+                            let verify = btn_secondary(mut v)
+                            v.button_styled(
+                                "verify",
+                                "Verify",
+                                verify,
+                                Msg.VerifyBackup {
+                                    path: s.backups[i].path.clone(),
+                                    file_name: s.backups[i].file_name.clone(),
+                                },
+                            )
+                            let remove = btn_subtle(mut v)
+                            v.button_styled(
+                                "delete",
+                                "Delete",
+                                remove,
+                                Msg.AskDeleteBackup {
+                                    path: s.backups[i].path.clone(),
+                                    file_name: s.backups[i].file_name.clone(),
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,203 @@
+namespace bloodmc
+
+// ---- Settings -------------------------------------------------------------
+
+priv fn settings_page(s: State, mut v: ui.View<Msg>) {
+    let panel = panel_style(mut v)
+    let item = item_style(mut v)
+
+    v.col("java", ui.Box { style: panel, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
+                label_semi(mut v, "title", "Java runtime", C_TEXT, 17.0)
+                label(mut v, "intro", "Detected from JAVA_HOME, PATH and common install folders.", C_MUTED, 12.5)
+            }
+            if s.java_checking {
+                badge(mut v, "state", "Checking…", C_WARN, C_WARN_SOFT, C_WARN_BORDER)
+            } else if !s.java_path.is_empty() {
+                badge(mut v, "state", "Ready", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
+            } else if !s.java_problem.is_empty() {
+                badge(mut v, "state", "Not found", C_DANGER, C_DANGER_SOFT, C_DANGER_BORDER)
+            } else {
+                badge(mut v, "state", "Unknown", C_MUTED, C_CARD_HEAD, C_BORDER)
+            }
+        }
+        if s.java_checking {
+            v.col("status", ui.Box { style: item, gap: 4.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                label(mut v, "checking", "Checking Java runtimes…", C_WARN, 13.0)
+            }
+        } else if !s.java_path.is_empty() {
+            v.col("status", ui.Box { style: item, gap: 6.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                v.row("detected-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    badge(mut v, "version", "Java ${s.java_major}", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
+                    label(mut v, "source", "via ${s.java_source}", C_MUTED, 12.0)
+                }
+                label(mut v, "path", s.java_path, C_TEXT_SOFT, 12.5)
+                let mc = state_mc_version(s)
+                let compat = java_compatibility(mc.clone(), s.java_major)
+                let compat_color: u32 = match compat {
+                    .Ok => C_SUCCESS
+                    .TooOld => C_DANGER
+                    .Unknown => C_MUTED
+                }
+                label(mut v, "compat", java_compat_message(mc, s.java_major), compat_color, 12.5)
+            }
+        } else if !s.java_problem.is_empty() {
+            banner(mut v, "problem", "", s.java_problem, C_DANGER, C_DANGER_SOFT, C_DANGER_BORDER, 95)
+        } else {
+            v.col("none", ui.Box { style: item, gap: 0.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                label(mut v, "text", "No Java detection result yet. Press Check again.", C_MUTED, 13.0)
+            }
+        }
+        match s.settings.java_exe_override.clone() {
+            .Some(path) => label(mut v, "override", "Saved override: $path", C_WARN, 12.5)
+            .None => {}
+        }
+        v.col("override-field", ui.Box { gap: 6.0, max_w: 560.0 }) { mut v =>
+            eyebrow(mut v, "label", "MANUAL JAVA PATH (JAVA.EXE OR JAVA HOME)")
+            input(
+                mut v,
+                "input",
+                "Leave empty for automatic detection",
+                s.java_override_input,
+                { move value => Msg.JavaOverrideInput { value } },
+            )
+        }
+        v.row("java-actions", ui.Box { gap: 8.0 }) { mut v =>
+            let secondary = btn_secondary(mut v)
+            v.button_styled("check-java", if s.java_checking { "Working..." } else { "Check again" }, secondary, Msg.DetectJava)
+            let primary = btn_primary(mut v)
+            v.button_styled("apply-java", "Apply path", primary, Msg.ApplyJavaOverride)
+            let clear = btn_subtle(mut v)
+            v.button_styled("clear-java", "Use automatic detection", clear, Msg.ClearJavaOverride)
+        }
+    }
+
+    v.col("runtime", ui.Box { style: panel, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "Memory & JVM arguments", C_TEXT, 17.0)
+            label(mut v, "current", "Applied to the next server start. Changes are saved automatically.", C_MUTED, 12.5)
+        }
+        v.row("summary", ui.Box { gap: 6.0 }) { mut v =>
+            badge(
+                mut v,
+                "mem",
+                "-Xmx${s.settings.memory_mb}M (${memory_label(s.settings.memory_mb)})",
+                C_ACCENT_TEXT,
+                C_ACCENT_SOFT,
+                C_ACCENT_BORDER,
+            )
+            if s.settings.aikar_flags {
+                badge(mut v, "aikar-state", "Aikar flags on", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
+            } else {
+                badge(mut v, "aikar-state", "Aikar flags off", C_MUTED, C_CARD_HEAD, C_BORDER)
+            }
+        }
+        v.col("presets-wrap", ui.Box { gap: 6.0 }) { mut v =>
+            eyebrow(mut v, "label", "MEMORY PRESET")
+            v.row("presets", ui.Box { gap: 8.0 }) { mut v =>
+                let presets = [1024u64, 2048u64, 3072u64, 4096u64, 6144u64]
+                for i in 0..presets.len() {
+                    let selected = s.settings.memory_mb == presets[i]
+                    let style = if selected { chip_selected(mut v) } else { chip_idle(mut v) }
+                    v.row_ix(i, ui.Box { w: .Fill }) { mut v =>
+                        v.button_box("preset", memory_label(presets[i]), .Fill, .Hug, style, Msg.PickMemory { mb: presets[i] })
+                    }
+                }
+            }
+        }
+        v.row("custom-memory", ui.Box { gap: 8.0, align: .End }) { mut v =>
+            v.col("memory-field", ui.Box { gap: 6.0, w: .Fixed { pt: 240.0 } }) { mut v =>
+                eyebrow(mut v, "label", "CUSTOM MEMORY (MB OR E.G. 3G)")
+                input(mut v, "input", "512 to 32768", s.memory_input, { move value => Msg.MemoryInput { value } })
+            }
+            let primary = btn_primary(mut v)
+            v.button_styled("apply-memory", "Apply memory", primary, Msg.ApplyMemory)
+        }
+        let aikar_row = item_style(mut v)
+        v.row("aikar-row", ui.Box { style: aikar_row, justify: .SpaceBetween, align: .Center, gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            v.col("aikar-text", ui.Box { gap: 2.0 }) { mut v =>
+                label_med(mut v, "title", "Aikar flags", C_TEXT, 13.5)
+                label(mut v, "desc", "Tuned JVM flags for smoother Minecraft server ticks.", C_MUTED, 12.0)
+            }
+            v.row("toggle", ui.Box { gap: 4.0, w: .Hug }) { mut v =>
+                let on_style = if s.settings.aikar_flags { chip_selected(mut v) } else { chip_idle(mut v) }
+                v.button_styled("aikar-on", "On", on_style, Msg.SetAikar { on: true })
+                let off_style = if !s.settings.aikar_flags { chip_selected(mut v) } else { chip_idle(mut v) }
+                v.button_styled("aikar-off", "Off", off_style, Msg.SetAikar { on: false })
+            }
+        }
+        v.row("extra-row", ui.Box { gap: 8.0, align: .End }) { mut v =>
+            v.col("extra-field", ui.Box { gap: 6.0, w: .Fixed { pt: 480.0 } }) { mut v =>
+                eyebrow(mut v, "label", "EXTRA JVM ARGUMENTS (-D, -X OR -XX: ONLY)")
+                input(
+                    mut v,
+                    "input",
+                    "e.g. -Duser.language=en -XX:+UseG1GC",
+                    s.settings.extra_jvm_args,
+                    { move value => Msg.ExtraArgsInput { value } },
+                )
+            }
+            let primary = btn_primary(mut v)
+            v.button_styled("apply-extra", "Apply extra arguments", primary, Msg.ApplyExtraArgs)
+        }
+        v.row("stop-timeout", ui.Box { gap: 8.0, align: .End }) { mut v =>
+            v.col("stop-field", ui.Box { gap: 6.0, w: .Fixed { pt: 240.0 } }) { mut v =>
+                eyebrow(mut v, "label", "GRACEFUL STOP TIMEOUT (SECONDS)")
+                input(mut v, "input", "5 to 3600", s.stop_timeout_input, { move value => Msg.StopTimeoutInput { value } })
+            }
+            let primary = btn_primary(mut v)
+            v.button_styled("apply-stop-timeout", "Apply timeout", primary, Msg.ApplyStopTimeout)
+        }
+        if !s.settings_message.is_empty() {
+            label(mut v, "message", s.settings_message, C_MUTED, 12.5)
+        }
+    }
+
+    v.col("updater", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            label_semi(mut v, "title", "BloodMC updates", C_TEXT, 17.0)
+            badge(mut v, "build-badge", "Current build", C_MUTED, C_CARD_HEAD, C_BORDER)
+        }
+        label(mut v, "build", "Commit $BUILD_COMMIT", C_MUTED, 12.0)
+        label(mut v, "message", s.app_message, C_TEXT_SOFT, 13.0)
+        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let secondary = btn_secondary(mut v)
+            v.button_styled("check-app", if s.app_loading { "Working..." } else { "Check for updates" }, secondary, Msg.CheckApp)
+            if s.update.is_some() {
+                let primary = btn_primary(mut v)
+                v.button_styled("install-app", "Update & restart", primary, Msg.InstallApp)
+            }
+        }
+        divider(mut v, "behavior-divider")
+        eyebrow(mut v, "behavior-label", "HOW UPDATES WORK")
+        para(
+            mut v,
+            "behavior",
+            "BloodMC compares the installed executable with the release manifest and only downloads changed files. The new EXE is verified by SHA-256 and size, then swapped in with the previous version kept as a .bloodmc-backup file.",
+            C_MUTED,
+            12.0,
+            105,
+        )
+    }
+    if s.update is .Some(info) {
+        v.col("latest", ui.Box { style: panel, gap: 10.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            v.row("latest-head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                label_semi(mut v, "title", "Latest build", C_TEXT, 17.0)
+                badge(mut v, "tag", info.tag, C_ACCENT_TEXT, C_ACCENT_SOFT, C_ACCENT_BORDER)
+            }
+            label(mut v, "commit", "Commit ${info.commit} · ${info.size / 1024 / 1024} MB", C_MUTED, 12.0)
+            v.col("changed-box", ui.Box { style: item, gap: 6.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                eyebrow(mut v, "changed", "WHAT'S CHANGED")
+                para(mut v, "changelog", info.changelog, C_TEXT_SOFT, 12.5, 95)
+            }
+            label(
+                mut v,
+                "safety",
+                "SHA-256 is verified before replacing the running executable. The previous EXE is kept as a .bloodmc-backup file.",
+                C_MUTED,
+                12.0,
+            )
+        }
+    }
+}

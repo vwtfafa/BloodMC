@@ -1,0 +1,265 @@
+namespace bloodmc
+
+// ---- Console --------------------------------------------------------------
+
+priv fn console_page(s: State, mut v: ui.View<Msg>) {
+    let panel = panel_style(mut v)
+    let inset = inset_style(mut v)
+
+    v.col("controls", ui.Box { style: panel, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "Server console", C_TEXT, 17.0)
+            label(
+                mut v,
+                "intro",
+                "Start a server with BloodMC and watch its output live, or tail Paper's latest.log read-only.",
+                C_MUTED,
+                12.5,
+            )
+        }
+        if s.servers.is_empty() {
+            v.col("empty", ui.Box { style: inset, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                label_semi(mut v, "title", "No server registered", C_TEXT, 14.0)
+                label(
+                    mut v,
+                    "text",
+                    "Add or import a server first, then come back to start it and watch the console.",
+                    C_MUTED,
+                    12.5,
+                )
+                v.row("action", ui.Box {}) { mut v =>
+                    let primary = btn_primary(mut v)
+                    v.button_styled("go-servers", "Open Servers", primary, Msg.Nav { page: .Servers })
+                }
+            }
+        } else {
+            v.col("select-wrap", ui.Box { gap: 6.0 }) { mut v =>
+                eyebrow(mut v, "label", "SERVER")
+                v.row("selector", ui.Box { gap: 6.0 }) { mut v =>
+                    for i in 0..s.servers.len() {
+                        let selected = s.console_directory == s.servers[i].directory
+                        let style = if selected { chip_selected(mut v) } else { chip_idle(mut v) }
+                        let name = if selected { "✓ ${s.servers[i].name}" } else { s.servers[i].name }
+                        v.row_ix(i, ui.Box {}) { mut v =>
+                            v.button_styled(
+                                "b",
+                                name,
+                                style,
+                                Msg.ConsoleSelect { directory: s.servers[i].directory.clone() },
+                            )
+                        }
+                    }
+                }
+            }
+            v.row("status-row", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+                v.row("status-info", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    if s.console_busy {
+                        badge(mut v, "status", "Working.", C_WARN, C_WARN_SOFT, C_WARN_BORDER)
+                    } else if s.console_source == .Paper {
+                        badge(mut v, "status", "Log tail — read-only", C_WARN, C_WARN_SOFT, C_WARN_BORDER)
+                    } else if s.console_running {
+                        badge(mut v, "status", "Running", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
+                    } else {
+                        badge(mut v, "status", "Stopped", C_MUTED, C_CARD_HEAD, C_BORDER)
+                    }
+                    let metrics = console_metrics_text(s)
+                    if !metrics.is_empty() {
+                        label(mut v, "metrics", metrics, C_MUTED, 12.5)
+                    }
+                    let slp = console_slp_text(s)
+                    if !slp.is_empty() {
+                        label(mut v, "slp", slp, C_MUTED, 12.5)
+                    }
+                }
+                v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    let start_style = btn_primary(mut v)
+                    v.button_styled(
+                        "start",
+                        if s.console_busy { "Please wait…" } else { "Start" },
+                        start_style,
+                        Msg.ConsoleStart,
+                    )
+                    let stop_style = btn_secondary(mut v)
+                    v.button_styled("stop", "Stop gracefully", stop_style, Msg.ConsoleStop { force: false })
+                    let kill_style = btn_danger(mut v)
+                    v.button_styled("kill", "Force stop", kill_style, Msg.ConsoleStop { force: true })
+                    if s.console_running && !s.console_busy {
+                        let restart_style = btn_secondary(mut v)
+                        v.button_styled("restart", "Restart", restart_style, Msg.ConsoleRestart)
+                    }
+                }
+            }
+            if s.console_restart_ready && !s.console_running && !s.console_busy {
+                v.row("restart-ready", ui.Box {}) { mut v =>
+                    let start = btn_primary(mut v)
+                    v.button_styled("start-again", "Start again (restart)", start, Msg.ConsoleStart)
+                }
+            }
+        }
+        if !s.console_message.is_empty() {
+            v.col("message-box", ui.Box { style: inset, gap: 0.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                label(mut v, "message", s.console_message, C_TEXT_SOFT, 12.5)
+            }
+        }
+        if !s.console_warning.is_empty() {
+            banner(
+                mut v,
+                "warning",
+                "Preflight warning",
+                s.console_warning,
+                C_WARN,
+                C_WARN_SOFT,
+                C_WARN_BORDER,
+                100,
+            )
+        }
+        if !s.console_diagnosis.is_empty() {
+            banner(
+                mut v,
+                "diagnosis",
+                "Startup diagnosis",
+                s.console_diagnosis,
+                C_DANGER,
+                C_DANGER_SOFT,
+                C_DANGER_BORDER,
+                100,
+            )
+        }
+    }
+
+    if !s.servers.is_empty() {
+        v.col("log", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            v.row("source-row", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.row("sources", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    eyebrow(mut v, "label", "LOG SOURCE")
+                    let bmc_style = if s.console_source == .BloodMc { chip_selected(mut v) } else { chip_idle(mut v) }
+                    v.button_styled(
+                        "source-bmc",
+                        "BloodMC console",
+                        bmc_style,
+                        Msg.ConsoleSource { source: .BloodMc },
+                    )
+                    let paper_style = if s.console_source == .Paper { chip_selected(mut v) } else { chip_idle(mut v) }
+                    v.button_styled(
+                        "source-paper",
+                        "Paper log (latest.log)",
+                        paper_style,
+                        Msg.ConsoleSource { source: .Paper },
+                    )
+                }
+                v.row("folders", ui.Box { gap: 6.0 }) { mut v =>
+                    let logs = btn_subtle(mut v)
+                    v.button_styled("open-logs", "Open logs folder", logs, Msg.OpenConsoleFolder { logs: true })
+                    let console_folder = btn_subtle(mut v)
+                    v.button_styled(
+                        "open-console",
+                        "Open console folder",
+                        console_folder,
+                        Msg.OpenConsoleFolder { logs: false },
+                    )
+                }
+            }
+            if s.console_source == .Paper {
+                para(
+                    mut v,
+                    "paper-note",
+                    "Read-only tail of logs/latest.log, refreshed incrementally. Archived .log.gz files stay in the logs folder; use Open logs folder to inspect them.",
+                    C_MUTED,
+                    12.0,
+                    100,
+                )
+            }
+            v.row("toolbar", ui.Box { justify: .SpaceBetween, align: .End, gap: 10.0 }) { mut v =>
+                v.col("filter-field", ui.Box { gap: 6.0, w: .Fixed { pt: 280.0 } }) { mut v =>
+                    eyebrow(mut v, "label", "FILTER LINES")
+                    input(
+                        mut v,
+                        "input",
+                        "Filter by text…",
+                        s.console_filter,
+                        { move value => Msg.ConsoleFilter { value } },
+                    )
+                }
+                v.row("tools", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    let pause_style = if s.console_paused { chip_selected(mut v) } else { btn_secondary(mut v) }
+                    v.button_styled(
+                        "pause",
+                        if s.console_paused { "Resume tail" } else { "Pause tail" },
+                        pause_style,
+                        Msg.ConsoleTogglePause,
+                    )
+                    let follow_style = if s.console_autoscroll { chip_selected(mut v) } else { btn_secondary(mut v) }
+                    v.button_styled(
+                        "follow",
+                        if s.console_autoscroll { "Follow: on" } else { "Follow: off" },
+                        follow_style,
+                        Msg.ConsoleToggleAutoscroll,
+                    )
+                    let copy_style = btn_secondary(mut v)
+                    v.button_styled("copy", "Copy visible", copy_style, Msg.ConsoleCopyAll)
+                }
+            }
+            let out_st = v.style(ui.Style {
+                bg: .Some(rgb(C_INSET)),
+                border: .Some(rgb(C_BORDER)),
+                border_w: 1.0,
+                radius: 10.0,
+            })
+            let line_style = ink(mut v, 0xd3d0dc, 12.0)
+            let shown = filter_console(s.console_shown_lines.view_of(), s.console_filter.clone())
+            v.scroll("console-out", ui.Box { style: out_st, h: .Fixed { pt: 340.0 }, gap: 1.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                if shown.is_empty() {
+                    let empty_text: str = if !s.console_filter.trim().is_empty() {
+                        "No console lines match the filter."
+                    } else if s.console_lines.is_empty() {
+                        if s.console_source == .Paper {
+                            "No lines yet in logs/latest.log. Start the server (even outside BloodMC) and this tail updates automatically."
+                        } else {
+                            "No log lines yet. Start the server, or select it to load the tail of .bloodmc/console.log."
+                        }
+                    } else {
+                        "No visible lines. Turn Follow on to catch up to the live output."
+                    }
+                    label(mut v, "empty", empty_text, C_FAINT, 12.0)
+                } else {
+                    v.col("lines", ui.Box { gap: 1.0 }) { mut v =>
+                        for i in 0..shown.len() {
+                            v.row_ix(i, ui.Box {}) { mut v =>
+                                v.text("l", shown[i], line_style)
+                            }
+                        }
+                    }
+                }
+            }
+            v.row("command-row", ui.Box { gap: 8.0, align: .End }) { mut v =>
+                v.col("command-field", ui.Box { gap: 6.0 }) { mut v =>
+                    eyebrow(mut v, "label", "COMMAND")
+                    input(
+                        mut v,
+                        "console-command",
+                        "Type a command, e.g. list · say Hello · stop",
+                        s.console_input,
+                        { move value => Msg.ConsoleInput { value } },
+                    )
+                }
+                let hist_prev = btn_subtle(mut v)
+                v.button_styled("history-prev", "↑", hist_prev, Msg.ConsoleHistoryUp)
+                let hist_next = btn_subtle(mut v)
+                v.button_styled("history-next", "↓", hist_next, Msg.ConsoleHistoryDown)
+                let send = btn_primary(mut v)
+                v.button_styled("send", "Send command", send, Msg.ConsoleSend)
+            }
+            v.row("quick-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                eyebrow(mut v, "label", "QUICK COMMANDS")
+                let cmds = ["list", "save-all", "seed", "whitelist list"]
+                for i in 0..cmds.len() {
+                    let style = btn_subtle(mut v)
+                    let cmd = cmds[i].clone()
+                    v.row_ix(i, ui.Box {}) { mut v =>
+                        v.button_styled("quick", cmd.clone(), style, Msg.ConsoleQuick { command: cmd })
+                    }
+                }
+            }
+        }
+    }
+}

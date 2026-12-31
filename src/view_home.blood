@@ -1,0 +1,129 @@
+namespace bloodmc
+
+// ---- Home -----------------------------------------------------------------
+
+priv fn stat_card(mut v: ui.View<Msg>, key: str, title: str, value: str, value_color: u32, caption: str) {
+    let style = panel_style(mut v)
+    v.col(key, ui.Box { style, gap: 6.0, pad: ui.Insets.all(18.0) }) { mut v =>
+        eyebrow(mut v, "label", title)
+        label_semi(mut v, "value", value, value_color, 24.0)
+        label(mut v, "caption", caption, C_MUTED, 12.0)
+    }
+}
+
+priv fn home_page(s: State, mut v: ui.View<Msg>) {
+    let panel = panel_style(mut v)
+    let item = item_style(mut v)
+    v.row("stats", ui.Box { gap: 14.0 }) { mut v =>
+        stat_card(
+            mut v,
+            "count",
+            "REGISTERED SERVERS",
+            "${s.servers.len()}",
+            C_TEXT,
+            if s.servers.is_empty() { "No servers registered yet" } else { "Local Paper server profiles" },
+        )
+        stat_card(
+            mut v,
+            "backend",
+            "BACKEND STATUS",
+            if s.online { "Connected" } else { "Offline" },
+            if s.online { C_SUCCESS } else { C_DANGER },
+            if s.online { "Local worker is ready" } else { "Check the connection details below" },
+        )
+    }
+    v.col("setup", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
+                label_semi(mut v, "title", "Your Minecraft setup", C_TEXT, 18.0)
+                label(
+                    mut v,
+                    "state",
+                    if s.online { "Your server registry is ready." } else { "The server registry could not be loaded." },
+                    C_MUTED,
+                    13.0,
+                )
+            }
+            if s.online {
+                badge(mut v, "online", "Operational", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
+            } else {
+                badge(mut v, "offline", "Needs attention", C_DANGER, C_DANGER_SOFT, C_DANGER_BORDER)
+            }
+        }
+        para(mut v, "detail", s.detail, C_MUTED, 12.5, 100)
+        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
+            let secondary = btn_secondary(mut v)
+            v.button_styled("refresh", "Refresh", secondary, Msg.Refresh)
+            let primary = btn_primary(mut v)
+            v.button_styled("manage", "Manage servers", primary, Msg.Nav { page: .Servers })
+        }
+    }
+    v.row("list-head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+        label_semi(mut v, "title", "Your servers", C_TEXT, 17.0)
+        badge(mut v, "count", "${s.servers.len()} registered", C_MUTED, C_CARD_HEAD, C_BORDER)
+    }
+    if s.servers.is_empty() {
+        let empty_st = v.style(ui.Style {
+            bg: .Some(rgb(C_CARD_HEAD)),
+            border: .Some(rgb(C_BORDER)),
+            border_w: 1.0,
+            radius: 12.0,
+            pad: ui.Insets.all(22.0),
+        })
+        v.col("empty", ui.Box { style: empty_st, gap: 8.0 }) { mut v =>
+            label_semi(mut v, "title", "No servers added yet", C_TEXT, 15.0)
+            label(mut v, "text", "Create a new Paper server or import an existing folder to get started.", C_MUTED, 13.0)
+            v.row("action", ui.Box {}) { mut v =>
+                let primary = btn_primary(mut v)
+                v.button_styled("add-first", "Add your first server", primary, Msg.Nav { page: .Servers })
+            }
+        }
+    } else {
+        v.col("servers", ui.Box { gap: 8.0 }) { mut v =>
+            for i in 0..s.servers.len() {
+                v.col_ix(i, ui.Box { style: item, gap: 4.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                        label_med(mut v, "name", s.servers[i].name, C_TEXT, 14.0)
+                        badge(mut v, "badge", "Registered", C_MUTED, C_INSET, C_BORDER)
+                    }
+                    label(mut v, "dir", s.servers[i].directory, C_MUTED, 12.0)
+                }
+            }
+        }
+    }
+    label_semi(mut v, "quick-title", "Quick actions", C_TEXT, 17.0)
+    v.row("quick", ui.Box { gap: 14.0 }) { mut v =>
+        let warm = v.style(ui.Style {
+            bg: .Some(rgb(C_CARD_HEAD)),
+            border: .Some(rgb(C_ACCENT_BORDER)),
+            border_w: 1.0,
+            radius: 12.0,
+            pad: ui.Insets.all(16.0),
+        })
+        v.col("discover", ui.Box { style: warm, gap: 8.0 }) { mut v =>
+            eyebrow(mut v, "kicker", "MODRINTH")
+            label_semi(mut v, "title", "Discover content", C_TEXT, 15.0)
+            label(mut v, "text", "Find plugins and datapacks for your servers.", C_MUTED, 12.5)
+            v.row("action", ui.Box {}) { mut v =>
+                let primary = btn_primary(mut v)
+                v.button_styled("browse", "Browse content", primary, Msg.Nav { page: .Content })
+            }
+        }
+        let cool = v.style(ui.Style {
+            bg: .Some(rgb(C_CARD_HEAD)),
+            border: .Some(rgb(C_BORDER)),
+            border_w: 1.0,
+            radius: 12.0,
+            pad: ui.Insets.all(16.0),
+        })
+        v.col("add", ui.Box { style: cool, gap: 8.0 }) { mut v =>
+            eyebrow(mut v, "kicker", "PAPER")
+            label_semi(mut v, "title", "Add a server", C_TEXT, 15.0)
+            label(mut v, "text", "Create a Paper server or import an existing folder.", C_MUTED, 12.5)
+            v.row("action", ui.Box {}) { mut v =>
+                let secondary = btn_secondary(mut v)
+                v.button_styled("open", "Open server setup", secondary, Msg.Nav { page: .Servers })
+            }
+        }
+    }
+}
