@@ -25,25 +25,29 @@ BloodMC is a local-first Paper server manager. Since **0.2** the whole applicati
 - A malformed managed-content record is skipped instead of failing the whole inventory (M-14).
 - Registration result is shown in the form message (N-1); the datapack world field only shows on the Datapack tab (N-5); the stopped-confirmation resets on a new scan (N-3); the dead `LoadState/Loaded` path was removed (N-7).
 
-### Remaining work, in priority order
+### Remaining work (updated after W1/W2 hardening)
 
-1. **BMC-004 — Server lifecycle & console (biggest missing feature):** start/stop the Java process through the worker, Java availability/compatibility check, validated memory/JVM arguments, streamed console output and command input, exit-code/startup-failure reporting, graceful stop with forced-stop timeout, and only manage processes BloodMC itself launched.
-2. **BMC-007 — Backups:** create/list/verify backups and an explicit, reviewed restore flow (today only per-file JAR/content backups exist).
-3. **BMC-008 — MCP:** fixed tools over stdio, authenticated localhost Streamable HTTP, malformed-request/permission/confirmation-gate tests. [MCP_TOOLS.md](MCP_TOOLS.md) is still the 0.1 plan.
-4. **Runtime robustness (audit M-3/M-9/M-10/M-11/M-12/M-15/M-16, N-4):**
-   - Window close / “Update & restart” currently joins the worker and can wait on a long download or an open folder dialog; add cancellation/timeouts and don’t leave a headless process. The framework-idiomatic alternative to the self-perpetuating `Cmds.after` chain is a full `ui.app.Runner` with a conditional `Shell.every("worker-poll", 60ms, Msg.Poll)`.
-   - Probe the data directory for writability and fall back to `%LOCALAPPDATA%\BloodMC`; don’t mask a failed `current_exe()` PowerShell lookup with a CWD-relative `.bloodmc`; add timeouts to helper PowerShell calls.
-   - Write `eula.txt` and the build marker atomically; surface rollback/restore errors and the concrete backup path.
-   - Preserve curl/HTTP error detail (`--fail-with-body`, stderr/status) instead of one generic message.
-   - Download progress + cancellation, streaming hash verification, and bounded batch memory.
-   - Canonicalize paths (resolve `..`, case, trailing separators/dots) for duplicate detection.
-   - Clean stale `.bloodmc-download/.bloodmc-update/.bloodmc-backup` files at startup and rotate backups.
-5. **Content-manager depth (M-5/M-6/M-7/M-8):** loader/classifier-aware file selection (skip `-sources`/`-javadoc`), resolve/preview/install required dependencies, compare published versions/dates to avoid downgrade prompts, and offer a world picker derived from `level-name`/`metadata.worlds` (install datapacks into the primary world). Add hash-based detection for manually installed plugins.
-6. **BMC-002 remainder:** persist metadata + scan timestamp in `servers.json`, add the file-identity fingerprint cache and targeted invalidation.
-7. **UI/data hygiene:** rename/remove server profiles in the UI (N-14); consider renaming the “Backend” status card to “Local service/Registry” (N-11); sign release manifests/EXE or otherwise distribute hashes out-of-band (M-17).
+Done since the 0.2 rewrite: lifecycle/console (BMC-004), backups/restore with profiles and rotation
+(BMC-007, IMP-18), stdio MCP (BMC-008), W1 hardening (IMP-01..08), cooperative cancel/shutdown
+(IMP-09), Java detection/JVM settings (IMP-10), startup diagnostics/port preflight (IMP-11),
+profile rename/duplicate/remove (IMP-13), content update hardening (IMP-15), world picker (IMP-16),
+required plugin dependencies, downgrade-safe updates (M-6/M-7), log viewer (IMP-27), CI Windows tests
+(IMP-35), and the Windows updater path fix.
+
+Open items, roughly in priority order (see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) for details):
+
+1. **Downloads (IMP-14):** streaming file hashes, file-based download plans, progress and cancel (M-15).
+2. **Console UX (IMP-12):** command history, local echo, filter, pause/resume, copy, quick commands.
+3. **Server data tools:** `server.properties` editor (IMP-20), players/ops/whitelist/bans (IMP-21).
+4. **Metadata cache (IMP-24):** fingerprinted metadata cache with targeted invalidation (BMC-002).
+5. **Onboarding (IMP-22):** first-run wizard, `start.bat` import, automatic Paper version loading.
+6. **Monitoring (IMP-28):** process RAM/uptime and Server List Ping status.
+7. **Backup schedules (IMP-19)** and retention presets.
+8. **MCP depth:** action tools with confirmation gates (IMP-33) and loopback Streamable HTTP (IMP-34).
+9. **UX/IA:** Home dashboard (IMP-23), server detail view (IMP-25), command palette (IMP-26), theme/a11y (IMP-37).
+10. **Security/infra:** update signature + anti-rollback (IMP-31), diagnostics bundle (IMP-30), Modrinth icon cache (IMP-38), i18n preparation (IMP-39).
 
 The engineering requirements at the bottom of this document (responsive UI, bounded concurrency/cancellation, cache freshness, path containment, no silent EULA/JAR/process actions, stdout reserved for protocol data) still apply.
-
 ---
 
 ## Archive — original 0.1 plan (Rust + GPUI desktop, Blood JSON-RPC backend)

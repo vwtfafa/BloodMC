@@ -128,6 +128,29 @@ priv fn pick_folder() -> str needs { std.sys.Process } fails { Fail } {
     "${output.stdout.trim()}"
 }
 
+/// IMP-12: copies text to the Windows clipboard through a temp file and PowerShell.
+priv fn copy_to_clipboard(temp: str, text: str) -> () needs { std.sys.Fs, std.sys.Process } fails { Fail } {
+    if !(std.os.target() is .Windows) { fail failure("Clipboard copy is only implemented on Windows.") }
+    let folder = if temp.is_empty() { "." } else { temp }
+    let path = std.path.join(folder, "bloodmc-console-copy.txt")
+    try { std.sys.write_text(path.clone(), text)? } catch { e => fail failure("Could not write the clipboard temp file: $e") }
+    let quoted = ps_quote(path.clone())
+    let script = "Set-Clipboard -Value ([IO.File]::ReadAllText('$quoted'))"
+    let cmd = std.sys.command("powershell.exe")
+    let args = ["-NoProfile", "-Command", script]
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.timeout_ns = 8_000_000_000
+    let error = try {
+        let _ = std.sys.Process.run(cmd)?
+        ""
+    } catch {
+        std.sys.Nonzero { .. } => "PowerShell could not write to the clipboard."
+        std.sys.IoError { .. } => "Could not start PowerShell to write to the clipboard."
+    }
+    discard_file(path)
+    if !error.is_empty() { fail failure(error) }
+}
+
 /// Runs one job to completion. Failures travel back inside the answer.
 pub fn run_job(
     dir: str,
@@ -179,6 +202,13 @@ pub fn run_job(
         .ConsolePoll { directory, source } => {
             let (lines, running, code) = poll_console(mut manager, directory, source)
             .ConsoleLines { directory, source, lines, running, exit_code: code, now_ns: unix_nanos().to_u64(), error: "" }
+        }
+        .CopyText { text, lines } => {
+            let error = try {
+                copy_to_clipboard(temp, text)?
+                ""
+            } catch { Fail { msg } => msg }
+            .ConsoleCopied { lines, error }
         }
         .OpenConsoleFolder { directory, logs } => {
             let folder = if logs { paper_logs_folder_path(directory) } else { console_folder_path(directory) }
