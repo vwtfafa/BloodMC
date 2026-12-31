@@ -10,15 +10,84 @@ priv fn curl_command(max_seconds: u64) -> std.sys.Command {
     for arg in fixed { cmd.args.push(arg.clone()) }
     cmd.args.push("--user-agent")
     cmd.args.push(USER_AGENT.clone())
+    cmd.args.push("--connect-timeout")
+    cmd.args.push("15")
     cmd.args.push("--max-time")
     cmd.args.push("$max_seconds")
     cmd
 }
 
+/// Short, actionable hint for common curl exit codes (the process exit code,
+/// which for curl is the curl error number).
+pub fn curl_exit_hint(code: u64) -> str {
+    match code {
+        6 => "could not resolve the host (DNS failure)",
+        7 => "could not connect (connection refused or blocked by a firewall/proxy)",
+        22 => "the HTTP server returned an error status (for example 404 or 500)",
+        28 => "the request timed out",
+        35 => "the TLS/SSL handshake failed",
+        56 => "a network receive error occurred",
+        _ => "see the curl error output below",
+    }
+}
+
+/// Keeps the last few non-empty stderr lines, strips CR and bounds the size so
+/// a verbose proxy error cannot flood the UI. Pure and unit-testable.
+pub fn summarize_curl_stderr(stderr: str) -> str {
+    let cleaned = stderr.replace("\r", "")
+    let lines: Vec<str> = []
+    for raw in cleaned.split("\n") {
+        let line = raw.trim()
+        if !line.is_empty() { lines.push(line.clone()) }
+    }
+    let max_lines: u64 = 5
+    let start = if lines.len() > max_lines { lines.len() - max_lines } else { 0 }
+    let picked: Vec<str> = []
+    for i in start..lines.len() { picked.push(lines[i].clone()) }
+    truncate_utf8(std.text.join(picked, " | "), 400)
+}
+
+/// Cuts a string to at most `max_bytes` without splitting a multi-byte UTF-8 char.
+pub fn truncate_utf8(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    let cut = max_bytes
+    while cut > 0 {
+        let b = text.byte(cut)
+        // Continuation bytes have the form 10xxxxxx.
+        if b >= 128 && b < 192 { cut -= 1 } else { break }
+    }
+    "${text[0..cut]}"
+}
+
+/// Builds the user-facing curl failure message from the exit code and stderr.
+pub fn curl_failure_message(code: u64, stderr: str) -> str {
+    let detail = summarize_curl_stderr(stderr)
+    if code == 0 {
+        if detail.is_empty() {
+            "Network request failed. Check your internet connection, proxy or firewall and try again."
+        } else {
+            "Network request failed: $detail"
+        }
+    } else {
+        let hint = curl_exit_hint(code)
+        if detail.is_empty() {
+            "Network request failed (curl exit $code: $hint). Check your connection and try again."
+        } else {
+            "Network request failed (curl exit $code, $hint): $detail"
+        }
+    }
+}
+
 priv fn run_curl(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { Fail } {
     let output = try { std.sys.Process.run(cmd.clone())? } catch {
         std.sys.IoError { .. } => fail failure("curl could not be started. It ships with Windows 10 and later.")
-        std.sys.Nonzero { .. } => fail failure("the server could not be reached or returned an error")
+        std.sys.Nonzero { output } => {
+            let code = match output.status {
+                .Code { code } => code.to_u64(),
+                _ => 0u64,
+            }
+            fail failure(curl_failure_message(code, output.stderr))
+        }
     }
     output.stdout.clone()
 }

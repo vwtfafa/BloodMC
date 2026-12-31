@@ -1,7 +1,17 @@
 namespace bloodmc
 
 priv fn submit(mut s: State, move job: Job, jobs: std.sync.Channel<Job>, mut cmds: ui.Cmds<Msg>) {
-    if jobs.try_send(move job) is .Ok(_) { s.pending += 1 }
+    // Console tail polls are self-managed and must not drift the pending counter.
+    let console_poll = job_is_console_poll(job)
+    match jobs.try_send(move job) {
+        .Ok(_) => {
+            if !console_poll { s.pending += 1 }
+        }
+        .Err(_) => {
+            // The channel only closes at shutdown; never leave the console pump stuck.
+            if console_poll { s.console_poll_inflight = false }
+        }
+    }
     if !s.polling {
         s.polling = true
         cmds.after(std.time.millis(60), Msg.Poll)
@@ -17,7 +27,8 @@ priv fn collect(
     while true {
         match results.try_recv() {
             .Ok(done) => {
-                if s.pending > 0 { s.pending -= 1 }
+                // ConsoleLines answers belong to the uncounted tail pump.
+                if !done_is_console_lines(done) && s.pending > 0 { s.pending -= 1 }
                 apply(mut s, move done)
             }
             .Err(_) => break
@@ -31,11 +42,22 @@ priv fn collect(
     }
     if s.quit {
         cmds.quit()
-    } else if s.pending > 0 {
+    } else if s.pending > 0 || s.console_busy {
+        // Fast cadence while real jobs (or a start/stop transition) are in flight.
+        s.polling = true
         cmds.after(std.time.millis(60), Msg.Poll)
     } else if console_active {
+        // Adaptive console tail: quick while the server runs, slower when stopped,
+        // and backed off further after several polls with no new output.
         s.polling = true
-        cmds.after(std.time.millis(350), Msg.Poll)
+        let delay_ms = if s.console_running {
+            350
+        } else if s.console_idle_polls >= 2 {
+            2500
+        } else {
+            1200
+        }
+        cmds.after(std.time.millis(delay_ms), Msg.Poll)
     } else {
         s.polling = false
     }
@@ -47,10 +69,31 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
         return run_stdio()
     }
     provide { std.tasks.PoolTasks, ui.WindowHost } {
-        let dir = data_dir()
-        let temp: str = std.sys.Env.var("TEMP") ?? "."
+        let data = resolve_data_dir()
+        let dir = data.path.clone()
+        // Prefer the OS temp directory (TEMP/TMP/TMPDIR/SystemRoot fallback) over ".".
+        let temp: str = std.sys.temp_dir()
         let java_home: str = std.sys.Env.var("JAVA_HOME") ?? ""
         let java_exe = java_executable(java_home)
+
+        // Surface a left-behind registry from the program-local or CWD folder (no auto-copy).
+        let exe_registry: Option<str> = match data.exe_data_dir.clone() {
+            .Some(folder) => {
+                let candidate = std.path.join(folder, "servers.json")
+                if path_exists(candidate) { Option<str>.Some(candidate) } else { Option<str>.None }
+            }
+            .None => Option<str>.None,
+        }
+        let cwd_registry = ".bloodmc/servers.json"
+        let legacy_registry: Option<str> = if exe_registry.is_some() {
+            exe_registry
+        } else if path_exists(cwd_registry) {
+            Option<str>.Some(cwd_registry.clone())
+        } else {
+            Option<str>.None
+        }
+        let data_notice = data_dir_notice(data.source, legacy_registry)
+
         let jobs: std.sync.Channel<Job> = std.sync.Channel.new(0)
         let results: std.sync.Channel<Done> = std.sync.Channel.new(0)
         // The registry is one tiny local JSON file: load it before the window opens so the
@@ -62,7 +105,13 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
         let state = State {
             online: load_ok,
             connection: if load_ok { "Connected · ready" } else { "Registry unavailable" },
-            detail: if load_ok { "Server registry loaded." } else { load_error.clone() },
+            detail: if !load_ok {
+                load_error.clone()
+            } else if !data_notice.is_empty() {
+                data_notice.clone()
+            } else {
+                "Server registry loaded."
+            },
             servers: servers,
         }
         let code: u8 = 0
@@ -78,7 +127,20 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
                     match move msg {
                         .Poll => collect(mut s, jobs, results, mut cmds)
                         other => {
-                            if handle(mut s, move other) is .Some(job) { submit(mut s, move job, jobs, mut cmds) }
+                            let next_job = handle(mut s, move other)
+                            match next_job {
+                                .Some(job) => submit(mut s, move job, jobs, mut cmds),
+                                .None => {
+                                    // Poll kick for state-only navigation onto the Console page.
+                                    if s.page == Page.Console
+                                        && !s.console_directory.is_empty()
+                                        && !s.polling
+                                    {
+                                        s.polling = true
+                                        cmds.after(std.time.millis(50), Msg.Poll)
+                                    }
+                                }
+                            }
                         }
                     }
                 },

@@ -571,13 +571,36 @@ priv fn backup_existing(source: str, mut backups: Vec<Backup>) needs { std.sys.F
     backups.push(Backup { original: source.clone(), copy: candidate })
 }
 
-priv fn rollback_files(committed: [str], backups: [Backup]) needs { std.sys.Fs } {
+/// Builds the user-facing rollback addendum for a failed batch update (IMP-04).
+/// `failures` lists files that could not be restored automatically; every
+/// replaced file has a `.bloodmc-backup-*` copy on disk regardless.
+pub fn rollback_summary(failures: [str], backup_count: u64) -> str {
+    if failures.len() == 0 {
+        return "All replaced files were restored from the $backup_count .bloodmc-backup copy/copies."
+    }
+    let first = failures[0].clone()
+    let extra = failures.len() - 1
+    if extra > 0 {
+        "Rollback finished with ${failures.len()} restore problem(s) (first: $first; and $extra more). The .bloodmc-backup-* copies were kept next to the plugins and can be restored manually."
+    } else {
+        "Rollback finished with one restore problem: $first The .bloodmc-backup-* copies were kept next to the plugins and can be restored manually."
+    }
+}
+
+/// Restores committed targets from their backups in reverse order and returns
+/// the list of files that could not be restored, instead of swallowing errors.
+priv fn rollback_files(committed: [str], backups: [Backup]) -> Vec<str> needs { std.sys.Fs } {
+    let failures: Vec<str> = []
     for i in 0..committed.len() {
         let target = "${committed[committed.len() - 1 - i]}"
         let restored = false
         for backup in backups {
             if backup.original == target {
-                try { let _ = std.sys.Fs.copy_file(backup.copy, target)? } catch { _e => {} }
+                try {
+                    let _ = std.sys.Fs.copy_file(backup.copy, target)?
+                } catch {
+                    e => failures.push("could not restore $target from ${backup.copy}: $e")
+                }
                 restored = true
                 break
             }
@@ -591,9 +614,14 @@ priv fn rollback_files(committed: [str], backups: [Backup]) needs { std.sys.Fs }
             if target == backup.original { replaced = true }
         }
         if !replaced && !path_exists(backup.original) {
-            try { let _ = std.sys.Fs.copy_file(backup.copy, backup.original)? } catch { _e => {} }
+            try {
+                let _ = std.sys.Fs.copy_file(backup.copy, backup.original)?
+            } catch {
+                e => failures.push("could not restore ${backup.original} from ${backup.copy}: $e")
+            }
         }
     }
+    failures
 }
 
 priv fn stage(plans: [DownloadPlan], folder: str) -> Vec<str> needs { std.sys.Fs } fails { Fail } {
@@ -681,9 +709,10 @@ pub fn apply_batch(root: str, plans: [DownloadPlan]) needs { std.sys.Fs, std.sys
     let backups: Vec<Backup> = []
     let committed: Vec<str> = []
     try { commit_plans(root, plans, staged.view_of(), mut registry, mut backups, mut committed)? } catch { Fail { msg } => {
-        rollback_files(committed.view_of(), backups.view_of())
+        let rollback_failures = rollback_files(committed.view_of(), backups.view_of())
+        let summary = rollback_summary(rollback_failures.view_of(), backups.len())
         discard_tree(folder)
-        fail failure(msg)
+        fail failure("$msg $summary")
     } }
     discard_tree(folder)
 }

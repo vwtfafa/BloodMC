@@ -45,7 +45,9 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
                     s.console_directory = s.servers[0].directory.clone()
                 }
                 if !s.console_directory.is_empty() {
-                    s.console_poll_inflight = false
+                    // The returned poll is in flight; the pump must not queue a duplicate.
+                    s.console_poll_inflight = true
+                    s.console_idle_polls = 0
                     return .Some(.ConsolePoll { directory: s.console_directory.clone() })
                 }
             }
@@ -191,7 +193,9 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             s.console_lines = []
             s.console_running = false
             s.console_exit_code = 0
-            s.console_poll_inflight = false
+            // The returned poll is in flight for the newly selected directory.
+            s.console_poll_inflight = true
+            s.console_idle_polls = 0
             s.console_message = "Loading console..."
             return .Some(.ConsolePoll { directory })
         }
@@ -364,10 +368,15 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             if s.backups_loading { return .None }
             s.restore_path = path
             s.restore_name = file_name
+            s.restore_stopped_confirmed = false
         }
         .CancelRestore => {
             s.restore_path = ""
             s.restore_name = ""
+            s.restore_stopped_confirmed = false
+        }
+        .RestoreStopConfirm => {
+            s.restore_stopped_confirmed = !s.restore_stopped_confirmed
         }
         .ConfirmRestore => {
             if s.backups_loading { return .None }
@@ -383,9 +392,14 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
                 s.backups_message = "The selected server profile has no directory set."
                 return .None
             }
+            if !s.restore_stopped_confirmed {
+                s.backups_message = "Confirm that the Minecraft server is fully stopped (tick the confirmation) before restoring. A running server can hold locked or half-written world files."
+                return .None
+            }
             let backup_path = s.restore_path.clone()
             s.restore_path = ""
             s.restore_name = ""
+            s.restore_stopped_confirmed = false
             s.backups_loading = true
             s.backups_message = "Restoring files; an automatic pre-restore backup is created first..."
             return .Some(.RestoreBackup {
@@ -540,8 +554,12 @@ pub fn apply(mut s: State, move done: Done) {
             if !error.is_empty() { s.console_message = "Command failed: $error" }
         }
         .ConsoleLines { directory, lines, running, exit_code, error } => {
-            s.console_poll_inflight = false
+            // A late answer for a previously selected server must not clear the
+            // in-flight state of the current directory's poll.
             if directory == s.console_directory {
+                s.console_poll_inflight = false
+                let changed = console_output_changed(s.console_lines.view_of(), lines.view_of())
+                s.console_idle_polls = if changed { 0 } else { s.console_idle_polls + 1 }
                 s.console_lines = lines
                 s.console_running = running
                 s.console_exit_code = exit_code
