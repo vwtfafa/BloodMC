@@ -250,3 +250,55 @@ test "IMP-02 restore confirm gate and console nav arm the pump" {
     assert picked.console_poll_inflight
     assert picked.console_directory == "G:/other"
 }
+
+priv fn test_bytes(text: str) -> Vec<u8> {
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    for b in bytes { out.push(b) }
+    out
+}
+
+test "IMP-14 streaming chunk hashes match one-shot file hashes" {
+    let p1 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let p2 = "The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. 1234567890"
+    let p3 = "tail bytes that cross the 128 byte SHA-512 block boundary and then some more text to be sure about it!!"
+    let whole = "$p1$p2$p3"
+    let whole_bytes = test_bytes(whole)
+    let c1 = test_bytes(p1)
+    let c2 = test_bytes(p2)
+    let c3 = test_bytes(p3)
+    let empty: Vec<u8> = []
+    let chunks: Vec<Vec<u8>> = []
+    chunks.push(c1.clone())
+    chunks.push(empty.clone())
+    chunks.push(c2.clone())
+    chunks.push(c3.clone())
+    assert sha256_chunks(chunks.view_of()) == sha256_hex(whole_bytes.view_of())
+    assert sha512_chunks(chunks.view_of()) == sha512_hex(whole_bytes.view_of())
+
+    let abc: Vec<u8> = test_bytes("abc")
+    let parts: Vec<Vec<u8>> = []
+    let a: Vec<u8> = []
+    a.push(97)
+    let bc: Vec<u8> = []
+    bc.push(98)
+    bc.push(99)
+    parts.push(a)
+    parts.push(bc)
+    assert sha256_chunks(parts.view_of()) == sha256_hex(abc.view_of())
+    assert sha256_chunks(parts.view_of()) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "IMP-14 download progress formatting is pure and stable" {
+    assert format_mb(0) == "0.0 MB"
+    assert format_mb(1_048_576) == "1.0 MB"
+    assert format_mb(1_572_864) == "1.5 MB"
+    let unknown = download_progress_text(1_048_576, 0)
+    assert unknown.contains("1.0 MB")
+    assert !unknown.contains("/")
+    let half = download_progress_text(1_048_576, 2_097_152)
+    assert half.contains("1.0 MB / 2.0 MB")
+    assert half.contains("50%")
+    let over = download_progress_text(3_000_000, 2_000_000)
+    assert over.contains("100%")
+}

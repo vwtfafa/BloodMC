@@ -86,6 +86,103 @@ pub fn sha512_hex(bytes: [u8]) -> str {
     hex_of(digest)
 }
 
+/// Streaming chunk size for file hashing (IMP-14): one MiB keeps memory flat even
+/// for large JARs or the update executable.
+pub const HASH_CHUNK_BYTES: u64 = 1_048_576
+
+/// Pure chunked SHA-256 helper: hashing `chunks` one after another must give the
+/// same digest as `sha256_hex` over their concatenation.
+pub fn sha256_chunks(chunks: [Vec<u8>]) -> str {
+    let hasher = std.crypto.Sha256.new()
+    for chunk in chunks {
+        hasher.update(chunk.view_of())
+    }
+    hex_of(hasher.finish())
+}
+
+/// Pure chunked SHA-512 helper, matching [[sha512_hex]] for the concatenation.
+pub fn sha512_chunks(chunks: [Vec<u8>]) -> str {
+    let hasher = std.crypto.Sha512.new()
+    for chunk in chunks {
+        hasher.update(chunk.view_of())
+    }
+    hex_of(hasher.finish())
+}
+
+/// Hex SHA-256 of a file, read in fixed-size chunks through one descriptor
+/// (IMP-14). Never loads the whole file into memory.
+pub fn hash_file_sha256(path: str) -> str needs { std.sys.Fs } fails { Fail } {
+    let fd = try {
+        std.sys.Fs.open(path.clone(), .Read)?
+    } catch { e => fail failure("Could not open $path for hashing: $e") }
+    let size = try {
+        std.sys.Fs.stat_fd(fd)?.len
+    } catch { e => {
+        std.sys.Fs.close_quiet(fd)
+        fail failure("Could not inspect $path for hashing: $e")
+    } }
+    let hasher = std.crypto.Sha256.new()
+    let offset: u64 = 0
+    while offset < size {
+        let want = std.num.min(HASH_CHUNK_BYTES, size - offset)
+        let chunk = try {
+            std.sys.Fs.read_exact_at(fd, offset, want)?
+        } catch { e => {
+            std.sys.Fs.close_quiet(fd)
+            fail failure("Could not read $path for hashing: $e")
+        } }
+        hasher.update(chunk.view_of())
+        offset += want
+    }
+    std.sys.Fs.close_quiet(fd)
+    hex_of(hasher.finish())
+}
+
+/// Hex SHA-512 of a file, read in fixed-size chunks through one descriptor (IMP-14).
+pub fn hash_file_sha512(path: str) -> str needs { std.sys.Fs } fails { Fail } {
+    let fd = try {
+        std.sys.Fs.open(path.clone(), .Read)?
+    } catch { e => fail failure("Could not open $path for hashing: $e") }
+    let size = try {
+        std.sys.Fs.stat_fd(fd)?.len
+    } catch { e => {
+        std.sys.Fs.close_quiet(fd)
+        fail failure("Could not inspect $path for hashing: $e")
+    } }
+    let hasher = std.crypto.Sha512.new()
+    let offset: u64 = 0
+    while offset < size {
+        let want = std.num.min(HASH_CHUNK_BYTES, size - offset)
+        let chunk = try {
+            std.sys.Fs.read_exact_at(fd, offset, want)?
+        } catch { e => {
+            std.sys.Fs.close_quiet(fd)
+            fail failure("Could not read $path for hashing: $e")
+        } }
+        hasher.update(chunk.view_of())
+        offset += want
+    }
+    std.sys.Fs.close_quiet(fd)
+    hex_of(hasher.finish())
+}
+
+/// Human-readable megabyte count for download progress (IMP-14).
+pub fn format_mb(bytes: u64) -> str {
+    let tenths = (bytes * 10 + 524_288) / 1_048_576
+    "${tenths / 10}.${tenths % 10} MB"
+}
+
+/// Download progress line; `total == 0` means the total size is unknown.
+pub fn download_progress_text(received: u64, total: u64) -> str {
+    if total == 0 {
+        "Downloading… ${format_mb(received)}"
+    } else {
+        let capped = std.num.min(received, total)
+        let percent = (capped * 100) / total
+        "Downloading… ${format_mb(received)} / ${format_mb(total)} (${percent}%)"
+    }
+}
+
 pub fn is_sha256(text: str) -> bool {
     if text.len() != 64 { return false }
     for i in 0..text.len() {

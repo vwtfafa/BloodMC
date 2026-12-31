@@ -96,8 +96,7 @@ pub fn check_latest() -> Option<UpdateInfo> needs { std.sys.Process, std.sys.Fs 
 
     if info.commit == BUILD_COMMIT { return .None }
     let current: str = try {
-        let bytes = try { std.sys.Fs.read(current_exe()?)? } catch { _e => fail failure("unreadable") }
-        sha256_hex(bytes.view_of())
+        hash_file_sha256(current_exe()?)?
     } catch { _e => "" }
     if current == info.sha256 { return .None }
 
@@ -199,12 +198,19 @@ pub fn download_and_launch(update: UpdateInfo, temp: str) needs { std.sys.Proces
     let staged = staged_update_path(executable.clone())
     if staged.is_empty() { fail failure("The executable has no parent directory.") }
     try { http_download(update.download_url, staged, MAX_UPDATE_BYTES)? } catch { Fail { msg } => fail failure("Download failed: $msg") }
-    let bytes = try { std.sys.Fs.read(staged)? } catch { e => fail failure("Could not read downloaded executable: $e") }
-    if bytes.len() != update.size {
+    let size = try { std.sys.Fs.stat(staged.clone())?.len } catch { e => {
         discard_file(staged)
-        fail failure("Download size mismatch: expected ${update.size} bytes, received ${bytes.len()}.")
+        fail failure("Could not inspect downloaded executable: $e")
+    } }
+    if size != update.size {
+        discard_file(staged)
+        fail failure("Download size mismatch: expected ${update.size} bytes, received $size.")
     }
-    if sha256_hex(bytes.view_of()) != update.sha256 {
+    let actual = try { hash_file_sha256(staged.clone())? } catch { Fail { msg } => {
+        discard_file(staged)
+        fail failure(msg)
+    } }
+    if actual != update.sha256 {
         discard_file(staged)
         fail failure("SHA-256 verification failed. The current BloodMC installation was not changed.")
     }
