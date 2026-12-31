@@ -1,0 +1,267 @@
+namespace bloodmc
+
+// IMP-24 tests: pure fingerprint/schema/equality checks run in the VM; the
+// MemFs scenarios exercise the persisted cache and are refused by the local VM
+// engine like the other filesystem integration tests.
+
+priv fn mc_stamp(exists: bool, len: u64, modified_ns: i64) -> FileStamp {
+    FileStamp { exists, len, modified_ns }
+}
+
+priv fn mc_metadata(server_type: str) -> ServerMetadata {
+    ServerMetadata {
+        server_type: server_type.clone(),
+        minecraft_version: .Some("1.21.4"),
+        jar_name: .Some("server.jar"),
+        paper_build: .Some(93),
+        plugin_count: 1,
+        has_server_properties: true,
+        eula_accepted: false,
+        worlds: ["world"],
+    }
+}
+
+priv fn mc_fingerprint() -> ServerFingerprint {
+    ServerFingerprint {
+        jar_name: .Some("server.jar"),
+        jar: mc_stamp(true, 1234, 100),
+        server_properties: mc_stamp(true, 40, 200),
+        eula: mc_stamp(true, 11, 300),
+        plugins: PluginsStamp { exists: true, count: 1, total_len: 10, max_modified_ns: 400, digest: "abc" },
+        latest_log: mc_stamp(true, 500, 500),
+        version_history: mc_stamp(false, 0, 0),
+        version_marker: mc_stamp(false, 0, 0),
+        paper_build_marker: mc_stamp(false, 0, 0),
+        world_folders: ["world"],
+    }
+}
+
+priv fn mc_put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = try { std.path.parent(path)? } catch { _e => "" }
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.write_text(path, text)?
+}
+
+test "IMP-24 fingerprint equality detects every input change" {
+    let base = mc_fingerprint()
+    assert fingerprints_equal(base.clone(), base.clone())
+
+    let jar = base.clone()
+    jar.jar.len = 1235
+    assert !fingerprints_equal(base.clone(), jar)
+
+    let jar_name = base.clone()
+    jar_name.jar_name = .Some("paper.jar")
+    assert !fingerprints_equal(base.clone(), jar_name)
+
+    let props = base.clone()
+    props.server_properties.modified_ns = 201
+    assert !fingerprints_equal(base.clone(), props)
+
+    let eula = base.clone()
+    eula.eula.modified_ns = 301
+    assert !fingerprints_equal(base.clone(), eula)
+
+    let missing = base.clone()
+    missing.eula.exists = false
+    assert !fingerprints_equal(base.clone(), missing)
+
+    let plugins = base.clone()
+    plugins.plugins.count = 2
+    assert !fingerprints_equal(base.clone(), plugins)
+
+    let plugin_len = base.clone()
+    plugin_len.plugins.total_len = 11
+    assert !fingerprints_equal(base.clone(), plugin_len)
+
+    let plugin_digest = base.clone()
+    plugin_digest.plugins.digest = "abd"
+    assert !fingerprints_equal(base.clone(), plugin_digest)
+
+    let log = base.clone()
+    log.latest_log.len = 501
+    assert !fingerprints_equal(base.clone(), log)
+
+    let worlds = base.clone()
+    worlds.world_folders.push("creative")
+    assert !fingerprints_equal(base.clone(), worlds)
+}
+
+test "IMP-24 cache lookup needs canonical key and equal fingerprint" {
+    let fp = mc_fingerprint()
+    let entries: Vec<CachedMeta> = []
+    let entry = CachedMeta {
+        directory_key: "g:/mc/srv",
+        metadata: mc_metadata("Paper"),
+        scanned_at: 42,
+        fingerprint: fp.clone(),
+    }
+    let list = upsert_cached(entries.view_of(), entry)
+    assert list.len() == 1
+
+    let hit = cache_lookup(list.view_of(), "G:\\MC\\srv\\", fp.clone())
+    assert hit.is_some()
+    let .Some(found) = hit else {
+        assert false
+        return
+    }
+    assert found.server_type == "Paper"
+
+    let changed_fp = fp.clone()
+    changed_fp.jar.len = 9999
+    assert cache_lookup(list.view_of(), "g:/mc/srv", changed_fp).is_none()
+    assert cache_lookup(list.view_of(), "g:/mc/other", fp.clone()).is_none()
+
+    let replacement = CachedMeta {
+        directory_key: "G:/mc/srv",
+        metadata: mc_metadata("Purpur"),
+        scanned_at: 43,
+        fingerprint: fp.clone(),
+    }
+    let replaced = upsert_cached(list.view_of(), replacement)
+    assert replaced.len() == 1
+    let .Some(updated) = cache_lookup(replaced.view_of(), "g:/mc/srv", fp.clone()) else {
+        assert false
+        return
+    }
+    assert updated.server_type == "Purpur"
+
+    let removed = remove_cached_entry(replaced.view_of(), "G:/MC/SRV/")
+    assert removed.len() == 0
+}
+
+test "IMP-24 cache JSON round trip tolerates unknown fields and bad schema" {
+    assert meta_cache_path("C:/data") == "C:/data/meta-cache.json"
+
+    let entries: Vec<CachedMeta> = []
+    entries.push(CachedMeta {
+        directory_key: "g:/mc/srv",
+        metadata: mc_metadata("Paper"),
+        scanned_at: 7,
+        fingerprint: mc_fingerprint(),
+    })
+    let text = encode_meta_cache(entries.view_of())
+    let decoded = decode_meta_cache(text.clone())
+    assert decoded.len() == 1
+    assert decoded[0].directory_key == "g:/mc/srv"
+    assert decoded[0].metadata.server_type == "Paper"
+    assert (decoded[0].metadata.minecraft_version ?? "") == "1.21.4"
+    assert decoded[0].fingerprint.plugins.count == 1
+    assert decoded[0].fingerprint.world_folders.contains("world")
+
+    // Unknown fields are skipped by the derived decoder.
+    let brace = text.find("{") ?? 0
+    let patched = "${text[0..brace + 1]}\"future_field\":{\"nested\":[1,2,3]},${text[brace + 1..text.len()]}"
+    assert decode_meta_cache(patched).len() == 1
+
+    // Corrupt JSON, missing entries and unknown schema versions rebuild empty.
+    assert decode_meta_cache("{not json").len() == 0
+    assert decode_meta_cache("{\"schema_version\":1}").len() == 0
+    assert decode_meta_cache("{\"schema_version\":999,\"entries\":[]}").len() == 0
+    assert decode_meta_cache("[]").len() == 0
+}
+
+test "IMP-24 scan and rescan messages choose cached or forced jobs" {
+    let s = State {}
+    let cached = handle(mut s, Msg.ScanServer { directory: "G:/srv" })
+    match cached {
+        .Some(.ScanServer { directory: _, force }) => assert !force,
+        _ => assert false,
+    }
+    s.paper_loading = false
+    let forced = handle(mut s, Msg.RescanServer { directory: "G:/srv" })
+    match forced {
+        .Some(.ScanServer { directory: _, force }) => assert force,
+        _ => assert false,
+    }
+    assert s.paper_loading
+}
+
+test "IMP-24 MemFs first scan fills the cache and the second scan hits it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        mc_put("srv/server.properties", "level-name=survival\n")?
+        mc_put("srv/server.jar", "not a zip")?
+        mc_put("srv/version_history.json", "{\"currentVersion\":\"git-Paper-93 (MC: 1.21.4)\"}")?
+        mc_put("srv/eula.txt", "eula=false\n")?
+        mc_put("srv/plugins/a.jar", "x")?
+        mc_put("srv/survival/level.dat", "x")?
+        let data = "data"
+
+        let first = scan_server_cached("srv", data, false)?
+        assert first.server_type == "Paper"
+        assert (first.paper_build ?? 0) == 93
+        assert first.plugin_count == 1
+        assert !first.eula_accepted
+        assert first.worlds.contains("survival")
+
+        let cached = load_meta_cache(data)
+        assert cached.len() == 1
+        // Tamper with the stored metadata but keep the matching fingerprint:
+        // a cache hit must return the stored value instead of rescanning.
+        cached[0].metadata.server_type = "CachedPaper"
+        save_meta_cache(data, cached.view_of())?
+        let hit = scan_server_cached("srv", data, false)?
+        assert hit.server_type == "CachedPaper"
+
+        // force=true ignores the cached value and refreshes the entry.
+        let forced = scan_server_cached("srv", data, true)?
+        assert forced.server_type == "Paper"
+        assert load_meta_cache(data).len() == 1
+
+        // A changed scanned input produces a new fingerprint and rescans.
+        mc_put("srv/server.properties", "level-name=creative_world\n")?
+        let changed = scan_server_cached("srv", data, false)?
+        assert changed.worlds[0] == "creative_world"
+
+        // A changed mtime alone also invalidates the stored metadata.
+        let before = load_meta_cache(data)
+        before[0].metadata.server_type = "StalePaper"
+        save_meta_cache(data, before.view_of())?
+        std.sys.Fs.set_times("srv/server.properties", std.sys.FileTime.Omit, std.sys.FileTime.Now)?
+        let touched = scan_server_cached("srv", data, false)?
+        assert touched.server_type == "Paper"
+
+        // Explicit invalidation removes only that directory's entry.
+        invalidate_meta_cache(data, "srv")
+        assert load_meta_cache(data).len() == 0
+    }
+}
+
+test "IMP-24 MemFs corrupt or old cache files fall back to a fresh scan" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        mc_put("srv/server.jar.version", "26.4.1:93\n")?
+        mc_put("srv/server.jar", "not a zip")?
+        mc_put("srv/server.properties", "level-name=world\n")?
+        let data = "data"
+
+        mc_put("data/meta-cache.json", "{ broken json")?
+        let recovered = scan_server_cached("srv", data, false)?
+        assert (recovered.minecraft_version ?? "") == "26.4.1"
+        assert (recovered.paper_build ?? 0) == 93
+        assert load_meta_cache(data).len() == 1
+
+        mc_put("data/meta-cache.json", "{\"schema_version\":999,\"entries\":[]}")?
+        let rescan = scan_server_cached("srv", data, false)?
+        assert (rescan.minecraft_version ?? "") == "26.4.1"
+        let entries = load_meta_cache(data)
+        assert entries.len() == 1
+        assert entries[0].directory_key == canonical_key("srv")
+    }
+}
+
+test "IMP-24 MemFs fingerprint tolerates missing optional server files" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        mc_put("empty-srv/readme.txt", "nothing here")?
+        let meta = scan_server_cached("empty-srv", "data", false)?
+        assert meta.server_type == "Unknown"
+        assert meta.plugin_count == 0
+        assert !meta.eula_accepted
+        assert !meta.has_server_properties
+        let fp = compute_fingerprint("empty-srv")
+        assert !fp.jar.exists
+        assert !fp.eula.exists
+        assert !fp.server_properties.exists
+        assert !fp.plugins.exists
+        assert !fp.latest_log.exists
+    }
+}

@@ -1,0 +1,335 @@
+namespace bloodmc
+
+// IMP-24: persistent metadata cache with a cheap filesystem fingerprint.
+//
+// <data_dir>/meta-cache.json stores one entry per canonical server directory:
+// the full ServerMetadata plus the fingerprint of the server inputs that
+// `scan_server` reads (selected server JAR, server.properties, eula.txt,
+// plugins/, logs/latest.log, marker files and level.dat world folders).
+// The cache is pure BloodMC data and may be deleted at any time: corrupt or
+// unknown files are treated as empty and rebuilt on the next scan.
+
+pub const META_CACHE_SCHEMA: u64 = 1
+
+/// Size and modification time of one file as seen by `stat` only.
+@derive(std.Json)
+pub struct FileStamp {
+    pub exists: bool,
+    pub len: u64,
+    pub modified_ns: i64,
+}
+
+/// Cheap aggregate of the `plugins/` folder (no JAR is opened).
+@derive(std.Json)
+pub struct PluginsStamp {
+    pub exists: bool,
+    pub count: u64,
+    pub total_len: u64,
+    pub max_modified_ns: i64,
+    /// SHA-256 over the sorted `name|len|mtime` rows of all plugin JARs.
+    pub digest: str,
+}
+
+/// Everything `scan_server` depends on, gathered with `stat`/`list` only.
+@derive(std.Json)
+pub struct ServerFingerprint {
+    pub jar_name: Option<str>,
+    pub jar: FileStamp,
+    pub server_properties: FileStamp,
+    pub eula: FileStamp,
+    pub plugins: PluginsStamp,
+    pub latest_log: FileStamp,
+    pub version_history: FileStamp,
+    pub version_marker: FileStamp,
+    pub paper_build_marker: FileStamp,
+    pub world_folders: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct CachedMeta {
+    pub directory_key: str,
+    pub metadata: ServerMetadata,
+    pub scanned_at: i64,
+    pub fingerprint: ServerFingerprint,
+}
+
+@derive(std.Json)
+priv struct MetaCacheFile {
+    pub schema_version: u64,
+    pub entries: Vec<CachedMeta>,
+}
+
+pub fn meta_cache_path(data_dir: str) -> str {
+    join_data_path(data_dir, "meta-cache.json")
+}
+
+priv fn empty_stamp() -> FileStamp {
+    FileStamp { exists: false, len: 0, modified_ns: 0 }
+}
+
+priv fn stamp_of(path: str) -> FileStamp needs { std.sys.Fs } {
+    let found = try {
+        Option<std.sys.Stat>.Some(std.sys.Fs.stat(path)?)
+    } catch {
+        _e => Option<std.sys.Stat>.None
+    }
+    match found {
+        .Some(st) => {
+            if st.kind == std.sys.FileKind.File {
+                FileStamp { exists: true, len: st.len, modified_ns: st.modified.ns }
+            } else {
+                empty_stamp()
+            }
+        }
+        .None => empty_stamp(),
+    }
+}
+
+priv fn plugin_stamp(root: str) -> PluginsStamp needs { std.sys.Fs } {
+    let plugins = std.path.join(root, "plugins")
+    if !is_dir(plugins) {
+        return PluginsStamp { exists: false, count: 0, total_len: 0, max_modified_ns: 0, digest: "" }
+    }
+    let names = try {
+        list_names(plugins)?
+    } catch {
+        _e => return PluginsStamp { exists: false, count: 0, total_len: 0, max_modified_ns: 0, digest: "" }
+    }
+    let count: u64 = 0
+    let total_len: u64 = 0
+    let max_ns: i64 = 0
+    let rows = ""
+    for name in names {
+        if !lower(name).ends_with(".jar") { continue }
+        let full = std.path.join(plugins, name)
+        if !is_file(full) { continue }
+        let stamp = stamp_of(full.clone())
+        if !stamp.exists { continue }
+        count += 1
+        total_len += stamp.len
+        if stamp.modified_ns > max_ns { max_ns = stamp.modified_ns }
+        rows = "${rows}${name}|${stamp.len}|${stamp.modified_ns}\n"
+    }
+    let bytes: [u8] = rows
+    let digest = if count == 0 { "" } else { sha256_hex(bytes) }
+    PluginsStamp { exists: true, count, total_len, max_modified_ns: max_ns, digest }
+}
+
+/// Computes the fingerprint from `stat`/`list` information only.
+pub fn compute_fingerprint(directory: str) -> ServerFingerprint needs { std.sys.Fs } {
+    let root = directory
+    let names = try {
+        list_names(root)?
+    } catch {
+        _e => return ServerFingerprint {
+            jar_name: .None,
+            jar: empty_stamp(),
+            server_properties: empty_stamp(),
+            eula: empty_stamp(),
+            plugins: PluginsStamp { exists: false, count: 0, total_len: 0, max_modified_ns: 0, digest: "" },
+            latest_log: empty_stamp(),
+            version_history: empty_stamp(),
+            version_marker: empty_stamp(),
+            paper_build_marker: empty_stamp(),
+            world_folders: [],
+        }
+    }
+    let jar_name = pick_jar(root, names.view_of())
+    let jar = match jar_name {
+        .Some(name) => stamp_of(std.path.join(root, name)),
+        .None => empty_stamp(),
+    }
+    let world_folders: Vec<str> = []
+    for name in names {
+        let folder = std.path.join(root, name)
+        if is_dir(folder) && is_file(std.path.join(folder, "level.dat")) {
+            world_folders.push(name.clone())
+        }
+    }
+    world_folders.sort()
+    ServerFingerprint {
+        jar_name,
+        jar,
+        server_properties: stamp_of(std.path.join(root, "server.properties")),
+        eula: stamp_of(std.path.join(root, "eula.txt")),
+        plugins: plugin_stamp(root),
+        latest_log: stamp_of(std.path.join(root, std.path.join("logs", "latest.log"))),
+        version_history: stamp_of(std.path.join(root, "version_history.json")),
+        version_marker: stamp_of(std.path.join(root, "server.jar.version")),
+        paper_build_marker: stamp_of(std.path.join(root, ".bloodmc-paper-build")),
+        world_folders,
+    }
+}
+
+priv fn opt_str_equal(a: Option<str>, b: Option<str>) -> bool {
+    match (a, b) {
+        (.Some(left), .Some(right)) => left == right,
+        (.None, .None) => true,
+        _ => false,
+    }
+}
+
+priv fn stamp_equal(a: FileStamp, b: FileStamp) -> bool {
+    a.exists == b.exists && a.len == b.len && a.modified_ns == b.modified_ns
+}
+
+priv fn plugins_equal(a: PluginsStamp, b: PluginsStamp) -> bool {
+    a.exists == b.exists
+        && a.count == b.count
+        && a.total_len == b.total_len
+        && a.max_modified_ns == b.max_modified_ns
+        && a.digest == b.digest
+}
+
+priv fn worlds_equal(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// Pure fingerprint comparison used to decide whether a cache hit is still valid.
+pub fn fingerprints_equal(a: ServerFingerprint, b: ServerFingerprint) -> bool {
+    opt_str_equal(a.jar_name, b.jar_name)
+        && stamp_equal(a.jar, b.jar)
+        && stamp_equal(a.server_properties, b.server_properties)
+        && stamp_equal(a.eula, b.eula)
+        && plugins_equal(a.plugins, b.plugins)
+        && stamp_equal(a.latest_log, b.latest_log)
+        && stamp_equal(a.version_history, b.version_history)
+        && stamp_equal(a.version_marker, b.version_marker)
+        && stamp_equal(a.paper_build_marker, b.paper_build_marker)
+        && worlds_equal(a.world_folders.view_of(), b.world_folders.view_of())
+}
+
+/// Returns the cached metadata only when both the canonical directory key and
+/// the fingerprint match the current state.
+pub fn cache_lookup(entries: [CachedMeta], directory_key: str, fingerprint: ServerFingerprint) -> Option<ServerMetadata> {
+    let wanted = canonical_key(directory_key)
+    for entry in entries {
+        if canonical_key(entry.directory_key) == wanted && fingerprints_equal(entry.fingerprint, fingerprint) {
+            return .Some(entry.metadata.clone())
+        }
+    }
+    Option<ServerMetadata>.None
+}
+
+/// Inserts or replaces the entry for its canonical directory key.
+pub fn upsert_cached(entries: [CachedMeta], entry: CachedMeta) -> Vec<CachedMeta> {
+    let out: Vec<CachedMeta> = []
+    let key = canonical_key(entry.directory_key)
+    for existing in entries {
+        if canonical_key(existing.directory_key) != key {
+            out.push(existing.clone())
+        }
+    }
+    out.push(entry.clone())
+    out
+}
+
+/// Drops the entry for `directory` so the next scan is a full scan.
+pub fn remove_cached_entry(entries: [CachedMeta], directory: str) -> Vec<CachedMeta> {
+    let out: Vec<CachedMeta> = []
+    let key = canonical_key(directory)
+    for existing in entries {
+        if canonical_key(existing.directory_key) != key {
+            out.push(existing.clone())
+        }
+    }
+    out
+}
+
+/// Encodes the cache file. Unknown/absent schema versions are handled on decode.
+pub fn encode_meta_cache(entries: [CachedMeta]) -> str {
+    let items: Vec<CachedMeta> = []
+    for entry in entries {
+        items.push(entry.clone())
+    }
+    std.json.encode_pretty<MetaCacheFile>(MetaCacheFile {
+        schema_version: META_CACHE_SCHEMA,
+        entries: items,
+    })
+}
+
+/// Lenient decode: corrupt JSON, a different schema version or malformed
+/// entries yield an empty list so the next scan rebuilds the cache.
+pub fn decode_meta_cache(text: str) -> Vec<CachedMeta> {
+    let parsed = try {
+        Option<MetaCacheFile>.Some(std.json.decode<MetaCacheFile>(text)?)
+    } catch {
+        _e => Option<MetaCacheFile>.None
+    }
+    match parsed {
+        .Some(file) => {
+            if file.schema_version != META_CACHE_SCHEMA { return [] }
+            file.entries
+        }
+        .None => [],
+    }
+}
+
+pub fn load_meta_cache(data_dir: str) -> Vec<CachedMeta> needs { std.sys.Fs } {
+    let path = meta_cache_path(data_dir)
+    if !path_exists(path.clone()) { return [] }
+    match read_optional(path) {
+        .Some(text) => decode_meta_cache(text),
+        .None => [],
+    }
+}
+
+pub fn save_meta_cache(data_dir: str, entries: [CachedMeta]) needs { std.sys.Fs } fails { Fail } {
+    try {
+        std.sys.Fs.make_dir_all(data_dir)?
+    } catch {
+        _e => {}
+    }
+    atomic_write_text(meta_cache_path(data_dir), encode_meta_cache(entries))?
+}
+
+/// Scans `directory`, reusing the cached metadata when the filesystem
+/// fingerprint matches and `force` is false. A fresh scan updates and
+/// atomically persists the cache; cache persistence failures never block a scan.
+pub fn scan_server_cached(
+    directory: str,
+    data_dir: str,
+    force: bool,
+) -> ServerMetadata needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let root = open_root(directory)?
+    let key = canonical_key(root)
+    let fingerprint = compute_fingerprint(root)
+    let entries = load_meta_cache(data_dir)
+    if !force {
+        if cache_lookup(entries.view_of(), key.clone(), fingerprint.clone()) is .Some(cached) {
+            return cached
+        }
+    }
+    let metadata = scan_server(root)?
+    let entry = CachedMeta {
+        directory_key: key,
+        metadata: metadata.clone(),
+        scanned_at: unix_nanos(),
+        fingerprint,
+    }
+    let updated = upsert_cached(entries.view_of(), entry)
+    try {
+        save_meta_cache(data_dir, updated.view_of())?
+    } catch {
+        _e => {}
+    }
+    metadata
+}
+
+/// Targeted invalidation: removes only the entry for this directory after an
+/// action that changed server files (create/import/update/install/restore).
+pub fn invalidate_meta_cache(data_dir: str, directory: str) needs { std.sys.Fs } {
+    let entries = load_meta_cache(data_dir)
+    let before = entries.len()
+    let remaining = remove_cached_entry(entries.view_of(), directory)
+    if remaining.len() == before { return }
+    try {
+        save_meta_cache(data_dir, remaining.view_of())?
+    } catch {
+        _e => {}
+    }
+}

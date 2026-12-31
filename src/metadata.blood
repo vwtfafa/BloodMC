@@ -1,6 +1,7 @@
 namespace bloodmc
 
 
+@derive(std.Json)
 pub struct ServerMetadata {
     pub server_type: str
     pub minecraft_version: Option<str>
@@ -247,7 +248,7 @@ priv fn detect_jar_contents(path: str, name: str) -> JarInfo needs { std.sys.Fs 
     JarInfo { server_type, version, build: .None }
 }
 
-priv fn pick_jar(root: str, names: [str]) -> Option<str> needs { std.sys.Fs } {
+pub fn pick_jar(root: str, names: [str]) -> Option<str> needs { std.sys.Fs } {
     let jar: Option<str> = .None
     for name in names {
         let folded = lower(name)
