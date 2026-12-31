@@ -1483,14 +1483,24 @@ priv fn console_page(s: State, mut v: ui.View<Msg>) {
                 }
             }
             v.row("status-row", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
-                if s.console_busy {
-                    badge(mut v, "status", "Working…", C_WARN, C_WARN_SOFT, C_WARN_BORDER)
-                } else if s.console_source == .Paper {
-                    badge(mut v, "status", "Log tail · read-only", C_WARN, C_WARN_SOFT, C_WARN_BORDER)
-                } else if s.console_running {
-                    badge(mut v, "status", "Running", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
-                } else {
-                    badge(mut v, "status", "Stopped", C_MUTED, C_CARD_HEAD, C_BORDER)
+                v.row("status-info", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    if s.console_busy {
+                        badge(mut v, "status", "Working.", C_WARN, C_WARN_SOFT, C_WARN_BORDER)
+                    } else if s.console_source == .Paper {
+                        badge(mut v, "status", "Log tail — read-only", C_WARN, C_WARN_SOFT, C_WARN_BORDER)
+                    } else if s.console_running {
+                        badge(mut v, "status", "Running", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
+                    } else {
+                        badge(mut v, "status", "Stopped", C_MUTED, C_CARD_HEAD, C_BORDER)
+                    }
+                    let metrics = console_metrics_text(s)
+                    if !metrics.is_empty() {
+                        label(mut v, "metrics", metrics, C_MUTED, 12.5)
+                    }
+                    let slp = console_slp_text(s)
+                    if !slp.is_empty() {
+                        label(mut v, "slp", slp, C_MUTED, 12.5)
+                    }
                 }
                 v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     let start_style = btn_primary(mut v)

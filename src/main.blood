@@ -1,8 +1,9 @@
 namespace bloodmc
 
 priv fn submit(mut s: State, move job: Job, jobs: std.sync.Channel<Job>, mut cmds: ui.Cmds<Msg>) {
-    // Console tail polls are self-managed and must not drift the pending counter.
-    let console_poll = job_is_console_poll(job)
+    // Console tail polls and IMP-28 monitor jobs are self-managed and must not
+    // drift the pending counter.
+    let console_poll = job_is_auxiliary(job)
     match jobs.try_send(move job) {
         .Ok(_) => {
             if !console_poll { s.pending += 1 }
@@ -27,8 +28,8 @@ priv fn collect(
     while true {
         match results.try_recv() {
             .Ok(done) => {
-                // ConsoleLines answers belong to the uncounted tail pump.
-                if !done_is_console_lines(done) && s.pending > 0 { s.pending -= 1 }
+                // ConsoleLines/monitor answers belong to the uncounted auxiliary pump.
+                if !done_is_auxiliary(done) && s.pending > 0 { s.pending -= 1 }
                 apply(mut s, move done)
             }
             .Err(_) => break
@@ -39,6 +40,25 @@ priv fn collect(
     if console_active && !s.console_poll_inflight && !s.quitting {
         s.console_poll_inflight = true
         let _ = jobs.try_send(Job.ConsolePoll { directory: s.console_directory.clone(), source: s.console_source })
+    }
+    // IMP-28: periodic, self-managed monitor jobs while the Console page is open.
+    // Both are answered with auxiliary Dones and never change `pending`.
+    if console_active && !s.quitting {
+        if s.console_stats_tick == 0 {
+            s.console_stats_tick = 8
+            let _ = jobs.try_send(Job.ProcessStats { directory: s.console_directory.clone() })
+        } else {
+            s.console_stats_tick -= 1
+        }
+        if s.console_ping_tick == 0 {
+            s.console_ping_tick = 16
+            let _ = jobs.try_send(Job.ServerPing { directory: s.console_directory.clone() })
+        } else {
+            s.console_ping_tick -= 1
+        }
+    } else {
+        s.console_stats_tick = 0
+        s.console_ping_tick = 0
     }
     if s.quit {
         // IMP-09: render one frame with the "Stopping jobs and servers" notice

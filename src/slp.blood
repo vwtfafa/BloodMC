@@ -1,0 +1,303 @@
+namespace bloodmc
+
+// IMP-28 part B: Minecraft Server List Ping (SLP) protocol codec.
+// The pure codec/parser is unit-tested against recorded byte fixtures; the
+// live ping (`ping_port`) is a best-effort loopback query with a bounded
+// timeout. No live network access happens in tests.
+
+pub struct SlpStatus {
+    pub online: bool = false
+    pub version_name: str = ""
+    pub players_online: u64 = 0
+    pub players_max: u64 = 0
+    pub description: str = ""
+    pub error: str = ""
+}
+
+pub struct VarIntDecoded {
+    pub value: u64
+    pub next: u64
+}
+
+/// Encodes a non-negative 32-bit VarInt (1..=5 bytes).
+pub fn varint_encode(value: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let remaining = value & 0xFFFFFFFFu64
+    while true {
+        if remaining < 128u64 {
+            out.push(remaining.to_u8())
+            break
+        }
+        out.push(((remaining & 127u64) | 128u64).to_u8())
+        remaining = remaining >> 7
+    }
+    out
+}
+
+/// Decodes one VarInt starting at `offset`. Returns `.None` when the input is
+/// truncated or the value does not fit in 32 bits (`> 5` bytes).
+pub fn varint_decode_at(bytes: [u8], offset: u64) -> Option<VarIntDecoded> {
+    let value = 0u64
+    let shift = 0u64
+    for i in 0..5 {
+        let at = offset + i
+        if at >= bytes.len() { return .None }
+        let b = bytes[at]
+        let low = (b & 127u8).to_u64()
+        if i == 4 && low > 15u64 { return .None }
+        value = value | (low << shift)
+        if (b & 128u8) == 0 {
+            return .Some(VarIntDecoded { value, next: at + 1 })
+        }
+        shift += 7
+    }
+    .None
+}
+
+pub fn varint_decode(bytes: [u8]) -> Option<VarIntDecoded> {
+    varint_decode_at(bytes, 0)
+}
+
+fn append_bytes(mut out: Vec<u8>, bytes: [u8]) {
+    for b in bytes { out.push(b) }
+}
+
+fn append_varint(mut out: Vec<u8>, value: u64) {
+    for b in varint_encode(value) { out.push(b) }
+}
+
+fn append_string(mut out: Vec<u8>, text: str) {
+    append_varint(mut out, text.len)
+    let raw: [u8] = text
+    append_bytes(mut out, raw)
+}
+
+fn bytes_slice(bytes: [u8], start: u64, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let end = start + len
+    let i = start
+    while i < end && i < bytes.len() {
+        out.push(bytes[i])
+        i += 1
+    }
+    out
+}
+
+/// Builds the SLP handshake packet (length-prefixed, packet id 0x00) that asks
+/// for status (`next state = 1`) for `host:port`.
+pub fn build_handshake(host: str, port: u16, protocol: u64) -> Vec<u8> {
+    let payload: Vec<u8> = []
+    append_varint(mut payload, 0)
+    append_varint(mut payload, protocol)
+    append_string(mut payload, host.clone())
+    let p = port.to_u64()
+    payload.push(((p >> 8) & 255u64).to_u8())
+    payload.push((p & 255u64).to_u8())
+    append_varint(mut payload, 1)
+    let packet: Vec<u8> = []
+    append_varint(mut packet, payload.len())
+    append_bytes(mut packet, payload.view_of())
+    packet
+}
+
+/// The length-prefixed status request packet (`[0x01, 0x00]`).
+pub fn build_status_request() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(1u8)
+    out.push(0u8)
+    out
+}
+
+/// Handshake followed by the status request, ready to write in one `send`.
+/// Protocol version 47 (1.8) is used because status responses are identical
+/// across versions and vanilla/Paper accept it for SLP.
+pub fn status_request_bytes(host: str, port: u16) -> Vec<u8> {
+    let out = build_handshake(host.clone(), port, 47)
+    let request = build_status_request()
+    append_bytes(mut out, request.view_of())
+    out
+}
+
+/// True once `bytes` holds at least the full packet announced by its leading
+/// VarInt length.
+pub fn response_is_complete(bytes: [u8]) -> bool {
+    let .Some(length) = varint_decode(bytes) else { return false }
+    length.next + length.value <= bytes.len()
+}
+
+/// Extracts the JSON string payload from a status response packet:
+/// VarInt length, VarInt packet id (0x00), String (VarInt length + UTF-8 JSON).
+pub fn parse_status_packet(bytes: [u8]) -> Option<str> {
+    let .Some(length) = varint_decode(bytes) else { return .None }
+    let packet_end = length.next + length.value
+    if packet_end > bytes.len() { return .None }
+    let .Some(packet_id) = varint_decode_at(bytes, length.next) else { return .None }
+    if packet_id.value != 0 { return .None }
+    let .Some(str_len) = varint_decode_at(bytes, packet_id.next) else { return .None }
+    let start = str_len.next
+    let end = start + str_len.value
+    if end > packet_end { return .None }
+    let text_bytes = bytes_slice(bytes, start, str_len.value)
+    .Some(std.text.from_utf8_lossy(text_bytes.view_of()))
+}
+
+/// Removes legacy `§x` formatting codes (UTF-8 U+00A7 followed by one byte).
+pub fn strip_minecraft_formatting(text: str) -> str {
+    let out = ""
+    let i = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 194 && i + 1 < text.len() && text.byte(i + 1) == 167 {
+            i += 2
+            if i < text.len() { i += 1 }
+            continue
+        }
+        out = "${out}${text[i..(i + 1)]}"
+        i += 1
+    }
+    out
+}
+
+/// Flattens a chat component (string, object with `text`/`extra`, or list) to
+/// plain text. Tolerant of missing fields and unexpected value shapes.
+pub fn chat_component_text(value: std.json.Value) -> str {
+    if value.as_str() is .Some(text) {
+        return strip_minecraft_formatting(text.clone())
+    }
+    let out = ""
+    let has_text = false
+    if value.get_view("text") is .Some(text) {
+        has_text = true
+        out = "${out}${chat_component_text(text.clone())}"
+    }
+    if value.get_view("extra") is .Some(extra) {
+        has_text = true
+        for i in 0..extra.len() {
+            if extra.at_view(i) is .Some(item) {
+                out = "${out}${chat_component_text(item)}"
+            }
+        }
+    }
+    if has_text { return strip_minecraft_formatting(out) }
+    for i in 0..value.len() {
+        if value.at_view(i) is .Some(item) {
+            out = "${out}${chat_component_text(item)}"
+        }
+    }
+    strip_minecraft_formatting(out)
+}
+
+/// Tolerantly parses the JSON body of an SLP status response. Only `version.name`,
+/// `players.online/max` and `description` are read; missing pieces fall back to
+/// empty/zero values.
+pub fn parse_status_json(text: str) -> Option<SlpStatus> {
+    let parsed = try {
+        Option<std.json.Value>.Some(std.json.Value.parse(text)?)
+    } catch {
+        _e => Option<std.json.Value>.None
+    }
+    let .Some(value) = parsed else { return .None }
+    let version_name: str = match value.get_view("version") {
+        .Some(version) => json_str(version, "name") ?? ""
+        .None => ""
+    }
+    let online = 0u64
+    let max_players = 0u64
+    if value.get_view("players") is .Some(players) {
+        online = json_u64(players, "online") ?? 0
+        max_players = json_u64(players, "max") ?? 0
+    }
+    let description = match value.get_view("description") {
+        .Some(desc) => chat_component_text(desc.clone())
+        .None => ""
+    }
+    .Some(SlpStatus {
+        online: true,
+        version_name,
+        players_online: online,
+        players_max: max_players,
+        description,
+        error: "",
+    })
+}
+
+pub fn decode_status_response(bytes: [u8]) -> Option<SlpStatus> {
+    let .Some(json) = parse_status_packet(bytes) else { return .None }
+    parse_status_json(json)
+}
+
+// ---------------------------------------------------------------------------
+// Live loopback ping (worker only, bounded timeout; never called in tests)
+// ---------------------------------------------------------------------------
+
+/// Best-effort SLP status query against `127.0.0.1:port`. Never throws; any
+/// failure is reported as an offline [[SlpStatus]] with a short reason.
+pub fn ping_port(port: u64) -> SlpStatus needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    if port == 0 || port > 65535 {
+        return SlpStatus { online: false, error: "invalid port" }
+    }
+    let addr = std.sys.SocketAddr.localhost(port.to_u16())
+    let connected = try {
+        Option<std.os.Fd>.Some(std.sys.Net.connect(addr, .None)?)
+    } catch {
+        _e => Option<std.os.Fd>.None
+    }
+    let .Some(fd) = connected else {
+        return SlpStatus { online: false, error: "connection refused" }
+    }
+    let request = status_request_bytes("127.0.0.1", port.to_u16())
+    let sent = try {
+        std.sys.Net.send(fd, request.view_of())?
+        true
+    } catch {
+        _e => false
+    }
+    let status = if !sent {
+        SlpStatus { online: false, error: "send failed" }
+    } else {
+        let nonblocking = try {
+            std.sys.Net.set_nonblocking(fd, true)?
+            true
+        } catch {
+            _e => false
+        }
+        if !nonblocking {
+            SlpStatus { online: false, error: "socket setup failed" }
+        } else {
+            let acc = std.bytes.Bytes.new()
+            let deadline = unix_nanos().to_u64() + 1_500_000_000u64
+            let pending: Option<SlpStatus> = .None
+            let closed = false
+            while unix_nanos().to_u64() < deadline && pending.is_none() && !closed {
+                let available = try { std.sys.Net.readable(fd)? } catch { _e => 0 }
+                if available == 0 {
+                    let _ = try {
+                        std.tasks.sleep(std.time.millis(20))?
+                        true
+                    } catch {
+                        _e => false
+                    }
+                } else {
+                    let got = try { std.sys.Net.recv_upto(fd, mut acc, 8192)? } catch { _e => 0 }
+                    if got == 0 {
+                        closed = true
+                    } else {
+                        pending = decode_status_response(acc.view_of())
+                        if pending.is_none() && response_is_complete(acc.view_of()) {
+                            closed = true
+                        }
+                    }
+                }
+            }
+            match pending {
+                .Some(found) => found
+                .None => SlpStatus {
+                    online: false,
+                    error: if closed { "invalid response" } else { "timeout" },
+                },
+            }
+        }
+    }
+    std.sys.Net.close_quiet(move fd)
+    status
+}
