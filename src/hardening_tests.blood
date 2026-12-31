@@ -302,3 +302,100 @@ test "IMP-14 download progress formatting is pure and stable" {
     let over = download_progress_text(3_000_000, 2_000_000)
     assert over.contains("100%")
 }
+
+test "update anti-rollback accepts upgrades and legacy manifests without seq" {
+    assert !is_downgrade(Option<u64>.Some(5), Option<u64>.Some(6))
+    assert !is_downgrade(Option<u64>.Some(5), Option<u64>.Some(5))
+    assert is_downgrade(Option<u64>.Some(5), Option<u64>.Some(4))
+    assert !is_downgrade(Option<u64>.Some(5), Option<u64>.None)
+    assert !is_downgrade(Option<u64>.None, Option<u64>.Some(1))
+
+    let hash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    let legacy = parse_json("{\"commit\":\"abc\",\"sha256\":\"$hash\",\"size\":10}", "manifest")?
+    let legacy_manifest = parse_manifest(legacy, "main", .None)?
+    assert legacy_manifest.seq.is_none()
+    assert legacy_manifest.signature == ""
+
+    let numbered = parse_json("{\"commit\":\"abc\",\"sha256\":\"$hash\",\"size\":10,\"seq\":42}", "manifest")?
+    let numbered_manifest = parse_manifest(numbered, "main", .None)?
+    assert numbered_manifest.seq == Option<u64>.Some(42)
+
+    let named = parse_json("{\"commit\":\"abc\",\"sha256\":\"$hash\",\"size\":10,\"build_number\":43}", "manifest")?
+    let named_manifest = parse_manifest(named, "main", .None)?
+    assert named_manifest.seq == Option<u64>.Some(43)
+}
+
+test "update Ed25519 manifest signatures verify and reject tampering" {
+    // RFC 8032 test vector 1: seed/public key/signature for the empty message.
+    let public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    let vector_signature = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    assert verify_ed25519_hex(public_key, "", vector_signature)
+    assert !verify_ed25519_hex(public_key, "tampered", vector_signature)
+    assert !verify_ed25519_hex(public_key, "", "00")
+
+    let seed: [u8; 32] = [0u8; 32]
+    let _ = std.enc.hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", mut seed)?
+    let message = manifest_signature_message("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 10, Option<u64>.Some(7))
+    let message_bytes: [u8] = message
+    let signature_bytes = std.crypto.ed25519_sign_bytes(seed, message_bytes)
+    let signature = hex_of(signature_bytes[0..64])
+
+    assert verify_manifest_signature(
+        "abc",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        10,
+        Option<u64>.Some(7),
+        signature.clone(),
+        public_key,
+    )
+    // Legacy unsigned manifests and builds without a configured key stay accepted.
+    assert verify_manifest_signature(
+        "abc",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        10,
+        Option<u64>.Some(7),
+        "",
+        public_key,
+    )
+    assert verify_manifest_signature(
+        "abc",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        10,
+        Option<u64>.Some(7),
+        "not-a-signature",
+        "",
+    )
+    // With both key and signature present, wrong size or corrupted signature is rejected.
+    assert !verify_manifest_signature(
+        "abc",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        11,
+        Option<u64>.Some(7),
+        signature.clone(),
+        public_key,
+    )
+    assert !verify_manifest_signature(
+        "abc",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        10,
+        Option<u64>.Some(7),
+        "00",
+        public_key,
+    )
+}
+
+test "update staging falls back from executable folder to temp" {
+    let candidates = staged_update_candidates("C:\\Program Files\\BloodMC\\BloodMC.exe", "C:\\Temp")
+    assert candidates.len() == 2
+    assert candidates[0] == "C:\\Program Files\\BloodMC\\BloodMC.exe.bloodmc-update"
+    assert candidates[1] == "C:\\Temp\\BloodMC.exe.bloodmc-update"
+
+    let only_temp = staged_update_candidates("BloodMC.exe", "C:/Temp/")
+    assert only_temp.len() == 1
+    assert only_temp[0] == "C:/Temp/BloodMC.exe.bloodmc-update"
+
+    let duplicate = staged_update_candidates("C:/Temp/BloodMC.exe", "C:/Temp")
+    assert duplicate.len() == 1
+    assert staged_update_candidates("BloodMC.exe", "   ").is_empty()
+    assert staged_update_temp_path("   ").is_empty()
+}

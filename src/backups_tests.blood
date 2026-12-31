@@ -58,6 +58,34 @@ test "backup slugs, folder names and path helpers are safe and stable" {
     assert drive
 }
 
+test "restore path validation rejects traversal and non-zip paths" {
+    assert validate_restore_path("  G:\\backups\\srv\\manual.zip  ")? == "G:\\backups\\srv\\manual.zip"
+    assert validate_restore_path("G:/backups/srv/MANUAL.ZIP")? == "G:/backups/srv/MANUAL.ZIP"
+    assert validate_restore_path("G:/backups/srv/foo..bar.zip")? == "G:/backups/srv/foo..bar.zip"
+
+    let bad_paths = [
+        "",
+        "   ",
+        "G:/backups/../evil.zip",
+        "G:\\backups\\..\\evil.zip",
+        "../evil.zip",
+        "./evil.zip",
+        "G:/backups/./manual.zip",
+        "G:/backups/manual.txt",
+        "G:/backups/.zip",
+        "G:/backups/dir/",
+        "G:/backups/manual.zip/",
+        "G:/backups/..",
+    ]
+    for bad in bad_paths {
+        let rejected = try {
+            let _ = validate_restore_path(bad)?
+            false
+        } catch { Fail { .. } => true }
+        assert rejected
+    }
+}
+
 test "pure zip writer/reader round trip matches the backup implementation" {
     let archive = zip.Archive.new()
     archive.put("server.properties", b"level-name=world\n", zip.Method.Deflated)?
