@@ -14,7 +14,7 @@ pub fn page_title(page: Page) -> str {
     match page {
         .Home => "Home"
         .Servers => "Servers"
-        .Content => "Plugins"
+        .Content => "Content"
         .Console => "Console"
         .Backups => "Backups"
         .Settings => "Settings"
@@ -24,12 +24,19 @@ pub fn page_title(page: Page) -> str {
 pub fn page_description(page: Page) -> str {
     match page {
         .Home => "Your servers and Minecraft setup at a glance."
-        .Servers => "Register and manage local Paper server profiles."
-        .Content => "Discover plugins and datapacks, and manage what is installed on your servers."
-        .Console => "Live process output will arrive with Minecraft Core."
-        .Backups => "ZIP snapshots, safe restore and automatic pre-restore copies."
-        .Settings => "Application and backend configuration."
+        .Servers => "Create a new Paper server or import an existing folder."
+        .Content => "Discover plugins and datapacks and manage what is installed."
+        .Console => "Start, stop and watch your server from one place."
+        .Backups => "ZIP snapshots, verified restores and automatic safety copies."
+        .Settings => "Java runtime, memory, JVM flags and application updates."
     }
+}
+
+/// The two setup paths on the Servers page.
+@derive(Copy, Eq)
+pub enum SetupTab {
+    Create
+    Import
 }
 
 @derive(Copy, Eq)
@@ -118,6 +125,7 @@ pub enum Done {
 
 pub enum Msg {
     Nav { page: Page },
+    SetupTab { tab: SetupTab },
     CreateName { value: str },
     CreateDirectory { value: str },
     ImportName { value: str },
@@ -179,6 +187,7 @@ pub enum Msg {
     MemoryInput { value: str },
     ApplyMemory,
     ToggleAikar,
+    SetAikar { on: bool },
     ExtraArgsInput { value: str },
     ApplyExtraArgs,
     StopTimeoutInput { value: str },
@@ -187,6 +196,7 @@ pub enum Msg {
     RefreshBackups,
     BackupLabel { value: str },
     ToggleBackupSlim,
+    SetBackupSlim { slim: bool },
     CreateBackup,
     AskRestore { path: str, file_name: str },
     CancelRestore,
@@ -204,6 +214,7 @@ pub enum Msg {
 
 pub struct State {
     pub page: Page = Page.Home
+    pub setup_tab: SetupTab = SetupTab.Create
     pub connection: str = "Connecting…"
     pub online: bool = false
     pub detail: str = "Loading the server registry…"
