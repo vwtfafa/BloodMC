@@ -1,19 +1,24 @@
 # Roadmap
 
-BloodMC is a local-first Paper server manager. Since **0.2** the whole application is written in **Blood** (toolchain **0.0.28**): the window and a single background worker live in one process and communicate over in-process channels. There is **no separate backend process and no JSON-RPC anymore** — the 0.1 Rust/GPUI desktop + Blood JSON-RPC backend were removed in the 0.2 rewrite. See [ARCHITECTURE.md](ARCHITECTURE.md).
+BloodMC is a local-first Paper server manager. Since **0.2** the whole application is written in **Blood** (toolchain **0.0.28**): the window and a single background worker live in one process and communicate over in-process channels. There is **no separate backend process and no legacy backend JSON-RPC anymore** — the 0.1 Rust/GPUI desktop + Blood JSON-RPC backend were removed in the 0.2 rewrite (the only JSON-RPC left is the fixed stdio MCP transport). See [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Current status — 0.2 Blood rewrite (2026-12-30)
+## Current status — 0.2 Blood rewrite (2026-12-31, HEAD `be6bca7`)
 
 ### Already working (code + CI + local E2E check)
 
-- Six-page Blood UI (Home, Servers, Content, Console, Backups, Settings); Console and Backups are honest placeholders.
-- Local server registry in `servers.json` with atomic writes; loaded before the first window frame.
+- Six-page Blood UI (Home, Servers, Content, Console, Backups, Settings) with a shared theme token/card system.
+- Local server registry in `servers.json` with atomic writes; loaded before the first window frame; writable-folder probe, per-user data folder fallback and legacy notice.
 - Paper version/build loading from the Fill v3 API; server creation with SHA-256 + size verification, temp-file + atomic move, `eula=false`, and explicit EULA acceptance.
-- Existing-server import and metadata scan: JAR name, JAR manifest/Paperclip classes, `version_history.json`, the `logs/latest.log` Paper banner, the `server.jar.version` marker (`<mc>:<build>`), `server.properties` `level-name`, plugin count, worlds and EULA state.
+- Existing-server import and metadata scan: JAR name, JAR manifest/Paperclip classes, `version_history.json`, the `logs/latest.log` Paper banner, the `server.jar.version` marker (`<mc>:<build>`), `server.properties` `level-name`, plugin count, worlds and EULA state; fingerprinted `meta-cache.json` avoids rescanning unchanged servers and is invalidated by mutations/restores.
 - Paper update to the newest stable build for the same MC version, with JAR backup, rollback and a `.bloodmc-paper-build` marker.
-- Modrinth discovery with `project_type` facets; plugin/datapack install with SHA-512 verification, staging, backup, commit/rollback; update checks and batched updates; a managed-content registry.
+- Modrinth discovery with `project_type` facets; plugin/datapack install with SHA-512 verification, streaming file hashes, file-backed download plans, staging, backup, commit/rollback and required first-level dependencies; downgrade-safe update checks (per-entry errors, compatibility fallback) and batched updates; a managed-content registry and `level-name`-based world picker.
+- Server lifecycle and console: start/stop with configurable timeout, restart flow, incremental log tail (BloodMC console log or Paper `logs/latest.log`), command history, local echo, filter, pause/follow tail, copy, quick commands, startup diagnosis, port preflight, exit history/reap, and live RAM/uptime + Server List Ping status.
+- Backups: create/list/verify/delete/restore with slim/full profiles, rotation, pre-restore safety copies, size warning, and a stopped-server + confirmation gate before restoring.
+- Settings page with Java runtime detection/compatibility, memory/JVM flags (Aikar + validated extra args), stop timeout and backup retention in `settings.json`.
+- Inline validated `server.properties` editor with atomic save and backup.
+- MCP stdio server (`BloodMC.exe mcp`) with a fixed safe tool set and documented aliases.
 - Self-update from GitHub releases with manifest SHA-256/size validation and a PowerShell swap/restart helper.
-- CI: `blood check`, native `blood test` on Linux (clang), and a Windows `BloodMC.exe` build.
+- CI: `blood pkg fetch`, `blood check`, native `blood test` on Linux (clang), advisory `blood lint`, native `blood test` + `BloodMC.exe` build/artifact on Windows, and release publishing on `main`.
 
 ### Fixed on `fix/startup-poll-blood-028` (PR #12)
 
@@ -25,27 +30,28 @@ BloodMC is a local-first Paper server manager. Since **0.2** the whole applicati
 - A malformed managed-content record is skipped instead of failing the whole inventory (M-14).
 - Registration result is shown in the form message (N-1); the datapack world field only shows on the Datapack tab (N-5); the stopped-confirmation resets on a new scan (N-3); the dead `LoadState/Loaded` path was removed (N-7).
 
-### Remaining work (updated after W1/W2 hardening)
+### Remaining work (updated 2026-12-31 after W3)
 
 Done since the 0.2 rewrite: lifecycle/console (BMC-004), backups/restore with profiles and rotation
-(BMC-007, IMP-18), stdio MCP (BMC-008), W1 hardening (IMP-01..08), cooperative cancel/shutdown
-(IMP-09), Java detection/JVM settings (IMP-10), startup diagnostics/port preflight (IMP-11),
-profile rename/duplicate/remove (IMP-13), content update hardening (IMP-15), world picker (IMP-16),
-required plugin dependencies, downgrade-safe updates (M-6/M-7), log viewer (IMP-27), CI Windows tests
-(IMP-35), and the Windows updater path fix.
+(BMC-007, IMP-18), stdio MCP (BMC-008, IMP-32), W1 hardening (IMP-01..08), cooperative cancel/shutdown
+(IMP-09), Java detection/JVM settings (IMP-10), startup diagnostics/port preflight (IMP-11), console UX
+(IMP-12), profile rename/duplicate/remove (IMP-13), streaming file hashes and file-based download plans
+(IMP-14 core), content update hardening (IMP-15), world picker (IMP-16), required first-level dependencies
+(IMP-17 core), `server.properties` editor (IMP-20), metadata cache (IMP-24), log viewer (IMP-27),
+monitoring RAM/uptime + SLP (IMP-28 A+B), CI Windows native tests (IMP-35), UI refresh/theme tokens
+(IMP-37 core), and the Windows updater path fix.
 
 Open items, roughly in priority order (see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) for details):
 
-1. **Downloads (IMP-14):** streaming file hashes, file-based download plans, progress and cancel (M-15).
-2. **Console UX (IMP-12):** command history, local echo, filter, pause/resume, copy, quick commands.
-3. **Server data tools:** `server.properties` editor (IMP-20), players/ops/whitelist/bans (IMP-21).
-4. **Metadata cache (IMP-24):** fingerprinted metadata cache with targeted invalidation (BMC-002).
-5. **Onboarding (IMP-22):** first-run wizard, `start.bat` import, automatic Paper version loading.
-6. **Monitoring (IMP-28):** process RAM/uptime and Server List Ping status.
-7. **Backup schedules (IMP-19)** and retention presets.
-8. **MCP depth:** action tools with confirmation gates (IMP-33) and loopback Streamable HTTP (IMP-34).
-9. **UX/IA:** Home dashboard (IMP-23), server detail view (IMP-25), command palette (IMP-26), theme/a11y (IMP-37).
-10. **Security/infra:** update signature + anti-rollback (IMP-31), diagnostics bundle (IMP-30), Modrinth icon cache (IMP-38), i18n preparation (IMP-39).
+1. **Download progress/cancel (IMP-14 rest):** live progress and cancellation during curl downloads.
+2. **Dependency preview (IMP-17 rest):** show/confirm required dependencies before install; optional transitive resolution.
+3. **Server data tools:** players/ops/whitelist/bans (IMP-21).
+4. **Onboarding (IMP-22):** first-run wizard, `start.bat` import, automatic Paper version loading.
+5. **Backup schedules (IMP-19)** and retention presets.
+6. **MCP depth:** action tools with confirmation gates and runtime lock (IMP-33), loopback Streamable HTTP (IMP-34).
+7. **UX/IA:** Home dashboard with attention items (IMP-23), server detail view (IMP-25), command palette (IMP-26), a11y/focus/narrow-window pass (IMP-37 rest).
+8. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, diagnostics bundle (IMP-30), Modrinth icon cache (IMP-38), i18n preparation (IMP-39), server hints (IMP-29).
+9. **Tests/maintenance:** filled-state render tests per page (IMP-36 rest), split the large hot files (`view.blood`, `update.blood`, `content.blood`).
 
 The engineering requirements at the bottom of this document (responsive UI, bounded concurrency/cancellation, cache freshness, path containment, no silent EULA/JAR/process actions, stdout reserved for protocol data) still apply.
 ---
