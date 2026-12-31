@@ -72,10 +72,10 @@ pub enum Done {
     Imported { directory: str, metadata: Option<ServerMetadata>, servers: Vec<ServerProfile>, error: str },
     Registered { servers: Vec<ServerProfile>, error: str },
     ServerScanned { directory: str, metadata: Option<ServerMetadata>, error: str },
-    ServerStarted { directory: str, pid: u32, error: str },
+    ServerStarted { directory: str, pid: u32, started_ns: u64, warning: str, error: str },
     ServerStopped { directory: str, error: str },
     ConsoleCommandSent { directory: str, error: str },
-    ConsoleLines { directory: str, lines: Vec<str>, running: bool, exit_code: u64, error: str },
+    ConsoleLines { directory: str, lines: Vec<str>, running: bool, exit_code: u64, now_ns: u64, error: str },
     PaperUpdated { build: u64, metadata: Option<ServerMetadata>, error: str },
     Eula { error: str },
     Scanned { directory: str, items: Vec<InstalledContent>, error: str },
@@ -119,6 +119,7 @@ pub enum Msg {
     ConsoleInput { value: str },
     ConsoleStart,
     ConsoleStop { force: bool },
+    ConsoleRestart,
     ConsoleSend,
     ConfirmContentStop,
     Scan,
@@ -140,6 +141,8 @@ pub enum Msg {
     ToggleAikar,
     ExtraArgsInput { value: str },
     ApplyExtraArgs,
+    StopTimeoutInput { value: str },
+    ApplyStopTimeout,
     SelectBackupServer { server_id: u64, name: str, directory: str },
     RefreshBackups,
     BackupLabel { value: str },
@@ -191,6 +194,7 @@ pub struct State {
     /// last Java detection result.
     pub settings: AppSettings = AppSettings {}
     pub memory_input: str = "2048"
+    pub stop_timeout_input: str = "60"
     pub java_override_input: str = ""
     pub java_checked: bool = false
     pub java_checking: bool = false
@@ -210,6 +214,15 @@ pub struct State {
     /// Consecutive console polls that returned no new line (drives adaptive backoff).
     pub console_idle_polls: u64 = 0
     pub console_message: str = "Start a server to see its live console."
+    /// Start timestamp (ns) used for the ~20 s startup diagnosis window (IMP-11).
+    pub console_started_ns: u64 = 0
+    /// Extra explanation for a failed startup, shown in its own box.
+    pub console_diagnosis: str = ""
+    /// Non-blocking preflight warning (for example a port that is already in use).
+    pub console_warning: str = ""
+    /// Restart flow: graceful stop requested, and "Start again" offered afterwards.
+    pub console_restart_pending: bool = false
+    pub console_restart_ready: bool = false
     /// Backups page (BMC-007).
     pub backups: Vec<BackupInfo> = []
     pub backups_server_id: Option<u64> = .None

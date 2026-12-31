@@ -70,7 +70,7 @@ priv fn collect(
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Net } {
     // `BloodMC.exe mcp` runs the fixed-tool MCP server over stdio (BMC-008) instead of the window.
     if mcp_stdio_requested() {
         return run_stdio()
@@ -89,6 +89,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
         }
         let settings = load_settings(dir)
         let initial_memory = "${settings.memory_mb}"
+        let initial_stop_timeout = "${settings.stop_timeout_s}"
         let initial_override: str = match settings.java_exe_override.clone() {
             .Some(value) => value
             .None => ""
@@ -133,6 +134,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
             servers: servers,
             settings: settings.clone(),
             memory_input: initial_memory,
+            stop_timeout_input: initial_stop_timeout,
             java_override_input: initial_override,
         }
         // Cooperative cancellation flag shared by the UI thread and the worker (IMP-09).

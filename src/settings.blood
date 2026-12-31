@@ -39,6 +39,24 @@ pub fn valid_memory_mb(value: u64) -> bool {
     value >= MEMORY_MIN_MB && value <= MEMORY_MAX_MB
 }
 
+pub const STOP_TIMEOUT_MIN_S: u64 = 5
+pub const STOP_TIMEOUT_MAX_S: u64 = 3600
+
+pub fn valid_stop_timeout_s(value: u64) -> bool {
+    value >= STOP_TIMEOUT_MIN_S && value <= STOP_TIMEOUT_MAX_S
+}
+
+/// Parses the stop-timeout text field (whole seconds in 5..=3600).
+pub fn parse_seconds_input(text: str) -> Option<u64> {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return .None }
+    let parsed = try { Option<u64>.Some(std.num.parse_u64(trimmed)?) } catch { _e => Option<u64>.None }
+    match parsed {
+        .Some(value) => if valid_stop_timeout_s(value) { Option<u64>.Some(value) } else { Option<u64>.None },
+        .None => Option<u64>.None,
+    }
+}
+
 /// Accepts plain MB (`3072`) as well as `3G` / `3GB` / `3 GB`.
 pub fn parse_memory_input(text: str) -> Option<u64> {
     let cleaned = text.trim()
@@ -84,7 +102,7 @@ pub fn parse_settings(value: std.json.Value) -> AppSettings {
     }
 
     let stop_raw = json_u64(value, "stop_timeout_s") ?? DEFAULT_STOP_TIMEOUT_S
-    let stop_timeout_s = if stop_raw == 0 { DEFAULT_STOP_TIMEOUT_S } else if stop_raw > 3600 { 3600 } else { stop_raw }
+    let stop_timeout_s = if valid_stop_timeout_s(stop_raw) { stop_raw } else { DEFAULT_STOP_TIMEOUT_S }
 
     let keep_raw = json_u64(value, "backup_keep") ?? DEFAULT_BACKUP_KEEP
     let backup_keep = if keep_raw == 0 { DEFAULT_BACKUP_KEEP } else { keep_raw }
@@ -127,7 +145,7 @@ pub fn settings_from_text(text: str) -> AppSettings {
 
 pub fn encode_settings(settings: AppSettings) -> str {
     let memory_mb = if valid_memory_mb(settings.memory_mb) { settings.memory_mb } else { DEFAULT_MEMORY_MB }
-    let stop_timeout_s = if settings.stop_timeout_s == 0 { DEFAULT_STOP_TIMEOUT_S } else { settings.stop_timeout_s }
+    let stop_timeout_s = if valid_stop_timeout_s(settings.stop_timeout_s) { settings.stop_timeout_s } else { DEFAULT_STOP_TIMEOUT_S }
     let backup_keep = if settings.backup_keep == 0 { DEFAULT_BACKUP_KEEP } else { settings.backup_keep }
     let file = SettingsFile {
         schema_version: 1,

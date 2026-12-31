@@ -203,6 +203,11 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             s.console_poll_inflight = true
             s.console_idle_polls = 0
             s.console_message = "Loading console..."
+            s.console_started_ns = 0
+            s.console_diagnosis = ""
+            s.console_warning = ""
+            s.console_restart_pending = false
+            s.console_restart_ready = false
             return .Some(.ConsolePoll { directory })
         }
         .ConsoleInput { value } => s.console_input = value
@@ -214,13 +219,34 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
             }
             s.console_busy = true
             s.console_message = "Starting server..."
+            s.console_started_ns = 0
+            s.console_diagnosis = ""
+            s.console_warning = ""
+            s.console_restart_pending = false
+            s.console_restart_ready = false
             return .Some(.StartServer { directory: s.console_directory.clone() })
         }
         .ConsoleStop { force } => {
             if s.console_busy || s.console_directory.is_empty() { return .None }
             s.console_busy = true
+            s.console_restart_pending = false
+            s.console_restart_ready = false
             s.console_message = if force { "Force-stopping server..." } else { "Sending graceful stop..." }
             return .Some(.StopServer { directory: s.console_directory.clone(), force })
+        }
+        .ConsoleRestart => {
+            if s.console_busy || s.console_directory.is_empty() { return .None }
+            if !s.console_running {
+                // Nothing to stop: just offer the regular start.
+                s.console_restart_ready = false
+                s.console_message = "The server is not running under BloodMC. Use Start to launch it."
+                return .None
+            }
+            s.console_busy = true
+            s.console_restart_pending = true
+            s.console_restart_ready = false
+            s.console_message = "Restart requested: stopping the server gracefully..."
+            return .Some(.StopServer { directory: s.console_directory.clone(), force: false })
         }
         .ConsoleSend => {
             let command = s.console_input.trim().clone()
@@ -380,6 +406,19 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
                 return .None
             }
             s.settings_message = "Saving extra JVM arguments..."
+            let next = s.settings.clone()
+            return .Some(.SaveSettings { settings: next })
+        }
+        .StopTimeoutInput { value } => s.stop_timeout_input = value
+        .ApplyStopTimeout => {
+            let parsed = parse_seconds_input(s.stop_timeout_input.clone())
+            let .Some(seconds) = parsed else {
+                s.settings_message = "Stop timeout must be between $STOP_TIMEOUT_MIN_S and $STOP_TIMEOUT_MAX_S seconds."
+                return .None
+            }
+            s.settings.stop_timeout_s = seconds
+            s.stop_timeout_input = "$seconds"
+            s.settings_message = "Saving graceful stop timeout (${seconds} s)..."
             let next = s.settings.clone()
             return .Some(.SaveSettings { settings: next })
         }
@@ -612,15 +651,24 @@ pub fn apply(mut s: State, move done: Done) {
             s.metadata_directory = .Some(directory)
             s.paper_message = "Scan complete. $summary"
         }
-        .ServerStarted { directory, pid, error } => {
+        .ServerStarted { directory, pid, started_ns, warning, error } => {
             s.console_busy = false
+            s.console_restart_pending = false
+            s.console_restart_ready = false
             if error.is_empty() {
+                let base = if pid > 0 { "Server running (PID $pid)." } else { "Server running." }
+                let message = if warning.is_empty() { base.clone() } else { "$base ${warning.clone()}" }
                 s.console_directory = directory
                 s.console_running = true
                 s.console_exit_code = 0
                 s.console_poll_inflight = false
-                s.console_message = if pid > 0 { "Server running (PID $pid)." } else { "Server running." }
+                s.console_started_ns = started_ns
+                s.console_diagnosis = ""
+                s.console_warning = warning
+                s.console_message = message
             } else {
+                s.console_diagnosis = ""
+                s.console_warning = ""
                 s.console_message = "Start failed: $error"
             }
         }
@@ -628,13 +676,26 @@ pub fn apply(mut s: State, move done: Done) {
             s.console_busy = false
             s.console_running = false
             s.console_poll_inflight = false
-            if error.is_empty() { s.console_message = "Server stopped." }
-            else { s.console_message = "Stop failed: $error" }
+            s.console_started_ns = 0
+            let was_restart = s.console_restart_pending
+            s.console_restart_pending = false
+            if error.is_empty() {
+                if was_restart {
+                    s.console_restart_ready = true
+                    s.console_message = "Server stopped. Use Start again to launch a fresh session."
+                } else {
+                    s.console_restart_ready = false
+                    s.console_message = "Server stopped."
+                }
+            } else {
+                s.console_restart_ready = false
+                s.console_message = "Stop failed: $error"
+            }
         }
         .ConsoleCommandSent { directory: _, error } => {
             if !error.is_empty() { s.console_message = "Command failed: $error" }
         }
-        .ConsoleLines { directory, lines, running, exit_code, error } => {
+        .ConsoleLines { directory, lines, running, exit_code, now_ns, error } => {
             // A late answer for a previously selected server must not clear the
             // in-flight state of the current directory's poll.
             if directory == s.console_directory {
@@ -646,12 +707,32 @@ pub fn apply(mut s: State, move done: Done) {
                 s.console_exit_code = exit_code
                 if !error.is_empty() {
                     s.console_message = error
+                    s.console_diagnosis = ""
                 } else if !running && exit_code != 0 {
-                    s.console_message = "Server exited with code $exit_code."
+                    let base = "Server exited with code $exit_code."
+                    let problem = if within_startup_window(s.console_started_ns, now_ns) {
+                        diagnose_lines(s.console_lines.view_of())
+                    } else {
+                        Option<StartupProblem>.None
+                    }
+                    match problem {
+                        .Some(found) => {
+                            let message = "${found.message} ${found.hint}"
+                            s.console_message = "$base ${found.message}"
+                            s.console_diagnosis = message
+                        }
+                        .None => {
+                            if s.console_diagnosis.is_empty() {
+                                s.console_message = base
+                            }
+                        }
+                    }
                 } else if !running {
                     s.console_message = "Server is stopped. Start it with the button above."
+                    s.console_diagnosis = ""
                 } else {
                     s.console_message = ""
+                    s.console_diagnosis = ""
                 }
             }
         }

@@ -1,0 +1,269 @@
+namespace bloodmc
+
+// IMP-11 tests: pure startup diagnosis, server.properties port parsing, the
+// restart state machine and the configurable stop timeout validation.
+
+test "IMP-11 startup diagnosis recognises real Paper failure lines" {
+    // Java too old (class file version newer than the runtime understands).
+    let old_java: Vec<str> = []
+    old_java.push("[11:02:13 ERROR]: Error occurred while enabling Paper v26.4.1")
+    old_java.push("java.lang.UnsupportedClassVersionError: io/papermc/paperclip/Paperclip has been compiled by a more recent version of the Java Runtime (class file version 69.0), this version of the Java Runtime only recognizes class file versions up to 61.0")
+    let java = diagnose_lines(old_java.view_of())
+    match java {
+        .Some(problem) => {
+            assert problem.kind is .JavaTooOld
+            assert problem.message.contains("Java is too old")
+            assert problem.hint.contains("Settings")
+        }
+        .None => assert false,
+    }
+
+    // Port already in use.
+    let port: Vec<str> = []
+    port.push("[11:05:01 ERROR]: Failed to bind to port: 25565")
+    port.push("java.net.BindException: Address already in use")
+    let in_use = diagnose_lines(port.view_of())
+    match in_use {
+        .Some(problem) => {
+            assert problem.kind is .PortInUse
+            assert problem.message.contains("port is already in use")
+        }
+        .None => assert false,
+    }
+
+    // Paper session lock (second instance in the same folder).
+    let lock = diagnose_console("[11:05:01 ERROR]: Perhaps a server is already running in this folder")
+    match lock {
+        .Some(problem) => assert problem.kind is .AlreadyRunning
+        .None => assert false,
+    }
+
+    // EULA not accepted.
+    let eula: Vec<str> = []
+    eula.push("[11:05:01 ERROR]: You need to agree to the EULA in order to run the server. Go to eula.txt for more info.")
+    let no_eula = diagnose_lines(eula.view_of())
+    match no_eula {
+        .Some(problem) => assert problem.kind is .EulaNotAccepted
+        .None => assert false,
+    }
+
+    // Missing/corrupt JAR.
+    let jar = diagnose_console("Error: Unable to access jarfile paper-26.4.1.jar")
+    match jar {
+        .Some(problem) => assert problem.kind is .JarMissing
+        .None => assert false,
+    }
+    let corrupt = diagnose_console("Error: Invalid or corrupt jarfile server.jar")
+    match corrupt {
+        .Some(problem) => assert problem.kind is .JarMissing
+        .None => assert false,
+    }
+
+    // Out of memory during VM init.
+    let oom = diagnose_console("Error occurred during initialization of VM\nCould not reserve enough space for 4194304KB object heap")
+    match oom {
+        .Some(problem) => assert problem.kind is .OutOfMemory
+        .None => assert false,
+    }
+    let heap = diagnose_console("java.lang.OutOfMemoryError: Java heap space")
+    match heap {
+        .Some(problem) => assert problem.kind is .OutOfMemory
+        .None => assert false,
+    }
+
+    // Matching is case-insensitive.
+    let case = diagnose_console("java.lang.unsupportedclassversionerror: X")
+    match case {
+        .Some(problem) => assert problem.kind is .JavaTooOld
+        .None => assert false,
+    }
+
+    // A healthy startup log produces no diagnosis.
+    let healthy: Vec<str> = []
+    healthy.push("[11:10:00 INFO]: Starting minecraft server version 26.4.1")
+    healthy.push("[11:10:02 INFO]: Done (2.145s)! For help, type \"help\"")
+    assert diagnose_lines(healthy.view_of()).is_none()
+}
+
+test "IMP-11 startup window is bounded to twenty seconds" {
+    assert within_startup_window(1_000_000_000, 1_000_000_000)
+    assert within_startup_window(1_000_000_000, 6_000_000_000)
+    assert within_startup_window(1_000_000_000, 21_000_000_000)
+    assert !within_startup_window(1_000_000_000, 21_000_000_001)
+    assert !within_startup_window(1_000_000_000, 30_000_000_000)
+    assert !within_startup_window(0, 1_000_000_000)
+    assert !within_startup_window(1_000_000_000, 0)
+    assert !within_startup_window(2_000_000_000, 1_000_000_000)
+}
+
+test "IMP-11 server.properties port parsing handles defaults and comments" {
+    let text = "#Minecraft server properties\nserver-port=25570\nlevel-name=world\n"
+    assert (server_port(text) ?? 0) == 25570
+    match properties_value(text, "level-name") {
+        .Some(value) => assert value == "world"
+        .None => assert false,
+    }
+
+    let colon = "server-port: 25566\n"
+    assert (server_port(colon) ?? 0) == 25566
+
+    let spaced = "  server-port = 25567  \r\n"
+    assert (server_port(spaced) ?? 0) == 25567
+
+    assert server_port("level-name=world\n").is_none()
+    assert server_port("server-port=70000\n").is_none()
+    assert server_port("server-port=abc\n").is_none()
+    assert server_port("!server-port=1\n").is_none()
+    assert DEFAULT_SERVER_PORT == 25565
+
+    // First entry wins, like Java Properties.
+    let duplicate = "server-port=25565\nserver-port=25566\n"
+    assert (server_port(duplicate) ?? 0) == 25565
+}
+
+test "IMP-11 speed: restart flow stops gracefully and offers start again" {
+    let s = State {}
+    s.console_directory = "G:/srv"
+    s.console_running = true
+
+    let stop = handle(mut s, Msg.ConsoleRestart)
+    match stop {
+        .Some(job) => match job {
+            .StopServer { directory, force } => {
+                assert directory == "G:/srv"
+                assert !force
+            }
+            _ => assert false,
+        }
+        .None => assert false,
+    }
+    assert s.console_busy
+    assert s.console_restart_pending
+
+    apply(mut s, Done.ServerStopped { directory: "G:/srv", error: "" })
+    assert !s.console_busy
+    assert !s.console_restart_pending
+    assert s.console_restart_ready
+    assert !s.console_running
+    assert s.console_message.contains("Start again")
+
+    // Pressing Start clears the highlighted restart state.
+    let start = handle(mut s, Msg.ConsoleStart)
+    match start {
+        .Some(job) => match job {
+            .StartServer { directory } => assert directory == "G:/srv"
+            _ => assert false,
+        }
+        .None => assert false,
+    }
+    assert !s.console_restart_ready
+    assert !s.console_restart_pending
+}
+
+test "IMP-11 speed: restart refused while busy or stopped" {
+    let s = State {}
+    s.console_directory = "G:/srv"
+    s.console_running = true
+    s.console_busy = true
+    assert handle(mut s, Msg.ConsoleRestart).is_none()
+
+    let idle = State {}
+    idle.console_directory = "G:/srv"
+    assert handle(mut idle, Msg.ConsoleRestart).is_none()
+    assert idle.console_message.contains("not running")
+}
+
+test "IMP-11 speed: failed startup inside window shows diagnosis, later poll keeps it" {
+    let s = State {}
+    s.console_directory = "G:/srv"
+    apply(mut s, Done.ServerStarted {
+        directory: "G:/srv",
+        pid: 4321,
+        started_ns: 1_000_000_000,
+        warning: "",
+        error: "",
+    })
+    assert s.console_running
+    assert s.console_started_ns == 1_000_000_000
+
+    let lines: Vec<str> = []
+    lines.push("java.lang.UnsupportedClassVersionError: Paperclip (class file version 69.0)")
+    apply(mut s, Done.ConsoleLines {
+        directory: "G:/srv",
+        lines: lines.clone(),
+        running: false,
+        exit_code: 1,
+        now_ns: 4_000_000_000,
+        error: "",
+    })
+    assert s.console_message.contains("exited with code 1")
+    assert s.console_message.contains("Java is too old")
+    assert s.console_diagnosis.contains("Settings")
+
+    // A later poll after the window keeps the diagnosis instead of flashing it away.
+    apply(mut s, Done.ConsoleLines {
+        directory: "G:/srv",
+        lines,
+        running: false,
+        exit_code: 1,
+        now_ns: 40_000_000_000,
+        error: "",
+    })
+    assert s.console_diagnosis.contains("Java is too old")
+}
+
+test "IMP-11 speed: failure outside the startup window is not diagnosed" {
+    let s = State {}
+    s.console_directory = "G:/srv"
+    apply(mut s, Done.ServerStarted {
+        directory: "G:/srv",
+        pid: 100,
+        started_ns: 1_000_000_000,
+        warning: "Warning: port 25565 on 127.0.0.1 is already in use",
+        error: "",
+    })
+    assert s.console_warning.contains("25565")
+    assert s.console_message.contains("Warning")
+
+    let lines: Vec<str> = []
+    lines.push("java.lang.UnsupportedClassVersionError: LateCrash")
+    apply(mut s, Done.ConsoleLines {
+        directory: "G:/srv",
+        lines,
+        running: false,
+        exit_code: 1,
+        now_ns: 60_000_000_000,
+        error: "",
+    })
+    assert s.console_message == "Server exited with code 1."
+    assert s.console_diagnosis.is_empty()
+}
+
+test "IMP-11 stop timeout input validation and handler" {
+    assert (parse_seconds_input("60") ?? 0) == 60
+    assert (parse_seconds_input(" 5 ") ?? 0) == 5
+    assert (parse_seconds_input("3600") ?? 0) == 3600
+    assert parse_seconds_input("4").is_none()
+    assert parse_seconds_input("3601").is_none()
+    assert parse_seconds_input("0").is_none()
+    assert parse_seconds_input("abc").is_none()
+    assert parse_seconds_input("").is_none()
+
+    let s = State {}
+    s.stop_timeout_input = "2"
+    assert handle(mut s, Msg.ApplyStopTimeout).is_none()
+    assert s.settings.stop_timeout_s == 60
+    assert s.settings_message.contains("between 5 and 3600")
+
+    s.stop_timeout_input = "120"
+    let job = handle(mut s, Msg.ApplyStopTimeout)
+    match job {
+        .Some(j) => match j {
+            .SaveSettings { settings } => assert settings.stop_timeout_s == 120
+            _ => assert false,
+        }
+        .None => assert false,
+    }
+    assert s.settings.stop_timeout_s == 120
+    assert s.stop_timeout_input == "120"
+}
