@@ -1,0 +1,339 @@
+namespace bloodmc
+
+// IMP-30 foundation tests: pure redaction, bounds, report formatting and ZIP
+// archive generation. No Fs/Process/Net effects are used, so the suite runs
+// under `blood test --engine vm`.
+
+priv fn diag_test_fill(ch: u8, count: u64) -> str {
+    let buf = std.bytes.Bytes.with_capacity(count)
+    let i: u64 = 0
+    while i < count {
+        buf.push_byte(ch)
+        i += 1
+    }
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+priv fn diag_test_valid_utf8(text: str) -> bool {
+    try {
+        let _ = std.text.from_utf8(std.bytes.of_str(text))?
+        true
+    } catch {
+        _e => false
+    }
+}
+
+priv fn diag_test_entry(blob: Vec<u8>, name: str) -> Option<str> {
+    let parsed = try { zip.Archive.from_bytes(blob.view_of())? } catch { _e => return .None }
+    let entries = parsed.entries()
+    let opts = zip.Options.default()
+    for i in 0..entries.len() {
+        if entries[i].path == name {
+            let data = try { zip.Archive.bytes_at(parsed, i, opts)? } catch { _e => return .None }
+            return .Some(std.text.from_utf8_lossy(data.view_of()))
+        }
+    }
+    .None
+}
+
+test "IMP-30 property keys classify sensitive and safe names" {
+    assert is_sensitive_property_key("rcon.password")
+    assert is_sensitive_property_key("RCON.PASSWORD")
+    assert is_sensitive_property_key("management-server-secret")
+    assert is_sensitive_property_key("session-token")
+    assert is_sensitive_property_key("api_key")
+    assert is_sensitive_property_key("auth.method")
+    assert is_sensitive_property_key("discord.webhook")
+    assert is_sensitive_property_key("db-password")
+    assert is_sensitive_property_key("  password  ")
+
+    assert !is_sensitive_property_key("query.port")
+    assert !is_sensitive_property_key("server-port")
+    assert !is_sensitive_property_key("server-ip")
+    assert !is_sensitive_property_key("motd")
+    assert !is_sensitive_property_key("online-mode")
+    assert !is_sensitive_property_key("enable-rcon")
+    assert !is_sensitive_property_key("")
+}
+
+test "IMP-30 server.properties redaction keeps comments and safe keys" {
+    let input = "#Minecraft server properties\n# rcon.password=comment-is-not-a-value\n\nserver-port=25565\nquery.port=25566\nmotd=Hello World\nonline-mode=true\nrcon.password=hunter2\nmanagement-server-secret=verysecret\nsession-token=abc123\napi-key = keyvalue\nauth.method: myauth\ndiscord.webhook=https://example.invalid/hook?token=xyz\nmotd-extra=keep me"
+    let out = redact_properties(input.clone())
+    assert out.contains("#Minecraft server properties\n")
+    assert out.contains("# rcon.password=comment-is-not-a-value\n")
+    assert out.contains("\n\nserver-port=25565\n")
+    assert out.contains("query.port=25566\n")
+    assert out.contains("motd=Hello World\n")
+    assert out.contains("online-mode=true\n")
+    assert out.contains("rcon.password=[redacted]\n")
+    assert out.contains("management-server-secret=[redacted]\n")
+    assert out.contains("session-token=[redacted]\n")
+    assert out.contains("api-key = [redacted]\n")
+    assert out.contains("auth.method: [redacted]\n")
+    assert out.contains("discord.webhook=[redacted]\n")
+    assert out.contains("motd-extra=keep me")
+    assert !out.contains("hunter2")
+    assert !out.contains("verysecret")
+    assert !out.contains("abc123")
+    assert !out.contains("keyvalue")
+    assert !out.contains("myauth")
+    assert out.ends_with("motd-extra=keep me")
+
+    // CRLF line endings and comments survive unchanged.
+    let crlf = "# header\r\nrcon.password=secret\r\nserver-port=25565\r\n"
+    let crlf_out = redact_properties(crlf.clone())
+    assert crlf_out == "# header\r\nrcon.password=[redacted]\r\nserver-port=25565\r\n"
+
+    // Redaction is idempotent.
+    assert redact_properties(out.clone()) == out
+    // Empty input stays empty.
+    assert redact_properties("") == ""
+}
+
+test "IMP-30 log redaction replaces IPv4 addresses only when valid" {
+    assert redact_log_line("Connecting to 127.0.0.1:25565 now") == "Connecting to [redacted-ip]:25565 now"
+    assert redact_log_line("peer=10.0.0.25") == "peer=[redacted-ip]"
+    assert redact_log_line("list [192.168.1.10, 8.8.8.8]") == "list [[redacted-ip], [redacted-ip]]"
+    assert redact_ipv4("255.255.255.255") == "[redacted-ip]"
+    assert redact_ipv4("0.0.0.0") == "[redacted-ip]"
+    assert redact_ipv4("version 1.2.3 and 1.2.3.4.5 stay") == "version 1.2.3 and 1.2.3.4.5 stay"
+    assert redact_ipv4("999.1.1.1 is not an address") == "999.1.1.1 is not an address"
+    assert redact_ipv4("256.0.0.1") == "256.0.0.1"
+    assert redact_ipv4("1234.1.1.1") == "1234.1.1.1"
+    assert redact_ipv4("x127.0.0.1") == "x127.0.0.1"
+    assert redact_ipv4("127.0.0.1abc") == "127.0.0.1abc"
+    assert redact_ipv4("normal log line") == "normal log line"
+}
+
+test "IMP-30 log redaction strips bearer tokens passwords and tokens" {
+    let line = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"
+    let out = redact_log_line(line.clone())
+    assert !out.contains("eyJhbGciOiJIUzI1NiJ9")
+    assert out.contains(REDACTED)
+
+    let lower_bearer = redact_log_line("proxy header bearer top-secret-token next")
+    assert !lower_bearer.contains("top-secret-token")
+    assert lower_bearer.contains(REDACTED)
+
+    let kv = redact_log_line("[12:00:00] password=hunter2 token=abc123 secret: s3cr3t user=alex")
+    assert !kv.contains("hunter2")
+    assert !kv.contains("abc123")
+    assert !kv.contains("s3cr3t")
+    assert kv.contains("user=alex")
+    assert kv.contains("password=$REDACTED")
+    assert kv.contains("token=$REDACTED")
+    assert kv.contains("secret: $REDACTED")
+    assert kv.contains("[12:00:00]")
+
+    let quoted = redact_log_line("password=\"my secret value\" token='tok value' api_key=xyz")
+    assert !quoted.contains("my secret value")
+    assert !quoted.contains("tok value")
+    assert !quoted.contains("xyz")
+    assert quoted.contains("password=\"$REDACTED\"")
+    assert quoted.contains("token='$REDACTED'")
+
+    let json_line = redact_log_line("{\"token\":\"json-token\",\"server-port\":25565}")
+    assert !json_line.contains("json-token")
+    assert json_line.contains("\"token\":\"$REDACTED\"")
+    assert json_line.contains("\"server-port\":25565")
+
+    let url = redact_log_line("GET https://example.invalid/status?token=urlsecret&ip=10.1.2.3&x=1")
+    assert !url.contains("urlsecret")
+    assert !url.contains("10.1.2.3")
+    assert url.contains("https://example.invalid/status")
+    assert url.contains("x=1")
+
+    // Non-sensitive lines are untouched.
+    let harmless = "[12:34:56] [INFO]: Player Alex joined (latency=42ms, port=25565)"
+    assert redact_log_line(harmless.clone()) == harmless
+    assert redact_log_line("") == ""
+}
+
+test "IMP-30 redact_text handles lines, CRLF and unsafe multiline secrets" {
+    let text = "line1 10.0.0.1 token=abc\r\nline2 password=def\r\nline3 plain\n"
+    let out = redact_text(text.clone())
+    assert !out.contains("10.0.0.1")
+    assert !out.contains("token=abc")
+    assert !out.contains("password=def")
+    assert out.contains("line1 [redacted-ip] token=[redacted]\r\n")
+    assert out.contains("line2 password=[redacted]\r\n")
+    assert out.contains("line3 plain\n")
+
+    // A single line that embeds newline characters cannot smuggle a secret.
+    let merged = redact_log_line("Bearer abc123\npassword=next")
+    assert !merged.contains("abc123")
+    assert !merged.contains("password=next")
+
+    assert redact_text("") == ""
+}
+
+test "IMP-30 redact_text and log tail stay inside their byte caps" {
+    let prefix = "before token=prefixsecret "
+    let tail = redact_text("${prefix}${diag_test_fill('a', MAX_DIAG_TEXT_BYTES + 50_000)}")
+    assert tail.len() <= MAX_DIAG_TEXT_BYTES
+    assert tail.len() == MAX_DIAG_TEXT_BYTES
+    assert !tail.contains("prefixsecret")
+    assert tail.contains("token=[redacted]")
+
+    // Multi-byte characters at the boundary must not be split.
+    let multibyte = redact_text("${diag_test_fill('b', MAX_DIAG_TEXT_BYTES - 1)}€€€")
+    assert multibyte.len() <= MAX_DIAG_TEXT_BYTES
+    assert multibyte.len() == MAX_DIAG_TEXT_BYTES - 1
+    assert diag_test_valid_utf8(multibyte)
+
+    // Tail keeps the newest lines and applies the same redaction.
+    let lines: Vec<str> = []
+    for i in 0..10u64 {
+        lines.push("line-$i from 10.0.0.$i token=secret$i")
+    }
+    let log = std.text.join(lines, "\n")
+    let tail3 = redact_log_tail(log.clone(), 3)
+    assert tail3.contains("line-7 from [redacted-ip] token=[redacted]")
+    assert tail3.contains("line-8")
+    assert tail3.contains("line-9")
+    assert !tail3.contains("line-6")
+    assert !tail3.contains("10.0.0.")
+    assert !tail3.contains("secret")
+
+    assert redact_log_tail(log.clone(), 0) == ""
+    assert redact_log_tail("", 10) == ""
+    // Requesting more than the global cap still stays capped by bytes and lines.
+    let huge_lines: Vec<str> = []
+    for i in 0..(MAX_DIAG_LOG_LINES + 50) {
+        huge_lines.push("row-$i ${diag_test_fill('c', 400)}")
+    }
+    let huge_log = std.text.join(huge_lines, "\n")
+    let huge_tail = redact_log_tail(huge_log.clone(), 10_000)
+    assert huge_tail.len() <= MAX_DIAG_LOG_BYTES
+    assert huge_tail.contains("row-${MAX_DIAG_LOG_LINES + 49}")
+    assert !huge_tail.contains("row-0 ")
+    assert diag_test_valid_utf8(huge_tail)
+}
+
+test "IMP-30 report contains version commit OS target and redacted sections" {
+    let props = "# comment\nserver-port=25565\nquery.port=25566\nrcon.password=propsecret\n"
+    let log = "boot 10.0.0.5\nAuthorization: Bearer logsecret\npassword=logpass\n"
+    let report = format_diagnostics_report("My Server", props, log, 1_700_000_000)
+    assert report.starts_with("BloodMC Diagnostics Report\n")
+    assert report.contains("BloodMC version: 0.2.0")
+    assert report.contains("User agent: $USER_AGENT")
+    assert report.contains("Build commit: $BUILD_COMMIT")
+    assert report.contains("OS target: ")
+    assert report.contains("Server: My Server")
+    assert report.contains("Generated (unix): 1700000000")
+    assert report.contains("server-port=25565")
+    assert report.contains("query.port=25566")
+    assert report.contains("# comment")
+    assert report.contains("rcon.password=[redacted]")
+    assert report.contains("[redacted-ip]")
+    assert report.contains("Redaction note:")
+    assert report.contains("End of diagnostics report")
+    assert !report.contains("propsecret")
+    assert !report.contains("logsecret")
+    assert !report.contains("logpass")
+    assert !report.contains("10.0.0.5")
+    assert report.len() <= MAX_DIAG_REPORT_BYTES
+
+    let empty_report = format_diagnostics_report("   ", "", "", 0)
+    assert empty_report.contains("Server: (unnamed server)")
+    assert empty_report.contains("(no server.properties supplied)")
+    assert empty_report.contains("(no log supplied)")
+
+    let oversized_props = diag_test_fill('p', MAX_DIAG_PROPERTIES_BYTES + 20_000)
+    let oversized_log = diag_test_fill('l', MAX_DIAG_LOG_BYTES + 20_000)
+    let bounded_report = format_diagnostics_report("Big", oversized_props, oversized_log, 42)
+    assert bounded_report.len() <= MAX_DIAG_REPORT_BYTES
+    assert diag_test_valid_utf8(bounded_report)
+}
+
+test "IMP-30 diagnostics ZIP builder writes expected entries and round-trips" {
+    let report = format_diagnostics_report("Demo", "rcon.password=raw\nserver-port=25565\n", "password=rawlog\nIP 1.2.3.4\n", 99)
+    let props = redact_properties("rcon.password=raw\nserver-port=25565\n")
+    let log = redact_text("password=rawlog\nIP 1.2.3.4\n")
+    let blob = build_diagnostics_zip(report.clone(), .Some(props.clone()), .Some(log.clone()))?
+    assert blob.len() > 0
+    assert blob.len() <= MAX_DIAG_ARCHIVE_BYTES
+
+    let parsed = zip.Archive.from_bytes(blob.view_of())?
+    let entries = parsed.entries()
+    assert entries.len() == 3
+    let names: Vec<str> = []
+    for i in 0..entries.len() {
+        names.push(entries[i].path.clone())
+    }
+    assert names.contains(REPORT_ENTRY_NAME)
+    assert names.contains(PROPERTIES_ENTRY_NAME)
+    assert names.contains(LOG_ENTRY_NAME)
+
+    assert (diag_test_entry(blob.clone(), REPORT_ENTRY_NAME) ?? "") == report
+    assert (diag_test_entry(blob.clone(), PROPERTIES_ENTRY_NAME) ?? "") == props
+    assert (diag_test_entry(blob.clone(), LOG_ENTRY_NAME) ?? "") == log
+    assert !(diag_test_entry(blob.clone(), PROPERTIES_ENTRY_NAME) ?? "").contains("raw")
+    assert !(diag_test_entry(blob.clone(), LOG_ENTRY_NAME) ?? "").contains("rawlog")
+
+    // Optional entries can be omitted entirely.
+    let report_only = build_diagnostics_zip("only report", .None, .None)?
+    let only_entries = zip.Archive.from_bytes(report_only.view_of())?.entries()
+    assert only_entries.len() == 1
+    assert only_entries[0].path == REPORT_ENTRY_NAME
+    assert (diag_test_entry(report_only.clone(), REPORT_ENTRY_NAME) ?? "") == "only report"
+
+    // Builder defends against callers passing unredacted or oversized text.
+    let raw_props_blob = build_diagnostics_zip(
+        "report",
+        .Some("rcon.password=leakme\nmotd=hello\n"),
+        .Some("Bearer leaktoken\n10.9.8.7\n"),
+    )?
+    let stored_props = diag_test_entry(raw_props_blob.clone(), PROPERTIES_ENTRY_NAME) ?? ""
+    let stored_log = diag_test_entry(raw_props_blob.clone(), LOG_ENTRY_NAME) ?? ""
+    assert !stored_props.contains("leakme")
+    assert stored_props.contains("rcon.password=[redacted]")
+    assert stored_props.contains("motd=hello")
+    assert !stored_log.contains("leaktoken")
+    assert !stored_log.contains("10.9.8.7")
+    assert stored_log.contains(REDACTED)
+    assert stored_log.contains(REDACTED_IP)
+
+    let huge_blob = build_diagnostics_zip(
+        diag_test_fill('r', MAX_DIAG_REPORT_BYTES + 10_000),
+        .Some(diag_test_fill('p', MAX_DIAG_PROPERTIES_BYTES + 10_000)),
+        .Some(diag_test_fill('l', MAX_DIAG_LOG_BYTES + 10_000)),
+    )?
+    assert huge_blob.len() <= MAX_DIAG_ARCHIVE_BYTES
+    let huge_report = diag_test_entry(huge_blob.clone(), REPORT_ENTRY_NAME) ?? ""
+    let huge_props = diag_test_entry(huge_blob.clone(), PROPERTIES_ENTRY_NAME) ?? ""
+    let huge_log = diag_test_entry(huge_blob.clone(), LOG_ENTRY_NAME) ?? ""
+    assert huge_report.len() <= MAX_DIAG_REPORT_BYTES
+    assert huge_props.len() <= MAX_DIAG_PROPERTIES_BYTES
+    assert huge_log.len() <= MAX_DIAG_LOG_BYTES
+}
+
+test "IMP-30 diagnostics bundle convenience wires report properties and log" {
+    let props = "# header\nquery.port=25565\nrcon.password=hidden\n"
+    let log = "startup ok 192.168.0.2\nAuthorization: Bearer hidden-token\n"
+    let blob = build_diagnostics_bundle("Survival", props.clone(), log.clone(), 1234)?
+    let parsed = zip.Archive.from_bytes(blob.view_of())?
+    assert parsed.entries().len() == 3
+    let report = diag_test_entry(blob.clone(), REPORT_ENTRY_NAME) ?? ""
+    let stored_props = diag_test_entry(blob.clone(), PROPERTIES_ENTRY_NAME) ?? ""
+    let stored_log = diag_test_entry(blob.clone(), LOG_ENTRY_NAME) ?? ""
+    assert report.contains("BloodMC version: 0.2.0")
+    assert report.contains("Server: Survival")
+    assert stored_props.contains("query.port=25565")
+    assert stored_props.contains("rcon.password=[redacted]")
+    assert !stored_props.contains("hidden")
+    assert stored_log.contains("[redacted-ip]")
+    assert !stored_log.contains("192.168.0.2")
+    assert !stored_log.contains("hidden-token")
+
+    let empty_blob = build_diagnostics_bundle("Empty", "", "", 0)?
+    let empty_parsed = zip.Archive.from_bytes(empty_blob.view_of())?
+    assert empty_parsed.entries().len() == 1
+    let empty_report = diag_test_entry(empty_blob.clone(), REPORT_ENTRY_NAME) ?? ""
+    assert empty_report.contains("(no server.properties supplied)")
+    assert empty_report.contains("(no log supplied)")
+
+    // Version helper derives from USER_AGENT.
+    assert bloodmc_version() == "0.2.0"
+    assert bloodmc_version().len() > 0
+}
