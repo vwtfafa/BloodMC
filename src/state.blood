@@ -87,6 +87,9 @@ pub enum Job {
     DeleteBackup { server_id: u64, server_name: str, backup_path: str },
     VerifyBackup { server_id: u64, server_name: str, backup_path: str },
     OpenBackupFolder { server_id: u64, server_name: str },
+    LoadProperties { directory: str },
+    SaveProperties { directory: str, text: str },
+    RevealProperties { directory: str },
 }
 
 /// The answer to one [[Job]].
@@ -129,6 +132,9 @@ pub enum Done {
     BackupDeleted { server_id: u64, backups: Vec<BackupInfo>, backup_path: str, error: str },
     BackupVerified { server_id: u64, backup_path: str, entries: u64, uncompressed: u64, error: str },
     BackupFolderOpened { server_id: u64, error: str },
+    PropertiesLoaded { directory: str, text: str, exists: bool, error: str },
+    PropertiesSaved { directory: str, backup_path: str, error: str },
+    PropertiesRevealed { error: str },
 }
 
 pub enum Msg {
@@ -223,6 +229,10 @@ pub enum Msg {
     ConfirmDeleteBackup,
     VerifyBackup { path: str, file_name: str },
     OpenBackupFolder,
+    ToggleProperties { directory: str },
+    PropertiesInput { key: str, value: str },
+    SaveProperties,
+    RevealProperties,
     Poll,
     /// Fires after the shutdown notice frame rendered; the UI loop then ends.
     QuitNow,
@@ -349,6 +359,17 @@ pub struct State {
     pub restore_stopped_confirmed: bool = false
     pub delete_backup_path: str = ""
     pub delete_backup_name: str = ""
+    /// IMP-20: inline server.properties editor on a server card.
+    pub properties_directory: str = ""
+    pub properties_open: bool = false
+    pub properties_loading: bool = false
+    pub properties_saving: bool = false
+    pub properties_exists: bool = false
+    pub properties_text: str = ""
+    pub properties_pending_text: str = ""
+    pub properties_fields: Vec<PropField> = []
+    pub properties_message: str = ""
+    pub properties_error: str = ""
     /// Jobs sent to the worker that have not answered yet.
     pub pending: u64 = 0
     pub polling: bool = false

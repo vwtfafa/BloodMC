@@ -722,6 +722,109 @@ priv fn metadata_panel(mut v: ui.View<Msg>, found: ServerMetadata, loading: bool
     }
 }
 
+/// IMP-20: inline server.properties editor with validation, atomic save and
+/// a backup copy. Secrets are never preloaded into the fields.
+priv fn properties_editor(s: State, directory: str, mut v: ui.View<Msg>) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(rgb(C_INSET)),
+        border: .Some(rgb(C_BORDER)),
+        border_w: 1.0,
+        radius: 10.0,
+    })
+    v.col("properties-editor", ui.Box { style: box_st, gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "server.properties", C_TEXT, 15.0)
+            para(
+                mut v,
+                "intro",
+                "Edit the most important server settings. Saving writes atomically and keeps a .bloodmc-properties-backup-* copy of the previous file. Restart the server for changes to apply.",
+                C_MUTED,
+                12.0,
+                100,
+            )
+        }
+        if s.properties_loading {
+            label(mut v, "loading", "Loading server.properties...", C_WARN, 12.5)
+        } else {
+            v.scroll("properties-fields", ui.Box { h: .Fixed { pt: 420.0 }, gap: 10.0 }) { mut v =>
+                for i in 0..s.properties_fields.len() {
+                    let key_i = s.properties_fields[i].key.clone()
+                    let label_i = s.properties_fields[i].label.clone()
+                    let value_i = s.properties_fields[i].value.clone()
+                    let hint_i = s.properties_fields[i].hint.clone()
+                    let secret_i = s.properties_fields[i].secret
+                    let error_i: Option<str> = if secret_i && value_i.is_empty() {
+                        Option<str>.None
+                    } else {
+                        validate_property(key_i.clone(), value_i.clone())
+                    }
+                    v.col_ix(i, ui.Box { gap: 4.0, w: .Fixed { pt: 540.0 } }) { mut v =>
+                        eyebrow(mut v, "label", "${label_i}  (${key_i})")
+                        let hint_text: str = if secret_i {
+                            "Leave blank to keep the current value".clone()
+                        } else {
+                            hint_i.clone()
+                        }
+                        input(
+                            mut v,
+                            "input",
+                            hint_text,
+                            value_i.clone(),
+                            { move value => Msg.PropertiesInput { key: key_i.clone(), value } },
+                        )
+                        if !hint_i.is_empty() {
+                            label(mut v, "hint", hint_i, C_FAINT, 11.5)
+                        }
+                        if secret_i && !value_i.is_empty() {
+                            label(
+                                mut v,
+                                "secret-warning",
+                                "Minecraft stores this value in plain text in server.properties; it is cleared from the editor after saving.",
+                                C_WARN,
+                                11.5,
+                            )
+                        }
+                        if error_i is .Some(problem) {
+                            label(mut v, "error", problem, C_DANGER, 11.5)
+                        }
+                    }
+                }
+            }
+            if !s.properties_error.is_empty() {
+                banner(
+                    mut v,
+                    "validation",
+                    "Validation",
+                    s.properties_error,
+                    C_DANGER,
+                    C_DANGER_SOFT,
+                    C_DANGER_BORDER,
+                    100,
+                )
+            }
+            if !s.properties_message.is_empty() {
+                label(mut v, "message", s.properties_message, C_MUTED, 12.0)
+            }
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let primary = btn_primary(mut v)
+                v.button_styled(
+                    "save-properties",
+                    if s.properties_saving { "Saving..." } else { "Save server.properties" },
+                    primary,
+                    Msg.SaveProperties,
+                )
+                let secondary = btn_secondary(mut v)
+                v.button_styled("reveal-properties", "Reveal file", secondary, Msg.RevealProperties)
+                if s.console_running && s.console_directory == directory {
+                    let restart = btn_secondary(mut v)
+                    v.button_styled("restart-console", "Restart via Console", restart, Msg.Nav { page: .Console })
+                }
+            }
+            label(mut v, "restart-note", "Restart the server for changes to apply.", C_WARN, 12.0)
+        }
+    }
+}
+
 priv fn servers_page(s: State, mut v: ui.View<Msg>) {
     let panel = panel_style(mut v)
     let item = item_style(mut v)
@@ -803,6 +906,14 @@ priv fn servers_page(s: State, mut v: ui.View<Msg>) {
                             if s.paper_loading { "Scanning..." } else { "Scan & detect metadata" },
                             scan_style,
                             Msg.ScanServer { directory: s.servers[i].directory.clone() },
+                        )
+                        let properties_style = btn_subtle(mut v)
+                        let properties_open_here = s.properties_open && s.properties_directory == s.servers[i].directory
+                        v.button_styled(
+                            "server-properties",
+                            if properties_open_here { "server.properties (open)" } else { "server.properties" },
+                            properties_style,
+                            Msg.ToggleProperties { directory: s.servers[i].directory.clone() },
                         )
                         let rescan_style = btn_subtle(mut v)
                         v.button_styled(
@@ -925,6 +1036,10 @@ priv fn servers_page(s: State, mut v: ui.View<Msg>) {
                         if s.metadata is .Some(found) {
                             metadata_panel(mut v, found.clone(), s.paper_loading, s.update_confirmed_stopped)
                         }
+                    }
+                    let properties_for_this: bool = s.properties_open && s.properties_directory == s.servers[i].directory
+                    if properties_for_this {
+                        properties_editor(s, s.servers[i].directory.clone(), mut v)
                     }
                 }
             }
