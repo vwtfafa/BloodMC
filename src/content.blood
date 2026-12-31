@@ -434,11 +434,17 @@ priv fn primary_file(files: std.json.Value) -> u64 {
 }
 
 /// Downloads into the server's own staging folder, so that nothing is replaced before the hash is checked.
-priv fn fetch_bytes(root: str, url: str) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+priv fn fetch_bytes(root: str, url: str, cancel: std.sync.Atomic<bool>) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    ensure_not_cancelled(cancel)?
     let folder = std.path.join(root, ".bloodmc")
     try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail failure("$e") }
     let temp = std.path.join(folder, "download-${unix_nanos()}.tmp")
     try { http_download(url, temp, MAX_DOWNLOAD_BYTES)? } catch { Fail { msg } => fail failure("Download failed: $msg") }
+    // Cancellation requested while curl was running: remove the temp download.
+    if cancelled(cancel) {
+        discard_file(temp)
+        fail failure("Operation cancelled.")
+    }
     let bytes = try { std.sys.Fs.read(temp)? } catch { e => {
         discard_file(temp)
         fail failure("Download failed: $e")
@@ -457,7 +463,9 @@ priv fn resolve_download(
     loader: Option<str>,
     world: Option<str>,
     existing: Option<ContentRecord>,
+    cancel: std.sync.Atomic<bool>,
 ) -> Option<DownloadPlan> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    ensure_not_cancelled(cancel)?
     if !is_alphanumeric(project_id) { fail failure("Invalid Modrinth project ID.") }
     let project = modrinth_json("$MODRINTH_API/project/$project_id", "Could not load Modrinth project")?
     let slug: str = json_str(project, "slug") ?? project_id.clone()
@@ -497,7 +505,7 @@ priv fn resolve_download(
     }
     let .Some(hashes) = file.get_view("hashes") else { fail failure("Modrinth did not provide a SHA-512 hash; refusing unverified download.") }
     let .Some(expected) = json_str(hashes, "sha512") else { fail failure("Modrinth did not provide a SHA-512 hash; refusing unverified download.") }
-    let bytes = fetch_bytes(root, url)?
+    let bytes = fetch_bytes(root, url, cancel)?
     let actual = sha512_hex(bytes.view_of())
     if actual != lower(expected) { fail failure("SHA-512 verification failed for $filename; no files were changed.") }
 
@@ -624,10 +632,11 @@ priv fn rollback_files(committed: [str], backups: [Backup]) -> Vec<str> needs { 
     failures
 }
 
-priv fn stage(plans: [DownloadPlan], folder: str) -> Vec<str> needs { std.sys.Fs } fails { Fail } {
+priv fn stage(plans: [DownloadPlan], folder: str, cancel: std.sync.Atomic<bool>) -> Vec<str> needs { std.sys.Fs } fails { Fail } {
     let staged: Vec<str> = []
     try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail failure("$e") }
     for i in 0..plans.len() {
+        ensure_not_cancelled(cancel)?
         let path = std.path.join(folder, "$i.download")
         let written = try {
             std.sys.Fs.write_atomic(path, plans[i].bytes.view_of())?
@@ -648,8 +657,11 @@ priv fn commit_plans(
     mut registry: Vec<ContentRecord>,
     mut backups: Vec<Backup>,
     mut committed: Vec<str>,
+    cancel: std.sync.Atomic<bool>,
 ) needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
     for i in 0..plans.len() {
+        // Cancelling mid-commit is safe: apply_batch rolls back every committed target.
+        ensure_not_cancelled(cancel)?
         backup_existing(plans[i].target, mut backups)?
         if plans[i].previous_target is .Some(previous) {
             if previous != plans[i].target { backup_existing(previous, mut backups)? }
@@ -692,7 +704,8 @@ priv fn commit_plans(
 }
 
 /// Installs all plans or none of them. Backups of replaced files are kept after success.
-pub fn apply_batch(root: str, plans: [DownloadPlan]) needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
+pub fn apply_batch(root: str, plans: [DownloadPlan], cancel: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
+    ensure_not_cancelled(cancel)?
     if plans.len() == 0 { fail failure("There are no files to install.") }
     let targets: Vec<str> = []
     for plan in plans {
@@ -701,14 +714,14 @@ pub fn apply_batch(root: str, plans: [DownloadPlan]) needs { std.sys.Fs, std.sys
         targets.push(plan.target.clone())
     }
     let folder = std.path.join(std.path.join(root, ".bloodmc"), "staging-${unix_nanos()}")
-    let staged = try { stage(plans, folder)? } catch { Fail { msg } => {
+    let staged = try { stage(plans, folder, cancel)? } catch { Fail { msg } => {
         discard_tree(folder)
         fail failure(msg)
     } }
     let registry = load_content_registry(root)?
     let backups: Vec<Backup> = []
     let committed: Vec<str> = []
-    try { commit_plans(root, plans, staged.view_of(), mut registry, mut backups, mut committed)? } catch { Fail { msg } => {
+    try { commit_plans(root, plans, staged.view_of(), mut registry, mut backups, mut committed, cancel)? } catch { Fail { msg } => {
         let rollback_failures = rollback_files(committed.view_of(), backups.view_of())
         let summary = rollback_summary(rollback_failures.view_of(), backups.len())
         discard_tree(folder)
@@ -724,7 +737,9 @@ pub fn install_content(
     minecraft_version: Option<str>,
     loader: Option<str>,
     world: Option<str>,
+    cancel: std.sync.Atomic<bool>,
 ) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    ensure_not_cancelled(cancel)?
     let root = open_root(server)?
     let existing: Option<ContentRecord> = .None
     for record in load_content_registry(root)? {
@@ -741,15 +756,16 @@ pub fn install_content(
         existing = .Some(record.clone())
         break
     }
-    let plan = resolve_download(root, project_id, kind, minecraft_version, loader, world, existing)?
+    let plan = resolve_download(root, project_id, kind, minecraft_version, loader, world, existing, cancel)?
     let .Some(found) = plan else { fail failure("The latest compatible version is already installed.") }
-    apply_batch(root, [found.clone()])?
+    apply_batch(root, [found.clone()], cancel)?
 }
 
-pub fn check_updates(server: str, minecraft_version: Option<str>, loader: Option<str>) -> Vec<InstalledContent> needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+pub fn check_updates(server: str, minecraft_version: Option<str>, loader: Option<str>, cancel: std.sync.Atomic<bool>) -> Vec<InstalledContent> needs { std.sys.Process, std.sys.Fs } fails { Fail } {
     let root = open_root(server)?
     let items = inventory(root)?
     for i in 0..items.len() {
+        ensure_not_cancelled(cancel)?
         if !items[i].record.managed { continue }
         let .Some(project_id) = items[i].record.project_id.clone() else { continue }
         if !is_alphanumeric(project_id) { fail failure("Invalid Modrinth project ID.") }
@@ -768,13 +784,15 @@ pub fn check_updates(server: str, minecraft_version: Option<str>, loader: Option
 }
 
 /// Downloads and verifies every selected update before the first file is replaced.
-pub fn update_many(server: str, record_ids: [str], minecraft_version: Option<str>, loader: Option<str>) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+pub fn update_many(server: str, record_ids: [str], minecraft_version: Option<str>, loader: Option<str>, cancel: std.sync.Atomic<bool>) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    ensure_not_cancelled(cancel)?
     if record_ids.len() == 0 { fail failure("Select at least one managed plugin or datapack to update.") }
     let root = open_root(server)?
     let records = load_content_registry(root)?
     let plans: Vec<DownloadPlan> = []
     let total: u64 = 0
     for id in record_ids {
+        ensure_not_cancelled(cancel)?
         let found = false
         for record in records {
             if record.id != id { continue }
@@ -782,7 +800,7 @@ pub fn update_many(server: str, record_ids: [str], minecraft_version: Option<str
             if !record.managed { fail failure("'${record.project_title}' is not managed by BloodMC and cannot be updated automatically.") }
             let .Some(project_id) = record.project_id.clone() else { fail failure("'${record.project_title}' has no Modrinth project ID.") }
             let kind: ContentKind = if record.kind == "plugin" { .Plugin } else { .Datapack }
-            let plan = resolve_download(root, project_id, kind, minecraft_version, loader, world_from_path(record.install_path), .Some(record.clone()))?
+            let plan = resolve_download(root, project_id, kind, minecraft_version, loader, world_from_path(record.install_path), .Some(record.clone()), cancel)?
             if plan is .Some(next) {
                 total += next.bytes.len()
                 if total > MAX_BATCH_BYTES { fail failure("The selected batch exceeds the 1 GiB download safety limit.") }
@@ -793,6 +811,6 @@ pub fn update_many(server: str, record_ids: [str], minecraft_version: Option<str
         if !found { fail failure("Managed content record '$id' was not found.") }
     }
     if plans.is_empty() { return 0 }
-    apply_batch(root, plans.view_of())?
+    apply_batch(root, plans.view_of(), cancel)?
     plans.len()
 }

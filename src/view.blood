@@ -658,6 +658,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     label(mut v, "text", s.connection, connection_color, 14.0)
                 }
             }
+            if s.quitting {
+                let banner = fill(mut v, 0x3a2430)
+                v.row("quitting", ui.Box { style: banner, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                    label(mut v, "text", "Stopping jobs and servers before closing...", 0xffd5dc, 14.0)
+                }
+            }
             v.scroll("page", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
                 match s.page {
                     .Home => home_page(s, mut v)

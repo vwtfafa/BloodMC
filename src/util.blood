@@ -201,6 +201,21 @@ pub fn choose_data_dir(
     DataDirChoice { path: ".bloodmc", source: "cwd", exe_data_dir: exe_data }
 }
 
+// ---------------------------------------------------------------------------
+// Cooperative cancellation (IMP-09)
+// ---------------------------------------------------------------------------
+
+/// True once shutdown has asked long-running worker jobs to stop.
+/// The flag is a shared `std.sync.Atomic<bool>` owned by the UI thread.
+pub fn cancelled(flag: std.sync.Atomic<bool>) -> bool {
+    flag.load(std.sync.Ordering.Acquire)
+}
+
+/// Throws the standard cancellation failure inside long worker loops.
+pub fn ensure_not_cancelled(flag: std.sync.Atomic<bool>) fails { Fail } {
+    if cancelled(flag) { fail failure("Operation cancelled.") }
+}
+
 /// User-visible explanation when the data folder is not the preferred program-local one.
 /// `legacy_registry` names an older `servers.json` that was left behind.
 pub fn data_dir_notice(source: str, legacy_registry: Option<str>) -> str {

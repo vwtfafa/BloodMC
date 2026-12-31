@@ -125,7 +125,8 @@ test "backup create, list and restore round trip on disk" {
 
         assert list_backups(folder).len() == 0
 
-        let info = create_backup(srv, folder, "manual")?
+        let cancel = std.sync.Atomic.new<bool>(false)
+        let info = create_backup(srv, folder, "manual", cancel)?
         assert is_file(info.path)
         assert info.file_name.contains("-manual-")
         assert info.file_name.ends_with(".zip")
@@ -157,7 +158,7 @@ test "backup create, list and restore round trip on disk" {
         backup_write(std.path.join(srv, "added-after.txt"), "new")?
         discard_file(std.path.join(srv, "world/level.dat"))
 
-        restore_backup(srv, info.path)?
+        restore_backup(srv, info.path, cancel)?
 
         assert std.sys.Fs.read_text(std.path.join(srv, "server.properties"))? == "level-name=world\n"
         assert std.sys.Fs.read_text(std.path.join(srv, "world/level.dat"))? == "LEVEL"
@@ -185,6 +186,7 @@ test "backup create, list and restore round trip on disk" {
 
 test "restore unwraps a single top level archive folder" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test } {
+        let cancel = std.sync.Atomic.new<bool>(false)
         let base = "wrap"
         discard_tree(base)
         let srv = std.path.join(base, "server")
@@ -197,7 +199,7 @@ test "restore unwraps a single top level archive folder" {
         let bytes = zip.Archive.to_bytes(pack)
         std.sys.Fs.write(zpath, bytes)?
 
-        restore_backup(srv, zpath)?
+        restore_backup(srv, zpath, cancel)?
 
         assert is_file(std.path.join(srv, "server.properties"))
         assert is_file(std.path.join(srv, "plugins/P.jar"))
@@ -207,6 +209,7 @@ test "restore unwraps a single top level archive folder" {
 
 test "restore rejects zip slip entries and keeps the safety backup" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test } {
+        let cancel = std.sync.Atomic.new<bool>(false)
         let base = "slip"
         discard_tree(base)
         let srv = std.path.join(base, "server")
@@ -220,7 +223,7 @@ test "restore rejects zip slip entries and keeps the safety backup" {
         std.sys.Fs.write(zpath, bytes)?
 
         let problem = try {
-            restore_backup(srv, zpath)?
+            restore_backup(srv, zpath, cancel)?
             ""
         } catch {
             Fail { msg } => msg
@@ -243,5 +246,48 @@ test "restore rejects zip slip entries and keeps the safety backup" {
         for n in leftovers {
             assert !n.starts_with(".bloodmc-restore-")
         }
+    }
+}
+
+test "cancelled backup and restore leave no artifacts" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test } {
+        let base = "cancelops"
+        discard_tree(base)
+        let srv = std.path.join(base, "srv")
+        let folder = std.path.join(base, "backups")
+        std.sys.Fs.make_dir_all(srv)?
+        backup_write(std.path.join(srv, "server.properties"), "level-name=world\n")?
+
+        let cancel = std.sync.Atomic.new<bool>(false)
+        let good = create_backup(srv, folder, "manual", cancel)?
+        assert is_file(good.path)
+
+        let flag = std.sync.Atomic.new<bool>(false)
+        assert !cancelled(flag)
+        flag.store(true, std.sync.Ordering.Release)
+        assert cancelled(flag)
+
+        let backup_problem = try {
+            let _ = create_backup(srv, folder, "manual", flag)?
+            ""
+        } catch {
+            Fail { msg } => msg
+        }
+        assert backup_problem.contains("cancelled")
+        assert list_backups(folder).len() == 1
+
+        let restore_problem = try {
+            restore_backup(srv, good.path, flag)?
+            ""
+        } catch {
+            Fail { msg } => msg
+        }
+        assert restore_problem.contains("cancelled")
+        let added_restore = false
+        for name in list_names(srv)? {
+            if name.starts_with(".bloodmc-restore-") { added_restore = true }
+        }
+        assert !added_restore
+        assert list_backups(folder).len() == 1
     }
 }

@@ -108,6 +108,7 @@ pub fn run_job(
     java_exe: str,
     mut manager: ServerManager,
     move job: Job,
+    cancel: std.sync.Atomic<bool>,
 ) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     match move job {
         .StartServer { directory } => try {
@@ -186,16 +187,16 @@ pub fn run_job(
         .Install { directory, project_id, kind, world } => try {
             let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.")?
             let target: Option<str> = if kind == .Datapack { .Some(world.clone()) } else { .None }
-            install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target)?
+            install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target, cancel)?
             .Installed { directory: directory.clone(), items: inventory(directory)?, error: "" }
         } catch { Fail { msg } => .Installed { directory: directory.clone(), items: [], error: msg } }
         .CheckUpdates { directory } => try {
             let metadata = server_target(directory, "Identify it before checking updates.")?
-            .Checked { directory: directory.clone(), items: check_updates(directory, metadata.minecraft_version.clone(), loader_for(metadata.server_type))?, error: "" }
+            .Checked { directory: directory.clone(), items: check_updates(directory, metadata.minecraft_version.clone(), loader_for(metadata.server_type), cancel)?, error: "" }
         } catch { Fail { msg } => .Checked { directory: directory.clone(), items: [], error: msg } }
         .UpdateContent { directory, ids } => try {
             let metadata = server_target(directory, "Identify it before updating.")?
-            let count = update_many(directory, ids.view_of(), metadata.minecraft_version.clone(), loader_for(metadata.server_type))?
+            let count = update_many(directory, ids.view_of(), metadata.minecraft_version.clone(), loader_for(metadata.server_type), cancel)?
             .ContentUpdated { directory: directory.clone(), count, items: inventory(directory)?, error: "" }
         } catch { Fail { msg } => .ContentUpdated { directory: directory.clone(), count: 0, items: [], error: msg } }
         .CheckApp => try {
@@ -212,7 +213,7 @@ pub fn run_job(
         .CreateBackup { server_id, server_name, directory, label } => {
             let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
             try {
-                let info = create_backup(directory, folder, label)?
+                let info = create_backup(directory, folder, label, cancel)?
                 .BackupCreated { server_id, backups: list_backups(folder), backup_path: info.path, error: "" }
             } catch { Fail { msg } =>
                 .BackupCreated { server_id, backups: list_backups(folder), backup_path: "", error: msg }
@@ -225,7 +226,7 @@ pub fn run_job(
                 ensure_server_stopped(manager, directory)?
                 // Gate 2: the archive must be the managed backup folder, not an arbitrary path.
                 ensure_backup_within_folder(folder, backup_path)?
-                restore_backup(directory, backup_path)?
+                restore_backup(directory, backup_path, cancel)?
                 ""
             } catch { Fail { msg } => msg }
             .BackupRestored { server_id, backups: list_backups(folder), error }
@@ -241,11 +242,12 @@ pub fn work(
     java_exe: str,
     jobs: std.sync.Channel<Job>,
     results: std.sync.Channel<Done>,
+    cancel: std.sync.Atomic<bool>,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let manager = manager_new()
-    while true {
+    while !cancelled(cancel) {
         let job = try { jobs.recv()? } catch { _e => break }
-        let done = run_job(dir, temp, java_exe.clone(), mut manager, move job)
+        let done = run_job(dir, temp, java_exe.clone(), mut manager, move job, cancel)
         let _ = results.try_send(done)
     }
     shutdown_all(move manager)

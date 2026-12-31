@@ -212,6 +212,16 @@ test "IMP-02 console done and job classification plus line change detection" {
     assert !console_output_changed(c.view_of(), d.view_of())
 }
 
+test "IMP-09 quit request arms the notice state and QuitNow is inert in handle" {
+    let s = State {}
+    s.console_directory = "G:/srv"
+    apply(mut s, Done.AppLaunched { error: "" })
+    assert s.quit
+    assert !s.quitting
+    let now = handle(mut s, Msg.QuitNow)
+    assert now.is_none()
+}
+
 test "IMP-02 restore confirm gate and console nav arm the pump" {
     let s = State {}
     s.restore_path = "G:/bak/x.zip"

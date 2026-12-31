@@ -36,12 +36,19 @@ priv fn collect(
     }
     // While the Console page is open, keep tailing the log even with no request job pending.
     let console_active = s.page == Page.Console && !s.console_directory.is_empty()
-    if console_active && !s.console_poll_inflight {
+    if console_active && !s.console_poll_inflight && !s.quitting {
         s.console_poll_inflight = true
         let _ = jobs.try_send(Job.ConsolePoll { directory: s.console_directory.clone() })
     }
     if s.quit {
-        cmds.quit()
+        // IMP-09: render one frame with the "Stopping jobs and servers" notice
+        // before the UI loop ends, so the window never looks frozen while the
+        // worker winds down.
+        if !s.quitting {
+            s.quitting = true
+            s.polling = true
+            cmds.after(std.time.millis(150), Msg.QuitNow)
+        }
     } else if s.pending > 0 || s.console_busy {
         // Fast cadence while real jobs (or a start/stop transition) are in flight.
         s.polling = true
@@ -114,9 +121,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
             },
             servers: servers,
         }
+        // Cooperative cancellation flag shared by the UI thread and the worker (IMP-09).
+        let cancel = std.sync.Atomic.new<bool>(false)
         let code: u8 = 0
         scope {
-            let worker = fork { work(dir, temp, java_exe, jobs, results) }
+            let worker = fork { work(dir, temp, java_exe, jobs, results, cancel) }
             code = ui.app.run(
                 "BloodMC",
                 1120.0,
@@ -125,19 +134,24 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
                 draw,
                 { mut s, move msg, mut cmds =>
                     match move msg {
-                        .Poll => collect(mut s, jobs, results, mut cmds)
+                        .Poll => collect(mut s, jobs, results, mut cmds),
+                        // The delayed quit after the notice frame has been rendered.
+                        .QuitNow => cmds.quit(),
                         other => {
-                            let next_job = handle(mut s, move other)
-                            match next_job {
-                                .Some(job) => submit(mut s, move job, jobs, mut cmds),
-                                .None => {
-                                    // Poll kick for state-only navigation onto the Console page.
-                                    if s.page == Page.Console
-                                        && !s.console_directory.is_empty()
-                                        && !s.polling
-                                    {
-                                        s.polling = true
-                                        cmds.after(std.time.millis(50), Msg.Poll)
+                            // Ignore further input once shutdown is underway.
+                            if !s.quitting {
+                                let next_job = handle(mut s, move other)
+                                match next_job {
+                                    .Some(job) => submit(mut s, move job, jobs, mut cmds),
+                                    .None => {
+                                        // Poll kick for state-only navigation onto the Console page.
+                                        if s.page == Page.Console
+                                            && !s.console_directory.is_empty()
+                                            && !s.polling
+                                        {
+                                            s.polling = true
+                                            cmds.after(std.time.millis(50), Msg.Poll)
+                                        }
                                     }
                                 }
                             }
@@ -145,8 +159,27 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
                     }
                 },
             )
+            // Shutdown sequence: signal cancellation, close the job channel, then
+            // wait a bounded time (~8 s) for the worker to wind down gracefully.
+            cancel.store(true, std.sync.Ordering.Release)
             jobs.close()
-            std.tasks.Task.join_ok(move worker)
+            let waited_ms: u64 = 0
+            while !worker.is_finished() && waited_ms < 8000 {
+                let slept = try {
+                    let _ = std.tasks.sleep(std.time.millis(20))?
+                    true
+                } catch {
+                    _e => false
+                }
+                if !slept { break }
+                waited_ms += 20
+            }
+            if worker.is_finished() {
+                std.tasks.Task.join_ok(move worker)
+            } else {
+                // Last resort: cancel the worker's task scope so blocking waits wake up.
+                std.tasks.Task.cancel(move worker)
+            }
         }
         std.sync.Channel.release(move jobs)
         std.sync.Channel.release(move results)
