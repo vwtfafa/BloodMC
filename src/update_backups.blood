@@ -270,7 +270,7 @@ priv fn handle_backups(mut s: State, move msg: Msg) -> Option<Job> {
                 backup_path,
             })
         }
-        _ => return .None,
+        other => return handle_players(mut s, other),
     }
     .None
 }
@@ -409,6 +409,6 @@ priv fn apply_backups(mut s: State, move done: Done) {
                 s.backups_message = "Restore failed: $error The pre-restore safety backup was kept and can be restored to undo."
             }
         }
-        _ => {}
+        other => return apply_players(mut s, other),
     }
 }

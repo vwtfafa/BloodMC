@@ -1,0 +1,204 @@
+namespace bloodmc
+
+// IMP-21 UI/handler tests. Effect-free so they run under `blood test --engine vm`.
+
+const PLAYERS_TEST_UUID: str = "069a79f4-44e9-4726-a5be-fca90c029aa1"
+const PLAYERS_TEST_UUID_UPPER: str = "069A79F4-44E9-4726-A5BE-FCA90C029AA1"
+const PLAYERS_TEST_ALEX: str = "11111111-2222-3333-4444-555555555555"
+
+priv fn players_ui_test_state() -> State {
+    let s = State {}
+    s.servers.push(ServerProfile { id: 3, name: "Survival", directory: "G:/srv/survival" })
+    s.players_server_id = .Some(3)
+    s.players_server_name = "Survival"
+    s.players_directory = "G:/srv/survival"
+    s.players_ops.push(OpEntry {
+        uuid: PLAYERS_TEST_UUID.clone(),
+        name: "Notch",
+        level: 4,
+        bypasses_player_limit: true,
+    })
+    s
+}
+
+test "IMP-21 selecting a server dispatches a player list load" {
+    let s = State {}
+    let job = handle(mut s, Msg.SelectPlayersServer {
+        server_id: 3,
+        name: "Survival",
+        directory: "G:/srv/survival",
+    })
+    match job {
+        .Some(.LoadPlayers { server_id, server_name, directory }) => {
+            assert server_id == 3
+            assert server_name == "Survival"
+            assert directory == "G:/srv/survival"
+        }
+        _ => assert false
+    }
+    assert s.players_loading
+    assert s.players_server_id == .Some(3)
+    assert s.players_message.contains("Survival")
+
+    // While a load is running the server selection is locked.
+    let busy = handle(mut s, Msg.SelectPlayersServer {
+        server_id: 4,
+        name: "Other",
+        directory: "G:/srv/other",
+    })
+    assert busy.is_none()
+    assert s.players_server_id == .Some(3)
+}
+
+test "IMP-21 loaded lists and late answers are isolated per server" {
+    let s = players_ui_test_state()
+    let ops: Vec<OpEntry> = []
+    let whitelist: Vec<WhitelistEntry> = []
+    let banned: Vec<BannedPlayerEntry> = []
+    // Late answer for another server must be ignored.
+    apply(mut s, Done.PlayersLoaded {
+        server_id: 99,
+        ops: ops.clone(),
+        whitelist: whitelist.clone(),
+        banned: banned.clone(),
+        error: "",
+    })
+    assert s.players_ops.len() == 1
+
+    let loaded_ops: Vec<OpEntry> = []
+    loaded_ops.push(OpEntry {
+        uuid: PLAYERS_TEST_UUID.clone(),
+        name: "Notch",
+        level: 3,
+        bypasses_player_limit: false,
+    })
+    let loaded_wl: Vec<WhitelistEntry> = []
+    loaded_wl.push(WhitelistEntry {
+        uuid: PLAYERS_TEST_ALEX.clone(),
+        name: "Alex",
+    })
+    apply(mut s, Done.PlayersLoaded {
+        server_id: 3,
+        ops: loaded_ops,
+        whitelist: loaded_wl,
+        banned,
+        error: "",
+    })
+    assert !s.players_loading
+    assert s.players_ops.len() == 1
+    assert s.players_ops[0].level == 3
+    assert s.players_whitelist.len() == 1
+    assert s.players_whitelist[0].name == "Alex"
+    assert s.players_message.contains("1 operator")
+}
+
+test "IMP-21 add validates name and UUID before saving ops" {
+    let s = players_ui_test_state()
+    s.players_name_input = "Bad Name!"
+    s.players_uuid_input = PLAYERS_TEST_UUID.clone()
+    let bad_name = handle(mut s, Msg.AddPlayerEntry)
+    assert bad_name.is_none()
+    assert s.players_message.contains("player name")
+    assert !s.players_loading
+
+    s.players_name_input = "Alex"
+    s.players_uuid_input = "not-a-uuid"
+    let bad_uuid = handle(mut s, Msg.AddPlayerEntry)
+    assert bad_uuid.is_none()
+    assert s.players_message.contains("UUID")
+    assert !s.players_loading
+
+    // Upper-case UUID is normalized; same UUID updates the operator in place.
+    s.players_name_input = "  Alex  "
+    s.players_uuid_input = PLAYERS_TEST_UUID_UPPER.clone()
+    let _ = handle(mut s, Msg.SetOpLevel { level: 2 })
+    let _ = handle(mut s, Msg.ToggleOpBypass)
+    let job = handle(mut s, Msg.AddPlayerEntry)
+    match job {
+        .Some(.SaveOps { server_id, directory, entries }) => {
+            assert server_id == 3
+            assert directory == "G:/srv/survival"
+            assert entries.len() == 1
+            assert entries[0].name == "Alex"
+            assert entries[0].uuid == PLAYERS_TEST_UUID
+            assert entries[0].level == 2
+            assert entries[0].bypasses_player_limit
+            apply(mut s, Done.OpsSaved { server_id, ops: entries, error: "" })
+        }
+        _ => assert false
+    }
+    assert !s.players_loading
+    assert s.players_name_input.is_empty()
+    assert s.players_uuid_input.is_empty()
+    assert s.players_ops.len() == 1
+    assert s.players_ops[0].name == "Alex"
+    assert s.players_message.contains("Saved ops.json")
+
+    // A failed save leaves the previously confirmed list untouched.
+    apply(mut s, Done.OpsSaved { server_id: 3, ops: [], error: "disk full" })
+    assert s.players_ops.len() == 1
+    assert s.players_message.contains("disk full")
+}
+
+test "IMP-21 whitelist and ban tabs save atomically through jobs" {
+    let s = players_ui_test_state()
+    s.players_tab = .Whitelist
+    s.players_name_input = "Alex"
+    s.players_uuid_input = PLAYERS_TEST_ALEX.clone()
+    let job = handle(mut s, Msg.AddPlayerEntry)
+    match job {
+        .Some(.SaveWhitelist { server_id, entries, .. }) => {
+            assert server_id == 3
+            assert entries.len() == 1
+            assert entries[0].name == "Alex"
+            apply(mut s, Done.WhitelistSaved { server_id, whitelist: entries, error: "" })
+        }
+        _ => assert false
+    }
+    assert s.players_whitelist.len() == 1
+    assert s.players_message.contains("Saved whitelist.json")
+
+    s.players_tab = .Banned
+    s.players_name_input = "Griefer"
+    s.players_uuid_input = PLAYERS_TEST_ALEX.clone()
+    s.players_ban_reason_input = "griefing"
+    let job2 = handle(mut s, Msg.AddPlayerEntry)
+    match job2 {
+        .Some(.SaveBannedPlayers { server_id, entries, .. }) => {
+            assert server_id == 3
+            assert entries.len() == 1
+            assert entries[0].name == "Griefer"
+            assert (entries[0].reason.clone() ?? "") == "griefing"
+            assert (entries[0].source.clone() ?? "") == "BloodMC"
+            apply(mut s, Done.BannedPlayersSaved { server_id, banned: entries, error: "" })
+        }
+        _ => assert false
+    }
+    assert s.players_banned.len() == 1
+    assert s.players_ban_reason_input.is_empty()
+    assert s.players_message.contains("Saved banned-players.json")
+
+    let job3 = handle(mut s, Msg.RemovePlayerEntry { selector: "griefer".clone() })
+    match job3 {
+        .Some(.SaveBannedPlayers { entries, .. }) => assert entries.is_empty(),
+        _ => assert false,
+    }
+}
+
+test "IMP-21 removing an operator sends the remaining list" {
+    let s = players_ui_test_state()
+    let missing = handle(mut s, Msg.RemovePlayerEntry { selector: "Nobody".clone() })
+    assert missing.is_none()
+    assert s.players_message.contains("No operator matches")
+
+    s.players_tab = .Ops
+    let job = handle(mut s, Msg.RemovePlayerEntry { selector: PLAYERS_TEST_UUID_UPPER.clone() })
+    match job {
+        .Some(.SaveOps { server_id, entries, .. }) => {
+            assert server_id == 3
+            assert entries.is_empty()
+        }
+        _ => assert false
+    }
+    assert s.players_loading
+}

@@ -1,0 +1,306 @@
+namespace bloodmc
+
+// ---- Players (IMP-21) ------------------------------------------------------
+
+priv fn players_tab_chip(
+    mut v: ui.View<Msg>,
+    key: str,
+    text: str,
+    tab: PlayersTab,
+    current: PlayersTab,
+) {
+    let style = if tab == current { chip_selected(mut v) } else { chip_idle(mut v) }
+    v.button_styled(key, text, style, Msg.PlayersTab { tab })
+}
+
+priv fn op_level_chip(mut v: ui.View<Msg>, key: str, level: u64, current: u64) {
+    let style = if current == level { chip_selected(mut v) } else { chip_idle(mut v) }
+    v.button_styled(key, "Level $level", style, Msg.SetOpLevel { level })
+}
+
+priv fn players_add_form(s: State, mut v: ui.View<Msg>) {
+    let inset = inset_style(mut v)
+    let add_label = match s.players_tab {
+        .Ops => if s.players_loading { "Working…" } else { "Add operator" }
+        .Whitelist => if s.players_loading { "Working…" } else { "Add to whitelist" }
+        .Banned => if s.players_loading { "Working…" } else { "Ban player" }
+    }
+    v.col("add-form", ui.Box { style: inset, gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        label_semi(mut v, "title", "Add or update a player", C_TEXT, 14.0)
+        v.row("fields", ui.Box { gap: 10.0, align: .End }) { mut v =>
+            v.col("name-field", ui.Box { gap: 6.0, w: .Fixed { pt: 190.0 } }) { mut v =>
+                eyebrow(mut v, "label", "PLAYER NAME")
+                input(
+                    mut v,
+                    "name-input",
+                    "e.g. Notch",
+                    s.players_name_input,
+                    { move value => Msg.PlayersNameInput { value } },
+                )
+            }
+            v.col("uuid-field", ui.Box { gap: 6.0, w: .Fixed { pt: 360.0 } }) { mut v =>
+                eyebrow(mut v, "label", "MINECRAFT UUID")
+                input(
+                    mut v,
+                    "uuid-input",
+                    "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+                    s.players_uuid_input,
+                    { move value => Msg.PlayersUuidInput { value } },
+                )
+            }
+            if s.players_tab is .Banned {
+                v.col("reason-field", ui.Box { gap: 6.0, w: .Fixed { pt: 240.0 } }) { mut v =>
+                    eyebrow(mut v, "label", "REASON (OPTIONAL)")
+                    input(
+                        mut v,
+                        "reason-input",
+                        "e.g. griefing",
+                        s.players_ban_reason_input,
+                        { move value => Msg.PlayersBanReasonInput { value } },
+                    )
+                }
+            }
+            let primary = btn_primary(mut v)
+            v.button_styled(
+                "add",
+                add_label,
+                primary,
+                Msg.AddPlayerEntry,
+            )
+        }
+        if s.players_tab is .Ops {
+            v.row("op-options", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                eyebrow(mut v, "label", "PERMISSION LEVEL")
+                op_level_chip(mut v, "level-1", 1, s.players_op_level)
+                op_level_chip(mut v, "level-2", 2, s.players_op_level)
+                op_level_chip(mut v, "level-3", 3, s.players_op_level)
+                op_level_chip(mut v, "level-4", 4, s.players_op_level)
+                let bypass_style = if s.players_op_bypass { toggle_on(mut v) } else { btn_secondary(mut v) }
+                v.button_styled(
+                    "bypass",
+                    if s.players_op_bypass { "✓ Bypasses player limit" } else { "Bypasses player limit" },
+                    bypass_style,
+                    Msg.ToggleOpBypass,
+                )
+            }
+        }
+        label(
+            mut v,
+            "hint",
+            "Lists live in ops.json, whitelist.json and banned-players.json directly under the server folder. Changes are written atomically; a running server picks them up after /reload or a restart.",
+            C_MUTED,
+            12.0,
+        )
+        if !s.players_message.is_empty() {
+            label(mut v, "message", s.players_message, C_TEXT_SOFT, 12.5)
+        }
+    }
+}
+
+priv fn players_list(s: State, mut v: ui.View<Msg>) {
+    let item = item_style(mut v)
+    let inset = inset_style(mut v)
+    let panel = panel_style(mut v)
+    v.col("list-card", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        match s.players_tab {
+            .Ops => {
+                v.row("head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                    label_semi(mut v, "list-title", "Operators", C_TEXT, 17.0)
+                    badge(mut v, "count", "${s.players_ops.len()}", C_MUTED, C_CARD_HEAD, C_BORDER)
+                }
+                if s.players_ops.is_empty() {
+                    v.col("empty", ui.Box { style: inset, gap: 4.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                        label_semi(mut v, "title", "No operators yet", C_TEXT, 13.5)
+                        label(mut v, "text", "Add a player above to grant op access levels 1-4.", C_MUTED, 12.5)
+                    }
+                }
+                v.col("entries", ui.Box { gap: 8.0 }) { mut v =>
+                    for i in 0..s.players_ops.len() {
+                        let entry = s.players_ops[i].clone()
+                        v.row_ix(i, ui.Box { style: item, justify: .SpaceBetween, align: .Center, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                            v.col("who", ui.Box { gap: 3.0 }) { mut v =>
+                                label_med(mut v, "name", entry.name.clone(), C_TEXT, 14.0)
+                                para(mut v, "uuid", entry.uuid.clone(), C_FAINT, 11.5, 90)
+                            }
+                            v.row("meta", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                badge(mut v, "level", "Level ${entry.level}", C_ACCENT_TEXT, C_ACCENT_SOFT, C_ACCENT_BORDER)
+                                if entry.bypasses_player_limit {
+                                    badge(mut v, "bypass", "Bypasses limit", C_WARN, C_WARN_SOFT, C_WARN_BORDER)
+                                }
+                                let remove = btn_subtle(mut v)
+                                v.button_styled(
+                                    "remove",
+                                    "Remove",
+                                    remove,
+                                    Msg.RemovePlayerEntry { selector: entry.uuid.clone() },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            .Whitelist => {
+                v.row("head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                    label_semi(mut v, "list-title", "Whitelist", C_TEXT, 17.0)
+                    badge(mut v, "count", "${s.players_whitelist.len()}", C_MUTED, C_CARD_HEAD, C_BORDER)
+                }
+                if s.players_whitelist.is_empty() {
+                    v.col("empty", ui.Box { style: inset, gap: 4.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                        label_semi(mut v, "title", "Whitelist is empty", C_TEXT, 13.5)
+                        label(
+                            mut v,
+                            "text",
+                            "Set white-list=true in server.properties and add players above to restrict who may join.",
+                            C_MUTED,
+                            12.5,
+                        )
+                    }
+                }
+                v.col("entries", ui.Box { gap: 8.0 }) { mut v =>
+                    for i in 0..s.players_whitelist.len() {
+                        let entry = s.players_whitelist[i].clone()
+                        v.row_ix(i, ui.Box { style: item, justify: .SpaceBetween, align: .Center, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                            v.col("who", ui.Box { gap: 3.0 }) { mut v =>
+                                label_med(mut v, "name", entry.name.clone(), C_TEXT, 14.0)
+                                para(mut v, "uuid", entry.uuid.clone(), C_FAINT, 11.5, 90)
+                            }
+                            let remove = btn_subtle(mut v)
+                            v.button_styled(
+                                "remove",
+                                "Remove",
+                                remove,
+                                Msg.RemovePlayerEntry { selector: entry.uuid.clone() },
+                            )
+                        }
+                    }
+                }
+            }
+            .Banned => {
+                v.row("head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+                    label_semi(mut v, "list-title", "Banned players", C_TEXT, 17.0)
+                    badge(mut v, "count", "${s.players_banned.len()}", C_MUTED, C_CARD_HEAD, C_BORDER)
+                }
+                if s.players_banned.is_empty() {
+                    v.col("empty", ui.Box { style: inset, gap: 4.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                        label_semi(mut v, "title", "No banned players", C_TEXT, 13.5)
+                        label(mut v, "text", "Bans added above are stored in banned-players.json.", C_MUTED, 12.5)
+                    }
+                }
+                v.col("entries", ui.Box { gap: 8.0 }) { mut v =>
+                    for i in 0..s.players_banned.len() {
+                        let entry = s.players_banned[i].clone()
+                        let reason_text: str = entry.reason.clone() ?? "Banned by an operator."
+                        let expires_text: str = entry.expires.clone() ?? "forever"
+                        v.row_ix(i, ui.Box { style: item, justify: .SpaceBetween, align: .Center, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                            v.col("who", ui.Box { gap: 3.0 }) { mut v =>
+                                label_med(mut v, "name", entry.name.clone(), C_TEXT, 14.0)
+                                para(mut v, "uuid", entry.uuid.clone(), C_FAINT, 11.5, 90)
+                                label(
+                                    mut v,
+                                    "reason",
+                                    "Reason: $reason_text · Expires: $expires_text",
+                                    C_TEXT_SOFT,
+                                    12.0,
+                                )
+                            }
+                            let remove = btn_subtle(mut v)
+                            v.button_styled(
+                                "remove",
+                                "Remove ban",
+                                remove,
+                                Msg.RemovePlayerEntry { selector: entry.uuid.clone() },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn players_page(s: State, mut v: ui.View<Msg>) {
+    let panel = panel_style(mut v)
+    let inset = inset_style(mut v)
+
+    v.col("intro", ui.Box { style: panel, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "Player access lists", C_TEXT, 17.0)
+            label(
+                mut v,
+                "intro",
+                "Edit operators, the whitelist and banned players for a server folder. Every change is saved atomically to the JSON files Minecraft reads.",
+                C_MUTED,
+                12.5,
+            )
+        }
+        if s.servers.is_empty() {
+            v.col("empty", ui.Box { style: inset, gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                label_semi(mut v, "title", "No server registered", C_TEXT, 14.0)
+                label(
+                    mut v,
+                    "text",
+                    "Add or import a server first, then come back to manage its players.",
+                    C_MUTED,
+                    12.5,
+                )
+                v.row("action", ui.Box {}) { mut v =>
+                    let primary = btn_primary(mut v)
+                    v.button_styled("go-servers", "Open Servers", primary, Msg.Nav { page: .Servers })
+                }
+            }
+        } else {
+            v.col("select-wrap", ui.Box { gap: 6.0 }) { mut v =>
+                eyebrow(mut v, "label", "SERVER")
+                v.row("selector", ui.Box { gap: 6.0 }) { mut v =>
+                    for i in 0..s.servers.len() {
+                        let selected = s.players_server_id == .Some(s.servers[i].id)
+                        let style = if selected { chip_selected(mut v) } else { chip_idle(mut v) }
+                        let name = if selected { "✓ ${s.servers[i].name}" } else { s.servers[i].name }
+                        v.row_ix(i, ui.Box {}) { mut v =>
+                            v.button_styled(
+                                "p",
+                                name,
+                                style,
+                                Msg.SelectPlayersServer {
+                                    server_id: s.servers[i].id,
+                                    name: s.servers[i].name.clone(),
+                                    directory: s.servers[i].directory.clone(),
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if s.servers.is_empty() { return }
+
+    if !s.players_directory.trim().is_empty() {
+        v.col("lists-card", ui.Box { style: panel, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+            v.row("tabs", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.row("tab-buttons", ui.Box { gap: 6.0 }) { mut v =>
+                    players_tab_chip(mut v, "tab-ops", "Operators (${s.players_ops.len()})", .Ops, s.players_tab)
+                    players_tab_chip(
+                        mut v,
+                        "tab-whitelist",
+                        "Whitelist (${s.players_whitelist.len()})",
+                        .Whitelist,
+                        s.players_tab,
+                    )
+                    players_tab_chip(
+                        mut v,
+                        "tab-banned",
+                        "Banned (${s.players_banned.len()})",
+                        .Banned,
+                        s.players_tab,
+                    )
+                }
+                let secondary = btn_secondary(mut v)
+                v.button_styled("refresh", "Refresh lists", secondary, Msg.RefreshPlayers)
+            }
+            players_add_form(s, mut v)
+            players_list(s, mut v)
+        }
+    }
+}

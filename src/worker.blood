@@ -622,6 +622,26 @@ pub fn run_job(
             }
             .PropertiesRevealed { error: "" }
         } catch { Fail { msg } => .PropertiesRevealed { error: msg } }
+        .LoadPlayers { server_id, server_name: _, directory } => try {
+            let ops = load_ops(directory.clone())?
+            let whitelist = load_whitelist(directory.clone())?
+            let banned = load_banned_players(directory.clone())?
+            .PlayersLoaded { server_id, ops, whitelist, banned, error: "" }
+        } catch { Fail { msg } =>
+            .PlayersLoaded { server_id, ops: [], whitelist: [], banned: [], error: msg }
+        }
+        .SaveOps { server_id, directory, entries } => try {
+            save_ops(directory.clone(), entries.view_of())?
+            .OpsSaved { server_id, ops: entries, error: "" }
+        } catch { Fail { msg } => .OpsSaved { server_id, ops: entries, error: msg } }
+        .SaveWhitelist { server_id, directory, entries } => try {
+            save_whitelist(directory.clone(), entries.view_of())?
+            .WhitelistSaved { server_id, whitelist: entries, error: "" }
+        } catch { Fail { msg } => .WhitelistSaved { server_id, whitelist: entries, error: msg } }
+        .SaveBannedPlayers { server_id, directory, entries } => try {
+            save_banned_players(directory.clone(), entries.view_of())?
+            .BannedPlayersSaved { server_id, banned: entries, error: "" }
+        } catch { Fail { msg } => .BannedPlayersSaved { server_id, banned: entries, error: msg } }
         .RestoreBackup { server_id, server_name, directory, backup_path } => {
             let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
             let error = try {

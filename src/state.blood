@@ -7,6 +7,7 @@ pub enum Page {
     Content
     Console
     Backups
+    Players
     Settings
 }
 
@@ -17,6 +18,7 @@ pub fn page_title(page: Page) -> str {
         .Content => "Content"
         .Console => "Console"
         .Backups => "Backups"
+        .Players => "Players"
         .Settings => "Settings"
     }
 }
@@ -28,8 +30,17 @@ pub fn page_description(page: Page) -> str {
         .Content => "Discover plugins and datapacks and manage what is installed."
         .Console => "Start, stop and watch your server from one place."
         .Backups => "ZIP snapshots, verified restores and automatic safety copies."
+        .Players => "Manage operators, the whitelist and banned players."
         .Settings => "Java runtime, memory, JVM flags and application updates."
     }
+}
+
+/// IMP-21: the three player access lists per server.
+@derive(Copy, Eq)
+pub enum PlayersTab {
+    Ops
+    Whitelist
+    Banned
 }
 
 /// The two setup paths on the Servers page.
@@ -92,6 +103,11 @@ pub enum Job {
     LoadProperties { directory: str },
     SaveProperties { directory: str, text: str },
     RevealProperties { directory: str },
+    /// IMP-21: read/write the Minecraft player access lists.
+    LoadPlayers { server_id: u64, server_name: str, directory: str },
+    SaveOps { server_id: u64, directory: str, entries: Vec<OpEntry> },
+    SaveWhitelist { server_id: u64, directory: str, entries: Vec<WhitelistEntry> },
+    SaveBannedPlayers { server_id: u64, directory: str, entries: Vec<BannedPlayerEntry> },
 }
 
 /// The answer to one [[Job]].
@@ -139,6 +155,10 @@ pub enum Done {
     PropertiesLoaded { directory: str, text: str, exists: bool, error: str },
     PropertiesSaved { directory: str, backup_path: str, error: str },
     PropertiesRevealed { error: str },
+    PlayersLoaded { server_id: u64, ops: Vec<OpEntry>, whitelist: Vec<WhitelistEntry>, banned: Vec<BannedPlayerEntry>, error: str },
+    OpsSaved { server_id: u64, ops: Vec<OpEntry>, error: str },
+    WhitelistSaved { server_id: u64, whitelist: Vec<WhitelistEntry>, error: str },
+    BannedPlayersSaved { server_id: u64, banned: Vec<BannedPlayerEntry>, error: str },
 }
 
 pub enum Msg {
@@ -241,6 +261,16 @@ pub enum Msg {
     PropertiesInput { key: str, value: str },
     SaveProperties,
     RevealProperties,
+    SelectPlayersServer { server_id: u64, name: str, directory: str },
+    RefreshPlayers,
+    PlayersTab { tab: PlayersTab },
+    PlayersNameInput { value: str },
+    PlayersUuidInput { value: str },
+    PlayersBanReasonInput { value: str },
+    SetOpLevel { level: u64 },
+    ToggleOpBypass,
+    AddPlayerEntry,
+    RemovePlayerEntry { selector: str },
     Poll,
     /// Fires after the shutdown notice frame rendered; the UI loop then ends.
     QuitNow,
@@ -361,6 +391,21 @@ pub struct State {
     pub backup_schedule_message: str = ""
     pub schedule_armed: bool = false
     pub schedule_job_inflight: bool = false
+    /// IMP-21: server access lists (ops, whitelist, bans).
+    pub players_server_id: Option<u64> = .None
+    pub players_server_name: str = ""
+    pub players_directory: str = ""
+    pub players_tab: PlayersTab = PlayersTab.Ops
+    pub players_loading: bool = false
+    pub players_message: str = "Select a server to manage its players."
+    pub players_ops: Vec<OpEntry> = []
+    pub players_whitelist: Vec<WhitelistEntry> = []
+    pub players_banned: Vec<BannedPlayerEntry> = []
+    pub players_name_input: str = ""
+    pub players_uuid_input: str = ""
+    pub players_ban_reason_input: str = ""
+    pub players_op_level: u64 = 4
+    pub players_op_bypass: bool = false
     /// IMP-18: default is the slim profile (regenerable Paper folders skipped).
     pub backup_slim: bool = true
     pub backup_estimate_bytes: u64 = 0

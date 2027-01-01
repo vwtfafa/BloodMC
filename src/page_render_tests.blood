@@ -82,10 +82,32 @@ priv fn populated_test_state() -> State {
         backup_label: "before-update",
         backup_estimate_bytes: 1_572_864_000,
         backup_estimate_files: 1842,
+        players_server_id: .Some(1),
+        players_server_name: "Survival",
+        players_directory: "G:\\Minecraft\\Survival",
+        players_message: "Loaded 1 operator(s), 1 whitelist entry(ies), 1 ban(s).",
     }
 
     s.servers.push(ServerProfile { id: 1, name: "Survival", directory: "G:\\Minecraft\\Survival" })
     s.servers.push(ServerProfile { id: 2, name: "Creative", directory: "G:\\Minecraft\\Creative" })
+    s.players_ops.push(OpEntry {
+        uuid: "069a79f4-44e9-4726-a5be-fca90c029aa1",
+        name: "Notch",
+        level: 4,
+        bypasses_player_limit: true,
+    })
+    s.players_whitelist.push(WhitelistEntry {
+        uuid: "069a79f4-44e9-4726-a5be-fca90c029aa1",
+        name: "Notch",
+    })
+    s.players_banned.push(BannedPlayerEntry {
+        uuid: "11111111-2222-3333-4444-555555555555",
+        name: "Griefer",
+        created: .None,
+        source: .Some("BloodMC"),
+        expires: .None,
+        reason: .Some("griefing"),
+    })
     s.installed.push(InstalledContent {
         record: ContentRecord {
             id: "modrinth:fabrication",
@@ -164,8 +186,8 @@ test "populated state renders each page" {
     defer window.close()
     let shell = ui.FakeShell {}
     let s = populated_test_state()
-    let pages = [Page.Home, Page.Servers, Page.Content, Page.Console, Page.Backups, Page.Settings]
-    let titles = ["Home", "Servers", "Content", "Console", "Backups", "Settings"]
+    let pages = [Page.Home, Page.Servers, Page.Content, Page.Console, Page.Backups, Page.Players, Page.Settings]
+    let titles = ["Home", "Servers", "Content", "Console", "Backups", "Players", "Settings"]
     for i in 0..pages.len() {
         s.page = pages[i]
         window.step_with(s, mut shell, ui.OutlineText {}, draw)
@@ -177,6 +199,25 @@ test "populated state renders each page" {
     assert s.installed.len() == 2
     assert s.backups.len() == 2
     assert s.java_major == 21
+}
+
+test "IMP-21 players page renders all three access lists" {
+    let window = ui.Scene.open<Msg>(64, 1120.0, 720.0)
+    defer window.close()
+    let shell = ui.FakeShell {}
+    let s = populated_test_state()
+    s.page = Page.Players
+    s.players_tab = .Ops
+    window.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert s.players_ops.len() == 1
+    s.players_tab = .Whitelist
+    window.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert s.players_whitelist.len() == 1
+    s.players_tab = .Banned
+    window.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert s.players_banned.len() == 1
+    // Every tab renders without panicking and the page stays selected.
+    assert s.page == Page.Players
 }
 
 test "wrap text preserves words across lines" {

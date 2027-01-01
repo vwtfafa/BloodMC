@@ -47,6 +47,24 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
                     return .Some(.ConsolePoll { directory: s.console_directory.clone(), source: s.console_source })
                 }
             }
+            if page == Page.Players {
+                if s.players_server_id is .None && s.servers.len() > 0 {
+                    let first = s.servers[0]
+                    s.players_server_id = .Some(first.id)
+                    s.players_server_name = first.name.clone()
+                    s.players_directory = first.directory.clone()
+                    s.players_ops = []
+                    s.players_whitelist = []
+                    s.players_banned = []
+                    s.players_loading = true
+                    s.players_message = "Loading player lists for ${first.name}..."
+                    return .Some(.LoadPlayers {
+                        server_id: first.id,
+                        server_name: first.name.clone(),
+                        directory: first.directory.clone(),
+                    })
+                }
+            }
             if page == Page.Settings && !s.java_checked && !s.java_checking {
                 s.java_checking = true
                 s.settings_message = "Checking the Java runtime..."
@@ -141,6 +159,20 @@ priv fn clear_removed_selections(mut s: State, id: u64, directory: str, remainin
     if metadata_match {
         s.metadata = .None
         s.metadata_directory = .None
+    }
+    let players_match: bool = match s.players_server_id {
+        .Some(server_id) => server_id == id,
+        .None => !dir_still && s.players_directory == directory,
+    }
+    if players_match {
+        s.players_server_id = .None
+        s.players_server_name = ""
+        s.players_directory = ""
+        s.players_ops = []
+        s.players_whitelist = []
+        s.players_banned = []
+        s.players_loading = false
+        s.players_message = "Select a server to manage its players."
     }
     let created_match: bool = match s.created_directory {
         .Some(created) => created == directory && !dir_still,

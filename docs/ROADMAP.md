@@ -38,20 +38,19 @@ Done since the 0.2 rewrite: lifecycle/console (BMC-004), backups/restore with pr
 (IMP-12), profile rename/duplicate/remove (IMP-13), streaming file hashes and file-based download plans
 (IMP-14 core), content update hardening (IMP-15), world picker (IMP-16), required first-level dependencies
 (IMP-17 core), `server.properties` editor (IMP-20), metadata cache (IMP-24), log viewer (IMP-27),
-monitoring RAM/uptime + SLP (IMP-28 A+B), CI Windows native tests (IMP-35), UI refresh/theme tokens
+monitoring RAM/uptime + SLP (IMP-28 A+B), backup schedules with per-server settings and retention (IMP-19),
+player/ops/whitelist/ban access lists (IMP-21), CI Windows native tests (IMP-35), UI refresh/theme tokens
 (IMP-37 core), and the Windows updater path fix.
 
 Open items, roughly in priority order (see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) for details):
 
 1. **Download progress/cancel (IMP-14 rest):** live progress and cancellation during curl downloads.
 2. **Dependency preview (IMP-17 rest):** show/confirm required dependencies before install; optional transitive resolution.
-3. **Server data tools:** players/ops/whitelist/bans (IMP-21).
-4. **Onboarding (IMP-22):** first-run wizard, `start.bat` import, automatic Paper version loading.
-5. **Backup schedules (IMP-19)** and retention presets.
-6. **MCP depth:** action tools with confirmation gates and runtime lock (IMP-33), loopback Streamable HTTP (IMP-34).
-7. **UX/IA:** Home dashboard with attention items (IMP-23), server detail view (IMP-25), command palette (IMP-26), a11y/focus/narrow-window pass (IMP-37 rest).
-8. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, diagnostics bundle (IMP-30), Modrinth icon cache (IMP-38), i18n preparation (IMP-39), server hints (IMP-29).
-9. **Tests/maintenance:** filled-state render tests per page (IMP-36 rest), split the large hot files (`view.blood`, `update.blood`, `content.blood`).
+3. **Onboarding (IMP-22):** first-run wizard, `start.bat` import, automatic Paper version loading.
+4. **MCP depth:** action tools with confirmation gates and runtime lock (IMP-33), loopback Streamable HTTP (IMP-34).
+5. **UX/IA:** Home dashboard with attention items (IMP-23), server detail view (IMP-25), command palette (IMP-26), a11y/focus/narrow-window pass (IMP-37 rest).
+6. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, diagnostics bundle (IMP-30), Modrinth icon cache (IMP-38), i18n preparation (IMP-39), server hints (IMP-29).
+7. **Tests/maintenance:** filled-state render tests per page (IMP-36 rest), split the large hot files (`view.blood`, `update.blood`, `content.blood`).
 
 The engineering requirements at the bottom of this document (responsive UI, bounded concurrency/cancellation, cache freshness, path containment, no silent EULA/JAR/process actions, stdout reserved for protocol data) still apply.
 ---

@@ -377,6 +377,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
             nav_item(mut v, "content", "Content", .Content, s.page)
             nav_item(mut v, "console", "Console", .Console, s.page)
             nav_item(mut v, "backups", "Backups", .Backups, s.page)
+            nav_item(mut v, "players", "Players", .Players, s.page)
             nav_item(mut v, "settings", "Settings", .Settings, s.page)
         }
         v.col("footer", ui.Box { gap: 8.0 }) { mut v =>
@@ -437,6 +438,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     .Content => content_page(s, mut v)
                     .Console => console_page(s, mut v)
                     .Backups => backups_page(s, mut v)
+                    .Players => players_page(s, mut v)
                     .Settings => settings_page(s, mut v)
                 }
             }

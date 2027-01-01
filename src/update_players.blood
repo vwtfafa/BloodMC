@@ -1,0 +1,233 @@
+namespace bloodmc
+
+// IMP-21: player access-list actions. Editing is optimistic in the UI only after
+// the worker confirms the atomic write, so a failed save never hides a mismatch
+// between the shown lists and the JSON files on disk.
+
+priv fn players_selected(s: State) -> Option<u64> {
+    match s.players_server_id {
+        .Some(id) if !s.players_directory.trim().is_empty() => .Some(id),
+        _ => Option<u64>.None,
+    }
+}
+
+priv fn handle_players(mut s: State, move msg: Msg) -> Option<Job> {
+    match move msg {
+        .SelectPlayersServer { server_id, name, directory } => {
+            if s.players_loading {
+                s.players_message = "Wait for the running player list operation to finish before switching servers."
+                return .None
+            }
+            s.players_server_id = .Some(server_id)
+            s.players_server_name = name.clone()
+            s.players_directory = directory.clone()
+            s.players_ops = []
+            s.players_whitelist = []
+            s.players_banned = []
+            s.players_loading = true
+            s.players_message = "Loading player lists for ${name}..."
+            return .Some(.LoadPlayers {
+                server_id,
+                server_name: name,
+                directory,
+            })
+        }
+        .RefreshPlayers => {
+            if s.players_loading { return .None }
+            let .Some(server_id) = s.players_server_id else {
+                s.players_message = "Select a server first."
+                return .None
+            }
+            s.players_loading = true
+            s.players_message = "Refreshing player lists..."
+            return .Some(.LoadPlayers {
+                server_id,
+                server_name: s.players_server_name.clone(),
+                directory: s.players_directory.clone(),
+            })
+        }
+        .PlayersTab { tab } => s.players_tab = tab
+        .PlayersNameInput { value } => s.players_name_input = value
+        .PlayersUuidInput { value } => s.players_uuid_input = value
+        .PlayersBanReasonInput { value } => s.players_ban_reason_input = value
+        .SetOpLevel { level } => s.players_op_level = clamp_op_level(level)
+        .ToggleOpBypass => s.players_op_bypass = !s.players_op_bypass
+        .AddPlayerEntry => {
+            if s.players_loading { return .None }
+            let .Some(server_id) = players_selected(s) else {
+                s.players_message = "Select a server before editing its player lists."
+                return .None
+            }
+            let name = s.players_name_input.trim().clone()
+            if !is_valid_mc_name(name) {
+                s.players_message = "Enter a Minecraft player name (1-16 letters, digits or underscores)."
+                return .None
+            }
+            let uuid = normalize_uuid(s.players_uuid_input.trim().clone())
+            if !is_valid_uuid(uuid.clone()) {
+                s.players_message = "Enter a valid Minecraft UUID (8-4-4-4-12 hexadecimal digits)."
+                return .None
+            }
+            let directory = s.players_directory.clone()
+            match s.players_tab {
+                .Ops => {
+                    let current = s.players_ops.clone()
+                    let entry = OpEntry {
+                        uuid,
+                        name: name.clone(),
+                        level: clamp_op_level(s.players_op_level),
+                        bypasses_player_limit: s.players_op_bypass,
+                    }
+                    let next = upsert_op(current, entry)
+                    s.players_loading = true
+                    s.players_name_input = ""
+                    s.players_uuid_input = ""
+                    s.players_message = "Saving ops.json (+${name})..."
+                    return .Some(.SaveOps { server_id, directory, entries: next })
+                }
+                .Whitelist => {
+                    let current = s.players_whitelist.clone()
+                    let entry = WhitelistEntry { uuid, name: name.clone() }
+                    let next = upsert_whitelist(current, entry)
+                    s.players_loading = true
+                    s.players_name_input = ""
+                    s.players_uuid_input = ""
+                    s.players_message = "Saving whitelist.json (+${name})..."
+                    return .Some(.SaveWhitelist { server_id, directory, entries: next })
+                }
+                .Banned => {
+                    let current = s.players_banned.clone()
+                    let reason_text = s.players_ban_reason_input.trim().clone()
+                    let reason: Option<str> = if reason_text.is_empty() {
+                        Option<str>.None
+                    } else {
+                        Option<str>.Some(reason_text)
+                    }
+                    let entry = BannedPlayerEntry {
+                        uuid,
+                        name: name.clone(),
+                        created: .None,
+                        source: Option<str>.Some("BloodMC"),
+                        expires: .None,
+                        reason,
+                    }
+                    let next = upsert_banned_player(current, entry)
+                    s.players_loading = true
+                    s.players_name_input = ""
+                    s.players_uuid_input = ""
+                    s.players_ban_reason_input = ""
+                    s.players_message = "Saving banned-players.json (+${name})..."
+                    return .Some(.SaveBannedPlayers { server_id, directory, entries: next })
+                }
+            }
+        }
+        .RemovePlayerEntry { selector } => {
+            if s.players_loading { return .None }
+            let .Some(server_id) = players_selected(s) else {
+                s.players_message = "Select a server before editing its player lists."
+                return .None
+            }
+            let wanted = selector.trim().clone()
+            if wanted.is_empty() {
+                s.players_message = "No player selected to remove."
+                return .None
+            }
+            let directory = s.players_directory.clone()
+            match s.players_tab {
+                .Ops => {
+                    let before = s.players_ops.clone()
+                    let next = remove_op(before, wanted)
+                    if next.len() == before.len() {
+                        s.players_message = "No operator matches \"$wanted\"."
+                        return .None
+                    }
+                    s.players_loading = true
+                    s.players_message = "Removing operator \"$wanted\"..."
+                    return .Some(.SaveOps { server_id, directory, entries: next })
+                }
+                .Whitelist => {
+                    let before = s.players_whitelist.clone()
+                    let next = remove_whitelist(before, wanted)
+                    if next.len() == before.len() {
+                        s.players_message = "No whitelist entry matches \"$wanted\"."
+                        return .None
+                    }
+                    s.players_loading = true
+                    s.players_message = "Removing whitelist entry \"$wanted\"..."
+                    return .Some(.SaveWhitelist { server_id, directory, entries: next })
+                }
+                .Banned => {
+                    let before = s.players_banned.clone()
+                    let next = remove_banned_player(before, wanted)
+                    if next.len() == before.len() {
+                        s.players_message = "No ban matches \"$wanted\"."
+                        return .None
+                    }
+                    s.players_loading = true
+                    s.players_message = "Removing ban for \"$wanted\"..."
+                    return .Some(.SaveBannedPlayers { server_id, directory, entries: next })
+                }
+            }
+        }
+        _ => return .None,
+    }
+    .None
+}
+
+priv fn apply_players(mut s: State, move done: Done) {
+    match move done {
+        .PlayersLoaded { server_id, ops, whitelist, banned, error } => {
+            s.players_loading = false
+            let current_id = s.players_server_id ?? 0
+            if server_id != current_id { return }
+            if error.is_empty() {
+                let op_count = ops.len()
+                let wl_count = whitelist.len()
+                let ban_count = banned.len()
+                s.players_ops = ops
+                s.players_whitelist = whitelist
+                s.players_banned = banned
+                s.players_message = "Loaded $op_count operator(s), $wl_count whitelist entry(ies), $ban_count ban(s)."
+            } else {
+                s.players_message = "Could not load player lists: $error"
+            }
+        }
+        .OpsSaved { server_id, ops, error } => {
+            s.players_loading = false
+            let current_id = s.players_server_id ?? 0
+            if server_id != current_id { return }
+            if error.is_empty() {
+                let count = ops.len()
+                s.players_ops = ops
+                s.players_message = "Saved ops.json ($count operator(s)). Restart the server or run /reload for the change to apply live."
+            } else {
+                s.players_message = "Could not save ops.json: $error"
+            }
+        }
+        .WhitelistSaved { server_id, whitelist, error } => {
+            s.players_loading = false
+            let current_id = s.players_server_id ?? 0
+            if server_id != current_id { return }
+            if error.is_empty() {
+                let count = whitelist.len()
+                s.players_whitelist = whitelist
+                s.players_message = "Saved whitelist.json ($count entry(ies))."
+            } else {
+                s.players_message = "Could not save whitelist.json: $error"
+            }
+        }
+        .BannedPlayersSaved { server_id, banned, error } => {
+            s.players_loading = false
+            let current_id = s.players_server_id ?? 0
+            if server_id != current_id { return }
+            if error.is_empty() {
+                let count = banned.len()
+                s.players_banned = banned
+                s.players_message = "Saved banned-players.json ($count ban(s))."
+            } else {
+                s.players_message = "Could not save banned-players.json: $error"
+            }
+        }
+        _ => {}
+    }
+}
