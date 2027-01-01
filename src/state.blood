@@ -102,7 +102,7 @@ pub enum Job {
     ListWorlds { directory: str },
     OpenConsoleFolder { directory: str, logs: bool },
     PreviewContent { directory: str, project_id: str, kind: ContentKind, world: str },
-    Install { directory: str, project_id: str, kind: ContentKind, world: str },
+    Install { directory: str, project_id: str, kind: ContentKind, world: str, optional_ids: Vec<str> },
     CheckUpdates { directory: str },
     UpdateContent { directory: str, ids: Vec<str> },
     CheckApp,
@@ -254,6 +254,7 @@ pub enum Msg {
     ConfirmInstall,
     CancelInstall,
     CancelDownload,
+    ToggleOptionalDependency { id: str },
     Scan,
     Kind { kind: ContentKind },
     Search,
@@ -395,6 +396,7 @@ pub struct State {
     pub content_confirmed_stopped: bool = false
     pub content_compat_warning: str = ""
     pub content_install_preview: Option<InstallPreview> = .None
+    pub content_selected_optional_ids: Vec<str> = []
     pub download_active: bool = false
     pub download_label: str = ""
     pub download_received: u64 = 0

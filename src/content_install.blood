@@ -509,6 +509,7 @@ pub fn preview_install(
     let .Some(candidate) = resolved_main else { fail failure("The latest compatible version is already installed.") }
     let optional_count = optional_dependency_count(candidate.dependency_refs.view_of())
     let dependencies: Vec<DependencyPreview> = []
+    let optional_dependencies: Vec<DependencyPreview> = []
     if kind == .Plugin {
         let required = required_dependency_refs(candidate.dependency_refs.clone())
         let resolved = resolve_dependency_candidates(
@@ -525,6 +526,9 @@ pub fn preview_install(
             needs.push(entry.need.clone())
         }
         dependencies = dependency_previews(needs)
+        optional_dependencies = try {
+            optional_dependency_previews(candidate.dependency_refs.clone(), installed.view_of(), cancel)?
+        } catch { Fail { .. } => Vec<DependencyPreview>.new() }
     }
     let world_name: str = world.clone() ?? "".clone()
     InstallPreview {
@@ -535,6 +539,7 @@ pub fn preview_install(
         version_number: candidate.version_number,
         filename: candidate.filename,
         dependencies,
+        optional_dependencies,
         optional_count,
         compat_warning: candidate.compat_warning,
     }
@@ -548,6 +553,7 @@ pub fn install_content(
     loader: Option<str>,
     world: Option<str>,
     include_dependencies: bool,
+    selected_optional_ids: Vec<str>,
     cancel: std.sync.Atomic<bool>,
     download_cancel: std.sync.Atomic<bool>,
     report: |bool, u64, u64| -> (),
@@ -579,14 +585,23 @@ pub fn install_content(
     batch.push(main_plan)
     let dependency_names = if kind == .Plugin && include_dependencies {
         let required = required_dependency_refs(main_dependencies)
-        if required.is_empty() {
+        let install_refs: Vec<DependencyRef> = required
+        for id in selected_optional_ids.clone() {
+            if id.is_empty() { continue }
+            install_refs.push(DependencyRef {
+                project_id: .Some(id.clone()),
+                version_id: .None,
+                dependency_type: "optional",
+            })
+        }
+        if install_refs.is_empty() {
             Vec<str>.new()
         } else {
             try {
                 resolve_dependency_plans(
                     root,
                     project_id.clone(),
-                    required,
+                    install_refs,
                     mut batch,
                     installed.view_of(),
                     minecraft_version,

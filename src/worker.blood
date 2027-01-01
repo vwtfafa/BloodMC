@@ -501,7 +501,7 @@ pub fn run_job(
         } catch { Fail { msg } =>
             .Worlds { directory: directory.clone(), level_name: "", worlds: [], error: msg }
         }
-        .Install { directory, project_id, kind, world } => try {
+        .Install { directory, project_id, kind, world, optional_ids } => try {
             ensure_server_not_live(mut manager, directory)?
             let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.", dir)?
             let target: Option<str> = if kind == .Datapack { .Some(world.clone()) } else { .None }
@@ -513,6 +513,7 @@ pub fn run_job(
                 loader_for(metadata.server_type),
                 target,
                 true,
+                optional_ids,
                 cancel,
                 download_cancel,
             ) { active, received, total =>

@@ -35,6 +35,7 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
             s.selected_ids = []
             s.content_compat_warning = ""
             s.content_install_preview = .None
+            s.content_selected_optional_ids = []
             s.content_worlds = []
             s.content_level_name = ""
             s.world_menu_open = false
@@ -48,7 +49,17 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
             s.content_install_preview = .None
             s.content_confirmed_stopped = false
             s.content_compat_warning = ""
+            s.content_selected_optional_ids = []
             s.content_message = "Installation cancelled. No files were downloaded."
+        }
+        .ToggleOptionalDependency { id } => {
+            let next: Vec<str> = []
+            let found = false
+            for selected in s.content_selected_optional_ids {
+                if selected == id { found = true } else { next.push(selected.clone()) }
+            }
+            if !found { next.push(id) }
+            s.content_selected_optional_ids = next
         }
         .CancelDownload => {
             if !s.download_active || s.download_cancel_requested { return .None }
@@ -71,7 +82,9 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
                 s.content_message = "Select a server before installing content."
                 return .None
             }
+            let optional_ids = s.content_selected_optional_ids.clone()
             s.content_install_preview = .None
+            s.content_selected_optional_ids = []
             s.content_loading = true
             s.content_confirmed_stopped = false
             s.content_compat_warning = ""
@@ -81,6 +94,7 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
                 project_id: preview.project_id,
                 kind: preview.kind,
                 world: preview.world,
+                optional_ids,
             })
         }
         .Scan => {
@@ -239,6 +253,7 @@ priv fn apply_content(mut s: State, move done: Done) {
             match preview {
                 .Some(details) => {
                     s.content_install_preview = .Some(details)
+                    s.content_selected_optional_ids = []
                     s.content_message = "Review the install details below. Nothing has been downloaded yet."
                 }
                 .None => {

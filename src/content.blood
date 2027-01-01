@@ -158,6 +158,7 @@ pub struct InstallPreview {
     pub version_number: str
     pub filename: str
     pub dependencies: Vec<DependencyPreview>
+    pub optional_dependencies: Vec<DependencyPreview>
     pub optional_count: u64
     pub compat_warning: str
 }

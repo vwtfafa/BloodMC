@@ -160,6 +160,14 @@ test "M-6 dependency refs keep only required entries and de-duplicate" {
     assert required_dependency_refs(many).len() == MAX_DEPENDENCY_PLANS
 }
 
+test "IMP-17 optional dependency refs keep only optional identities" {
+    let refs = parse_dependency_refs(parse_json("{\"dependencies\":[{\"project_id\":\"optional-a\",\"dependency_type\":\"optional\"},{\"project_id\":\"required-a\",\"dependency_type\":\"required\"},{\"project_id\":\"optional-a\",\"dependency_type\":\"optional\"},{\"project_id\":\"optional-b\",\"dependency_type\":\"incompatible\"},{\"project_id\":\"optional-c\",\"dependency_type\":\"optional\"}]}", "version"))?
+    let optional = optional_dependency_refs(refs)
+    assert optional.len() == 2
+    assert (optional[0].project_id.clone() ?? "") == "optional-a"
+    assert (optional[1].project_id.clone() ?? "") == "optional-c"
+}
+
 test "M-6 dependency name matching recognises versioned JARs and avoids prefix collisions" {
     assert dependency_name_matches("vault", "Vault", "Vault-1.7.3.jar")
     assert dependency_name_matches("vault", "Vault", "Vault.jar")
@@ -273,6 +281,7 @@ test "IMP-17 install requires reviewing a preview and cancellation downloads not
             version_number: "1.2.3",
             filename: "example-1.2.3.jar",
             dependencies,
+            optional_dependencies: [],
             optional_count: 2,
             compat_warning: "Using a fallback compatible version.",
         }),
@@ -301,6 +310,7 @@ test "IMP-17 only explicit preview confirmation starts the install job" {
             version_number: "1.2.3",
             filename: "example-1.2.3.jar",
             dependencies,
+            optional_dependencies: [],
             optional_count: 0,
             compat_warning: "",
         }),
@@ -311,6 +321,33 @@ test "IMP-17 only explicit preview confirmation starts the install job" {
     assert s.content_loading
     assert !s.content_confirmed_stopped
     assert s.content_message.contains("confirmed")
+}
+
+test "IMP-17 optional dependencies can be selected and are carried into install" {
+    let s = State {
+        content_directory: "G:/srv",
+        content_confirmed_stopped: true,
+        content_install_preview: .Some(InstallPreview {
+            project_id: "abc",
+            kind: .Plugin,
+            world: "",
+            title: "Example Plugin",
+            version_number: "1.2.3",
+            filename: "example-1.2.3.jar",
+            dependencies: [],
+            optional_dependencies: [DependencyPreview { project_id: "optional-id", slug: "optional", title: "OptionalPlugin" }],
+            optional_count: 1,
+            compat_warning: "",
+        }),
+    }
+    assert handle(mut s, Msg.ToggleOptionalDependency { id: "optional-id" }).is_none()
+    assert s.content_selected_optional_ids.len() == 1
+    assert s.content_selected_optional_ids.contains("optional-id")
+    let job = handle(mut s, Msg.ConfirmInstall)
+    match job {
+        .Some(.Install { optional_ids, .. }) => assert optional_ids.contains("optional-id"),
+        _ => assert false,
+    }
 }
 
 test "IMP-14 download progress is visible and cancel requests are stateful" {

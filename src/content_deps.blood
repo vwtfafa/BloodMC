@@ -169,6 +169,51 @@ pub fn optional_dependency_count(all: [DependencyRef]) -> u64 {
     count
 }
 
+/// Keeps optional dependency identities for preview and user selection.
+pub fn optional_dependency_refs(all: Vec<DependencyRef>) -> Vec<DependencyRef> {
+    let optional: Vec<DependencyRef> = []
+    let seen: Vec<str> = []
+    for dependency in all {
+        if lower(dependency.dependency_type) != "optional" { continue }
+        let project: str = dependency.project_id.clone() ?? ""
+        let version: str = dependency.version_id.clone() ?? ""
+        let key: str = if !project.is_empty() { "p:$project" } else if !version.is_empty() { "v:$version" } else { "" }
+        if key.is_empty() || seen.contains(key) { continue }
+        seen.push(key)
+        optional.push(dependency.clone())
+        if optional.len() >= MAX_DEPENDENCY_PLANS { break }
+    }
+    optional
+}
+
+/// Resolves optional dependency names for preview only; it never downloads files.
+pub fn optional_dependency_previews(
+    refs: Vec<DependencyRef>,
+    installed: [InstalledPlugin],
+    cancel: std.sync.Atomic<bool>,
+) -> Vec<DependencyPreview> needs { std.sys.Process } fails { Fail } {
+    let previews: Vec<DependencyPreview> = []
+    let seen: Vec<str> = []
+    for dependency in optional_dependency_refs(refs) {
+        ensure_not_cancelled(cancel)?
+        let project_id = dependency_project_id(dependency, cancel)?
+        let .Some(id) = project_id else { continue }
+        if seen.contains(id.clone()) || project_id_installed(id.clone(), installed) { continue }
+        let project = try {
+            modrinth_json("$MODRINTH_API/project/$id", "Could not load an optional dependency project")?
+        } catch { Fail { msg } =>
+            fail failure("Optional dependency '$id' could not be loaded: $msg")
+        }
+        let slug: str = json_str(project, "slug") ?? id.clone()
+        let title: str = json_str(project, "title") ?? slug.clone()
+        let need = DependencyNeed { project_id: id.clone(), slug: slug.clone(), title: title.clone() }
+        if dependency_covered(need.clone(), installed) { continue }
+        seen.push(id.clone())
+        previews.push(DependencyPreview { project_id: id, slug, title })
+    }
+    previews
+}
+
 /// Converts resolved missing needs into the display list of the preview.
 pub fn dependency_previews(needs: Vec<DependencyNeed>) -> Vec<DependencyPreview> {
     let previews: Vec<DependencyPreview> = []
