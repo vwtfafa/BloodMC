@@ -51,7 +51,7 @@ Open items, roughly in priority order (see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLA
 
 1. **Download progress/cancel (IMP-14 rest):** content installs and updates now show live byte progress and can stop curl; extend this to Paper downloads and the self-updater.
 2. **Transitive dependency hardening (IMP-17 rest):** optional dependencies are selectable and join the capped dependency graph; verify missing/installed edges and large graphs against real projects.
-3. **MCP depth:** action tools with confirmation gates and runtime lock (IMP-33), loopback Streamable HTTP (IMP-34).
+3. **MCP HTTP transport (IMP-34):** stdio action tools and the shared runtime lock are implemented; add loopback Streamable HTTP with Bearer token and Origin validation.
 4. **UX/IA:** a11y/focus/narrow-window pass (IMP-37 rest).
 5. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, Modrinth icon cache (IMP-38), i18n preparation (IMP-39).
 6. **Tests/maintenance:** filled-state render tests per page (IMP-36 rest), split the large hot files (`view.blood`, `update.blood`, `content.blood`).

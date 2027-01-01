@@ -13,6 +13,12 @@ fixed, safe tool set:
 - `paper.versions`, `paper.builds` - Paper API lookups
 - `content.search` - Modrinth search (alias `plugin_search`)
 - `content.inventory` - installed content of a server (alias `plugin_list`)
+- `server.start`, `server.stop` - confirmed lifecycle actions for registered servers
+- `backup.create` - confirmed ZIP backup for a stopped registered server
+
+Action tools require `"confirm": true`. The stdio and desktop processes share a
+runtime lock; another process cannot start a second UI or MCP runtime. Server
+start/stop and backup creation are constrained to registered server directories.
 
 stdout is reserved for JSON-RPC messages; diagnostics go to stderr. There is no generic shell,
 terminal, or arbitrary process-execution tool.

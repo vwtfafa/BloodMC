@@ -189,92 +189,92 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
         let download_cancel = std.sync.Atomic.new<bool>(false)
         let code: u8 = 0
         scope {
-            let worker = fork { work(dir, temp, java_env, jobs, results, cancel, download_cancel) }
-            code = ui.app.run(
-                "BloodMC",
-                1120.0,
-                720.0,
-                move state,
-                draw,
-                { mut s, move msg, mut cmds =>
-                    match move msg {
-                        .Poll => collect(mut s, jobs, results, mut cmds),
-                        // The delayed quit after the notice frame has been rendered.
-                        .QuitNow => cmds.quit(),
-                        .CancelDownload => {
-                            let _ = handle(mut s, Msg.CancelDownload)
-                            if s.download_cancel_requested {
-                                download_cancel.store(true, std.sync.Ordering.Release)
-                            }
-                        }
-                        .ScheduleTick => {
-                            // IMP-19: drain finished jobs, start one due scheduled backup, then re-arm.
-                            s.schedule_armed = true
-                            collect(mut s, jobs, results, mut cmds)
-                            if !s.quitting {
-                                if !s.schedule_job_inflight {
-                                    match schedule_due_job(s) {
-                                        .Some(job) => {
-                                            s.schedule_job_inflight = true
-                                            submit(mut s, move job, jobs, mut cmds)
-                                        }
-                                        .None => {}
+            let runtime_lock_path = std.path.join(dir, "bloodmc-runtime")
+            match try { std.sys.Fs.try_lock_path(runtime_lock_path)? } catch { _e => Option<std.sys.Fs.Lock>.None } {
+                .Some(runtime_lock) => {
+                    defer std.sys.Fs.Lock.release(move runtime_lock)
+                    let worker = fork { work(dir, temp, java_env, jobs, results, cancel, download_cancel) }
+                    code = ui.app.run(
+                        "BloodMC",
+                        1120.0,
+                        720.0,
+                        move state,
+                        draw,
+                        { mut s, move msg, mut cmds =>
+                            match move msg {
+                                .Poll => collect(mut s, jobs, results, mut cmds),
+                                .QuitNow => cmds.quit(),
+                                .CancelDownload => {
+                                    let _ = handle(mut s, Msg.CancelDownload)
+                                    if s.download_cancel_requested {
+                                        download_cancel.store(true, std.sync.Ordering.Release)
                                     }
                                 }
-                                cmds.after(std.time.millis(30000), Msg.ScheduleTick)
-                            }
-                        }
-                        other => {
-                            // Ignore further input once shutdown is underway.
-                            if !s.quitting {
-                                if !s.schedule_armed {
+                                .ScheduleTick => {
                                     s.schedule_armed = true
-                                    cmds.after(std.time.millis(2000), Msg.ScheduleTick)
+                                    collect(mut s, jobs, results, mut cmds)
+                                    if !s.quitting {
+                                        if !s.schedule_job_inflight {
+                                            match schedule_due_job(s) {
+                                                .Some(job) => {
+                                                    s.schedule_job_inflight = true
+                                                    submit(mut s, move job, jobs, mut cmds)
+                                                }
+                                                .None => {}
+                                            }
+                                        }
+                                        cmds.after(std.time.millis(30000), Msg.ScheduleTick)
+                                    }
                                 }
-                                let palette_was_open = s.palette_open
-                                let next_job = handle(mut s, move other)
-                                // IMP-26: focus the palette search field as soon as the overlay opens.
-                                if !palette_was_open && s.palette_open {
-                                    cmds.focus(palette_input_id())
-                                }
-                                match next_job {
-                                    .Some(job) => submit(mut s, move job, jobs, mut cmds),
-                                    .None => {
-                                        // Poll kick for state-only navigation onto the Console page.
-                                        if s.page == Page.Console
-                                            && !s.console_directory.is_empty()
-                                            && !s.polling
-                                        {
-                                            s.polling = true
-                                            cmds.after(std.time.millis(50), Msg.Poll)
+                                other => {
+                                    if !s.quitting {
+                                        if !s.schedule_armed {
+                                            s.schedule_armed = true
+                                            cmds.after(std.time.millis(2000), Msg.ScheduleTick)
+                                        }
+                                        let palette_was_open = s.palette_open
+                                        let next_job = handle(mut s, move other)
+                                        if !palette_was_open && s.palette_open {
+                                            cmds.focus(palette_input_id())
+                                        }
+                                        match next_job {
+                                            .Some(job) => submit(mut s, move job, jobs, mut cmds),
+                                            .None => {
+                                                if s.page == Page.Console
+                                                    && !s.console_directory.is_empty()
+                                                    && !s.polling
+                                                {
+                                                    s.polling = true
+                                                    cmds.after(std.time.millis(50), Msg.Poll)
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
+                        },
+                    )
+                    cancel.store(true, std.sync.Ordering.Release)
+                    jobs.close()
+                    let waited_ms: u64 = 0
+                    while !worker.is_finished() && waited_ms < 35000 {
+                        let slept = try {
+                            let _ = std.tasks.sleep(std.time.millis(20))?
+                            true
+                        } catch { _e => false }
+                        if !slept { break }
+                        waited_ms += 20
                     }
-                },
-            )
-            // Shutdown sequence: signal cancellation, close the job channel, then
-            // wait a bounded time (~35 s) for the worker to wind down gracefully.
-            cancel.store(true, std.sync.Ordering.Release)
-            jobs.close()
-            let waited_ms: u64 = 0
-            while !worker.is_finished() && waited_ms < 35000 {
-                let slept = try {
-                    let _ = std.tasks.sleep(std.time.millis(20))?
-                    true
-                } catch {
-                    _e => false
+                    if worker.is_finished() {
+                        std.tasks.Task.join_ok(move worker)
+                    } else {
+                        std.tasks.Task.cancel(move worker)
+                    }
                 }
-                if !slept { break }
-                waited_ms += 20
-            }
-            if worker.is_finished() {
-                std.tasks.Task.join_ok(move worker)
-            } else {
-                // Last resort: cancel the worker's task scope so blocking waits wake up.
-                std.tasks.Task.cancel(move worker)
+                .None => {
+                    std.sys.Stdio.eprintln("BloodMC is already running in another process.")
+                    code = 1
+                }
             }
         }
         std.sync.Channel.release(move jobs)

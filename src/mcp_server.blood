@@ -168,6 +168,48 @@ priv fn mcp_directory_schema(description: str) -> std.json.Value {
     schema.finish()
 }
 
+priv fn mcp_confirm_directory_schema(description: str) -> std.json.Value {
+    let properties = mcp_object()
+    properties.push("directory", mcp_string_prop(description))
+    let confirm = mcp_object()
+    confirm.push("type", mcp_s("boolean"))
+    confirm.push("description", mcp_s("Must be true to confirm this disruptive action."))
+    properties.push("confirm", confirm.finish())
+
+    let required: Vec<str> = []
+    required.push("directory")
+    required.push("confirm")
+    let schema = mcp_object()
+    schema.push("type", mcp_s("object"))
+    schema.push("properties", properties.finish())
+    schema.push("required", mcp_str_array(required))
+    schema.push("additionalProperties", mcp_bool(false))
+    schema.finish()
+}
+
+priv fn mcp_backup_create_schema() -> std.json.Value {
+    let properties = mcp_object()
+    properties.push("directory", mcp_string_prop("Absolute path to a registered server folder."))
+    let confirm = mcp_object()
+    confirm.push("type", mcp_s("boolean"))
+    confirm.push("description", mcp_s("Must be true to confirm backup creation."))
+    properties.push("confirm", confirm.finish())
+    properties.push("label", mcp_string_prop("Optional short backup label."))
+    let slim = mcp_object()
+    slim.push("type", mcp_s("boolean"))
+    slim.push("description", mcp_s("Use the slim backup profile (default false)."))
+    properties.push("slim", slim.finish())
+    let required: Vec<str> = []
+    required.push("directory")
+    required.push("confirm")
+    let schema = mcp_object()
+    schema.push("type", mcp_s("object"))
+    schema.push("properties", properties.finish())
+    schema.push("required", mcp_str_array(required))
+    schema.push("additionalProperties", mcp_bool(false))
+    schema.finish()
+}
+
 priv fn mcp_version_schema() -> std.json.Value {
     let properties = mcp_object()
     properties.push("version", mcp_string_prop("Minecraft version, for example \"1.21.4\"."))
@@ -255,6 +297,21 @@ priv fn mcp_tools_list_result() -> std.json.Value {
         "List installed plugins and datapacks found in a server directory, both BloodMC-managed and unmanaged files. Read-only.",
         mcp_directory_schema("Absolute path to the server folder whose plugins/datapacks should be listed."),
     ))
+    tools.push(mcp_tool_descriptor(
+        "server.start",
+        "Start a registered server under BloodMC. Disruptive; requires confirm=true.",
+        mcp_confirm_directory_schema("Absolute path to a registered server folder."),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "server.stop",
+        "Stop a server launched by BloodMC. Disruptive; requires confirm=true.",
+        mcp_confirm_directory_schema("Absolute path to a registered server folder."),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "backup.create",
+        "Create a ZIP backup for a stopped registered server. Disruptive; requires confirm=true.",
+        mcp_backup_create_schema(),
+    ))
 
     // Compatibility aliases for the snake_case names in docs/MCP_TOOLS.md (the 0.1 plan).
     tools.push(mcp_tool_descriptor(
@@ -336,10 +393,13 @@ priv fn mcp_tool_known(name: str) -> bool {
     canonical == "server.list"
         || canonical == "server.register"
         || canonical == "server.scan"
+        || canonical == "server.start"
+        || canonical == "server.stop"
         || canonical == "paper.versions"
         || canonical == "paper.builds"
         || canonical == "content.search"
         || canonical == "content.inventory"
+        || canonical == "backup.create"
 }
 
 // ---------------------------------------------------------------------------
@@ -503,11 +563,84 @@ priv fn mcp_tool_content_inventory(directory: str) -> str needs { std.sys.Fs } f
     mcp_encode(result.finish())
 }
 
+priv fn mcp_require_confirm(arguments: std.json.Value) fails { Fail } {
+    let confirmed = match arguments.get_view("confirm") {
+        .Some(value) => value.as_bool() ?? false,
+        .None => false,
+    }
+    if !confirmed {
+        fail failure("This action requires explicit confirmation: set \"confirm\": true.")
+    }
+}
+
+priv fn mcp_registered_profile(directory: str) -> ServerProfile needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Fail } {
+    let registry = load_registry_file(std.path.join(data_dir(), "servers.json"))?
+    let wanted = canonical_existing_key(directory)
+    for profile in registry.servers {
+        if canonical_existing_key(profile.directory) == wanted {
+            return profile.clone()
+        }
+    }
+    fail failure("The server directory is not registered in BloodMC.")
+}
+
+priv fn mcp_action_server_start(mut manager: ServerManager, directory: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Fail } {
+    let profile = mcp_registered_profile(directory)?
+    let metadata = scan_server_cached(profile.directory.clone(), data_dir(), false)?
+    let .Some(jar) = metadata.jar_name else {
+        fail failure("Could not detect the server JAR. Scan/import the server first.")
+    }
+    let settings = load_settings(data_dir())
+    let java_env = JavaEnv {
+        java_home: std.sys.Env.var("JAVA_HOME") ?? "",
+        path_env: std.sys.Env.var("PATH") ?? "",
+        local_appdata: std.sys.Env.var("LOCALAPPDATA") ?? "",
+    }
+    let (runtime, java_error) = resolve_java(java_env, settings.java_exe_override.clone())
+    let .Some(runtime) = runtime else {
+        fail failure(if java_error.is_empty() { "No Java runtime found." } else { java_error })
+    }
+    let args = build_java_args(settings.memory_mb, settings.extra_jvm_args.clone(), jar.clone(), settings.aikar_flags)?
+    let pid = start_server(mut manager, profile.directory.clone(), jar, runtime.path.clone(), args.view_of())?
+    let result = mcp_object()
+    result.push("started", mcp_bool(true))
+    result.push("directory", mcp_s(profile.directory))
+    result.push("pid", mcp_u64(pid.to_u64()))
+    mcp_encode(result.finish())
+}
+
+priv fn mcp_action_server_stop(mut manager: ServerManager, directory: str, force: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Fail } {
+    let profile = mcp_registered_profile(directory)?
+    let settings = load_settings(data_dir())
+    stop_server(mut manager, profile.directory.clone(), force, settings.stop_timeout_s)?
+    let result = mcp_object()
+    result.push("stopped", mcp_bool(true))
+    result.push("directory", mcp_s(profile.directory))
+    result.push("force", mcp_bool(force))
+    mcp_encode(result.finish())
+}
+
+priv fn mcp_action_backup_create(mut manager: ServerManager, directory: str, label: str, slim: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Fail } {
+    let profile = mcp_registered_profile(directory)?
+    ensure_server_not_live(mut manager, profile.directory.clone())?
+    let data_directory = data_dir()
+    let folder = std.path.join(backups_root(data_directory), backup_folder_name(profile.id, profile.name.clone()))
+    let cancel = std.sync.Atomic.new<bool>(false)
+    let backup = create_backup(profile.directory.clone(), folder, label, BackupProfile { slim }, cancel)?
+    let result = mcp_object()
+    result.push("created", mcp_bool(true))
+    result.push("directory", mcp_s(profile.directory))
+    result.push("file_name", mcp_s(backup.file_name))
+    result.push("path", mcp_s(backup.path))
+    result.push("size", mcp_u64(backup.size))
+    mcp_encode(result.finish())
+}
+
 // ---------------------------------------------------------------------------
 // Fixed dispatch: tool name -> one safe action. No dynamic evaluation.
 // ---------------------------------------------------------------------------
 
-priv fn mcp_dispatch(name: str, arguments: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Fail } {
+priv fn mcp_dispatch(mut manager: ServerManager, name: str, arguments: std.json.Value) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Fail } {
     let canonical = mcp_canonical_name(name)
 
     if canonical == "server.list" {
@@ -523,6 +656,22 @@ priv fn mcp_dispatch(name: str, arguments: std.json.Value) -> str needs { std.sy
     if canonical == "server.scan" {
         let directory = mcp_require_string(arguments, "directory")?
         let text = mcp_tool_server_scan(directory)?
+        return text
+    }
+    if canonical == "server.start" {
+        mcp_require_confirm(arguments)?
+        let directory = mcp_require_string(arguments, "directory")?
+        let text = mcp_action_server_start(mut manager, directory)?
+        return text
+    }
+    if canonical == "server.stop" {
+        mcp_require_confirm(arguments)?
+        let directory = mcp_require_string(arguments, "directory")?
+        let force = match arguments.get_view("force") {
+            .Some(value) => value.as_bool() ?? false,
+            .None => false,
+        }
+        let text = mcp_action_server_stop(mut manager, directory, force)?
         return text
     }
     if canonical == "paper.versions" {
@@ -546,14 +695,25 @@ priv fn mcp_dispatch(name: str, arguments: std.json.Value) -> str needs { std.sy
         let text = mcp_tool_content_inventory(directory)?
         return text
     }
+    if canonical == "backup.create" {
+        mcp_require_confirm(arguments)?
+        let directory = mcp_require_string(arguments, "directory")?
+        let label = json_str(arguments, "label") ?? ""
+        let slim = match arguments.get_view("slim") {
+            .Some(value) => value.as_bool() ?? false,
+            .None => false,
+        }
+        let text = mcp_action_backup_create(mut manager, directory, label, slim)?
+        return text
+    }
 
     fail failure("Unknown tool: $name")
 }
 
 /// Runs a known tool and converts expected failures into an MCP isError result.
-priv fn mcp_handle_tool_call(name: str, arguments: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+priv fn mcp_handle_tool_call(mut manager: ServerManager, name: str, arguments: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     try {
-        let text = mcp_dispatch(name, arguments)?
+        let text = mcp_dispatch(mut manager, name, arguments)?
         mcp_tool_result(text, false)
     } catch {
         Fail { msg } => mcp_tool_result("$msg", true)
@@ -566,7 +726,7 @@ priv fn mcp_handle_tool_call(name: str, arguments: std.json.Value) -> std.json.V
 // failure is handled closer to the tool, so the stdio loop can never die on one message.
 // ---------------------------------------------------------------------------
 
-priv fn mcp_process_line(line: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Fail } {
+priv fn mcp_process_line(mut manager: ServerManager, line: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Fail } {
     let request = try {
         std.json.Value.parse(line)?
     } catch {
@@ -624,7 +784,7 @@ priv fn mcp_process_line(line: str) -> Option<str> needs { std.sys.Fs, std.sys.P
             .None => mcp_object().finish(),
         }
 
-        let tool_result = mcp_handle_tool_call(tool_name, arguments)
+        let tool_result = mcp_handle_tool_call(mut manager, tool_name, arguments)
         return .Some(mcp_encode(mcp_result_envelope(id, tool_result)))
     }
 
@@ -633,9 +793,9 @@ priv fn mcp_process_line(line: str) -> Option<str> needs { std.sys.Fs, std.sys.P
 
 /// Last-resort guard: turns any failure escaping the router into a JSON-RPC internal error
 /// instead of killing the connection.
-priv fn mcp_process_line_guarded(line: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+priv fn mcp_process_line_guarded(mut manager: ServerManager, line: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     try {
-        mcp_process_line(line)?
+        mcp_process_line(mut manager, line)?
     } catch {
         Fail { msg } => .Some(mcp_encode(mcp_error_envelope(mcp_null(), MCP_ERR_INTERNAL, "Internal error: $msg")))
     }
@@ -669,6 +829,19 @@ pub fn run_stdio() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std
     std.sys.Stdio.eprintln("[bloodmc-mcp] stdio JSON-RPC server ready (protocol 2024-11-05)")
 
     let pending = std.bytes.Bytes.with_capacity(8192)
+    let data_directory = data_dir()
+    try { std.sys.Fs.make_dir_all(data_directory.clone())? } catch { _e => {} }
+    let runtime_lock_path = std.path.join(data_directory, "bloodmc-runtime")
+    let runtime_lock = match try { std.sys.Fs.try_lock_path(runtime_lock_path)? } catch { _e => Option<std.sys.Fs.Lock>.None } {
+        .Some(lock) => lock,
+        .None => {
+            std.sys.Stdio.eprintln("[bloodmc-mcp] BloodMC runtime is already active; refusing to start.")
+            return 1
+        }
+    }
+    defer std.sys.Fs.Lock.release(move runtime_lock)
+    let manager = manager_new()
+    defer shutdown_all(move manager)
 
     loop {
         let chunk = std.bytes.Bytes.with_capacity(8192)
@@ -689,7 +862,7 @@ pub fn run_stdio() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std
                 let tail = std.text.from_utf8_lossy(pending.view_of())
                 let trimmed = tail.trim()
                 if !trimmed.is_empty() {
-                    match mcp_process_line_guarded(trimmed) {
+                    match mcp_process_line_guarded(mut manager, trimmed) {
                         .Some(response) => {
                             if !mcp_emit_line(response) {
                                 return 0
@@ -719,7 +892,7 @@ pub fn run_stdio() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std
                 continue
             }
 
-            match mcp_process_line_guarded(line) {
+            match mcp_process_line_guarded(mut manager, line) {
                 .Some(response) => {
                     if !mcp_emit_line(response) {
                         std.sys.Stdio.eprintln("[bloodmc-mcp] stdout unavailable; exiting")

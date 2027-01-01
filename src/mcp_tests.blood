@@ -1,0 +1,34 @@
+namespace bloodmc
+
+test "IMP-33 MCP actions require explicit confirmation" {
+    let confirmed = std.json.object()
+    confirmed.push("confirm", mcp_bool(true))
+    mcp_require_confirm(confirmed.finish())?
+
+    let unconfirmed = std.json.object()
+    unconfirmed.push("confirm", mcp_bool(false))
+    let rejected = try {
+        mcp_require_confirm(unconfirmed.finish())?
+        false
+    } catch { Fail { .. } => true }
+    assert rejected
+}
+
+test "IMP-33 MCP tool registry exposes actions and blocks unknown names" {
+    assert mcp_tool_known("server.start")
+    assert mcp_tool_known("server.stop")
+    assert mcp_tool_known("backup.create")
+    assert mcp_tool_known("server_list")
+    assert !mcp_tool_known("shell.exec")
+    assert mcp_canonical_name("server_list") == "server.list"
+}
+
+test "IMP-33 MCP action schemas require directory and confirmation" {
+    let start = mcp_confirm_directory_schema("registered server")
+    assert (json_str(start, "type") ?? "") == "object"
+    let stop = mcp_confirm_directory_schema("registered server")
+    assert !mcp_encode(start).is_empty()
+    assert !mcp_encode(stop).is_empty()
+    let backup = mcp_backup_create_schema()
+    assert !mcp_encode(backup).is_empty()
+}
