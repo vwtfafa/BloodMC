@@ -22,7 +22,7 @@ body:
     attributes:
       label: Environment
       description: Operating system and `blood --version`.
-      placeholder: Windows 11 24H2, blood 0.0.28
+      placeholder: Windows 11 24H2, blood 0.0.30
     validations:
       required: true
 

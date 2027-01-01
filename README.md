@@ -1,6 +1,6 @@
 # BloodMC
 
-A local-first Minecraft Paper server manager written 100% in **Blood** (0.0.28).
+A local-first Minecraft Paper server manager written 100% in **Blood** (0.0.30).
 
 > Blood is pre-alpha and its Windows target is experimental.
 

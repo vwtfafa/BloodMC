@@ -1,6 +1,6 @@
 # Roadmap
 
-BloodMC is a local-first Paper server manager. Since **0.2** the whole application is written in **Blood** (toolchain **0.0.28**): the window and a single background worker live in one process and communicate over in-process channels. There is **no separate backend process and no legacy backend JSON-RPC anymore** — the 0.1 Rust/GPUI desktop + Blood JSON-RPC backend were removed in the 0.2 rewrite (the only JSON-RPC left is the fixed stdio MCP transport). See [ARCHITECTURE.md](ARCHITECTURE.md).
+BloodMC is a local-first Paper server manager. Since **0.2** the whole application is written in **Blood** (toolchain **0.0.30**): the window and a single background worker live in one process and communicate over in-process channels. There is **no separate backend process and no legacy backend JSON-RPC anymore** — the 0.1 Rust/GPUI desktop + Blood JSON-RPC backend were removed in the 0.2 rewrite (the only JSON-RPC left is the fixed stdio MCP transport). See [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Current status — 0.2 Blood rewrite (2026-12-31, HEAD `be6bca7`)
 
@@ -23,7 +23,7 @@ BloodMC is a local-first Paper server manager. Since **0.2** the whole applicati
 ### Fixed on `fix/startup-poll-blood-028` (PR #12)
 
 - **App stuck on “Connecting…” / Backend offline:** the old startup set `polling=true` but never scheduled the first `Msg.Poll`, so worker results were never collected. The registry is now loaded synchronously before `ui.app.run`; the poll chain starts with the first real job. Verified with a screenshot of the CI-built exe showing **Connected · ready** and the registered server.
-- Blood toolchain, `package.lock`, CI action and Windows archive pinned/verified to **0.0.28**.
+- Blood toolchain, `package.lock`, CI action and Windows archive pinned/verified to **0.0.30**.
 - **Re-scan registered servers** from their profile card (`Scan & detect metadata`); EULA and Paper-update actions are reachable after a restart without the “directory already registered” import workaround (old audit K-1). The metadata panel renders inside the matching server card and is covered by the navigation/render test.
 - Modrinth search sends `project_type:plugin|datapack` facets (M-4).
 - Content async results carry their server directory; late answers for a switched-away server are discarded, and switching servers during a content job is blocked (M-1).

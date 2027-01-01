@@ -1,7 +1,7 @@
 Package {
     name: "bloodmc"
     version: "0.2.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     src: "src"
     entry: "bloodmc.main"
     deps: [

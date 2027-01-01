@@ -1,6 +1,6 @@
 # Contributing to BloodMC
 
-BloodMC is a local-first Minecraft Paper server manager written 100% in **Blood** (toolchain **0.0.28**). It is a single program with a background worker — no separate backend process, database, or cloud service.
+BloodMC is a local-first Minecraft Paper server manager written 100% in **Blood** (toolchain **0.0.30**). It is a single program with a background worker — no separate backend process, database, or cloud service.
 
 Bug reports, fixes, documentation improvements, and website changes are all welcome. For larger features or UI changes, please open an issue first so the design can be agreed on before you spend time on a PR.
 
@@ -32,7 +32,7 @@ These rules keep review manageable:
 
 Prerequisites:
 
-- **Blood 0.0.28** — see the [Blood repository](https://github.com/anomalyco/blood).
+- **Blood 0.0.30** — see the [Blood repository](https://github.com/anomalyco/blood).
 - **Windows** (primary target): the Blood Windows archive. No additional toolchain is needed beyond what Blood ships.
 - **Linux**: clang 19+, `lld`, wgpu-native v29, and the Wayland/XCB, FreeType, HarfBuzz, and Fontconfig development packages (for the `ui` package).
 - `curl` at runtime (included in Windows 10 and later).
