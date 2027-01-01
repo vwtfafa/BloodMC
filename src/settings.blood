@@ -10,6 +10,17 @@ pub const DEFAULT_MEMORY_MB: u64 = 2048
 pub const DEFAULT_STOP_TIMEOUT_S: u64 = 60
 pub const DEFAULT_BACKUP_KEEP: u64 = 10
 
+@derive(std.Json)
+pub struct BackupScheduleSetting {
+    pub server_id: u64
+    pub enabled: bool
+    pub interval: str
+    pub keep_last: u64
+    pub last_run_unix: i64
+    pub skip_when_running: bool
+    pub last_error: str
+}
+
 pub struct AppSettings {
     pub java_exe_override: Option<str> = .None
     pub memory_mb: u64 = DEFAULT_MEMORY_MB
@@ -17,6 +28,7 @@ pub struct AppSettings {
     pub stop_timeout_s: u64 = DEFAULT_STOP_TIMEOUT_S
     pub backup_keep: u64 = DEFAULT_BACKUP_KEEP
     pub extra_jvm_args: str = ""
+    pub backup_schedules: Vec<BackupScheduleSetting> = []
 }
 
 /// Mirrors [[AppSettings]] for JSON output (all fields required in the file).
@@ -29,6 +41,7 @@ priv struct SettingsFile {
     pub stop_timeout_s: u64
     pub backup_keep: u64
     pub extra_jvm_args: str
+    pub backup_schedules: Vec<BackupScheduleSetting>
 }
 
 pub fn settings_path(dir: str) -> str {
@@ -122,6 +135,38 @@ pub fn parse_settings(value: std.json.Value) -> AppSettings {
     }
 
     let extra_jvm_args = json_str(value, "extra_jvm_args") ?? ""
+    let backup_schedules: Vec<BackupScheduleSetting> = []
+    if value.get_view("backup_schedules") is .Some(items) && items.is_array() {
+        for i in 0..items.len() {
+            let .Some(item) = items.at_view(i) else { continue }
+            let .Some(server_id) = json_u64(item, "server_id") else { continue }
+            let raw_interval = json_str(item, "interval") ?? "disabled"
+            let interval = schedule_interval_name(parse_schedule_interval(raw_interval))
+            let raw_keep = json_u64(item, "keep_last") ?? DEFAULT_BACKUP_KEEP
+            let keep_last = if raw_keep == 0 || raw_keep > 1000 { DEFAULT_BACKUP_KEEP } else { raw_keep }
+            let enabled = match item.get_view("enabled") {
+                .Some(flag) => flag.as_bool() ?? false,
+                .None => false,
+            }
+            let skip_when_running = match item.get_view("skip_when_running") {
+                .Some(flag) => flag.as_bool() ?? true,
+                .None => true,
+            }
+            let last_run_unix = match item.get_view("last_run_unix") {
+                .Some(stamp) => stamp.as_i64() ?? 0,
+                .None => 0,
+            }
+            backup_schedules.push(BackupScheduleSetting {
+                server_id,
+                enabled,
+                interval,
+                keep_last,
+                last_run_unix,
+                skip_when_running,
+                last_error: json_str(item, "last_error") ?? "",
+            })
+        }
+    }
 
     AppSettings {
         java_exe_override,
@@ -130,6 +175,61 @@ pub fn parse_settings(value: std.json.Value) -> AppSettings {
         stop_timeout_s,
         backup_keep,
         extra_jvm_args,
+        backup_schedules,
+    }
+}
+
+pub fn backup_schedule_for(settings: AppSettings, server_id: u64) -> BackupScheduleSetting {
+    for schedule in settings.backup_schedules {
+        if schedule.server_id == server_id { return schedule.clone() }
+    }
+    BackupScheduleSetting {
+        server_id,
+        enabled: false,
+        interval: "disabled",
+        keep_last: DEFAULT_BACKUP_KEEP,
+        last_run_unix: 0,
+        skip_when_running: true,
+        last_error: "",
+    }
+}
+
+pub fn upsert_backup_schedule(move settings: AppSettings, schedule: BackupScheduleSetting) -> AppSettings {
+    for i in 0..settings.backup_schedules.len() {
+        if settings.backup_schedules[i].server_id == schedule.server_id {
+            let item = schedule.clone()
+            item.last_run_unix = settings.backup_schedules[i].last_run_unix
+            item.last_error = settings.backup_schedules[i].last_error.clone()
+            settings.backup_schedules[i] = item
+            return settings
+        }
+    }
+    settings.backup_schedules.push(schedule.clone())
+    settings
+}
+
+/// Preserve scheduler-owned timestamps/errors when the UI saves unrelated settings.
+priv fn merge_schedule_runtime(settings: AppSettings, current: AppSettings) -> AppSettings {
+    let merged: Vec<BackupScheduleSetting> = []
+    for schedule in settings.backup_schedules {
+        let item = schedule.clone()
+        for existing in current.backup_schedules {
+            if item.server_id == existing.server_id {
+                item.last_run_unix = existing.last_run_unix
+                item.last_error = existing.last_error.clone()
+                break
+            }
+        }
+        merged.push(item)
+    }
+    AppSettings {
+        java_exe_override: settings.java_exe_override.clone(),
+        memory_mb: settings.memory_mb,
+        aikar_flags: settings.aikar_flags,
+        stop_timeout_s: settings.stop_timeout_s,
+        backup_keep: settings.backup_keep,
+        extra_jvm_args: settings.extra_jvm_args.clone(),
+        backup_schedules: merged,
     }
 }
 
@@ -157,6 +257,7 @@ pub fn encode_settings(settings: AppSettings) -> str {
         stop_timeout_s,
         backup_keep,
         extra_jvm_args: settings.extra_jvm_args.clone(),
+        backup_schedules: settings.backup_schedules.clone(),
     }
     std.json.encode_pretty<SettingsFile>(file)
 }
@@ -174,5 +275,46 @@ pub fn save_settings(dir: str, settings: AppSettings) needs { std.sys.Fs } fails
     } catch {
         e => fail failure("Could not create the data folder: $e")
     }
-    atomic_write_text(settings_path(dir), encode_settings(settings))?
+    let current = load_settings(dir)
+    let merged = merge_schedule_runtime(settings, current)
+    atomic_write_text(settings_path(dir), encode_settings(merged))?
+}
+
+pub fn save_backup_schedule(dir: str, schedule: BackupScheduleSetting) needs { std.sys.Fs } fails { Fail } {
+    let current = load_settings(dir)
+    let next = upsert_backup_schedule(move current, schedule)
+    save_settings(dir, next)?
+}
+
+/// Updates scheduler-owned fields without replacing user-selected schedule settings.
+pub fn update_backup_schedule_runtime(
+    dir: str,
+    server_id: u64,
+    last_run_unix: i64,
+    last_error: str,
+) needs { std.sys.Fs } fails { Fail } {
+    let settings = load_settings(dir)
+    let schedule = backup_schedule_for(settings.clone(), server_id)
+    let next = BackupScheduleSetting {
+        server_id,
+        enabled: schedule.enabled,
+        interval: schedule.interval.clone(),
+        keep_last: schedule.keep_last,
+        last_run_unix,
+        skip_when_running: schedule.skip_when_running,
+        last_error: last_error.clone(),
+    }
+    let updated = replace_backup_schedule_runtime(move settings, next)
+    save_settings(dir, updated)?
+}
+
+priv fn replace_backup_schedule_runtime(move settings: AppSettings, schedule: BackupScheduleSetting) -> AppSettings {
+    for i in 0..settings.backup_schedules.len() {
+        if settings.backup_schedules[i].server_id == schedule.server_id {
+            settings.backup_schedules[i] = schedule.clone()
+            return settings
+        }
+    }
+    settings.backup_schedules.push(schedule.clone())
+    settings
 }

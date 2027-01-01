@@ -20,9 +20,14 @@ namespace bloodmc
 const ZIP_ENTRY_LIMIT: u64 = 200_000
 const ZIP_BYTE_LIMIT: u64 = 16_000_000_000
 
-/// Warn before starting a very large archive (the zip package keeps the
-/// uncompressed input and output in memory, so peak use is roughly 2x).
-pub const BACKUP_RAM_WARN_BYTES: u64 = 4_294_967_296
+/// The ZIP package keeps input and output in memory; cap raw input before
+/// allocating the archive so peak backup memory stays near 2 GiB.
+pub const BACKUP_MAX_INPUT_BYTES: u64 = 1_073_741_824
+pub const BACKUP_RAM_WARN_BYTES: u64 = BACKUP_MAX_INPUT_BYTES
+
+pub fn backup_input_size_error() -> str {
+    "The in-memory ZIP writer is limited to ${backup_size_label(BACKUP_MAX_INPUT_BYTES)} of input to prevent excessive memory use. Choose Standard or reduce the server folder."
+}
 
 /// Which files a backup includes: `slim` skips regenerable server folders
 /// (`libraries`, `cache`, `versions`, `.paper`, old compressed logs).
@@ -453,7 +458,20 @@ pub fn create_backup(
     let files: Vec<BackupFile> = []
     collect_backup_files(root, "", root_key, backup_key, target_key, profile.slim, mut files, cancel)?
 
+    let planned_bytes: u64 = 0
+    for i in 0..files.len() {
+        ensure_not_cancelled(cancel)?
+        let .Some(stat) = backup_stat(files[i].abs.clone()) else {
+            fail failure("Could not inspect '${files[i].rel}' while preparing the backup.")
+        }
+        if stat.len > BACKUP_MAX_INPUT_BYTES - planned_bytes {
+            fail failure(backup_input_size_error())
+        }
+        planned_bytes += stat.len
+    }
+
     let archive = zip.Archive.new()
+    let actual_bytes: u64 = 0
     for item in files {
         // Cancellation is cooperative between files/chunks; nothing is written to disk yet.
         ensure_not_cancelled(cancel)?
@@ -462,6 +480,10 @@ pub fn create_backup(
         } catch {
             e => fail failure("Could not read '${item.rel}' while preparing the backup: $e")
         }
+        if data.len() > BACKUP_MAX_INPUT_BYTES - actual_bytes {
+            fail failure(backup_input_size_error())
+        }
+        actual_bytes += data.len()
         let method = zip_method_for(item.rel)
         try {
             archive.put(item.rel, data.view_of(), method)?

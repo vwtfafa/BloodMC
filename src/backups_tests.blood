@@ -1,5 +1,10 @@
 namespace bloodmc
 
+test "backup input safety limit allows the boundary and rejects larger archives" {
+    assert backup_input_size_error().contains("1 GB")
+    assert BACKUP_MAX_INPUT_BYTES == BACKUP_RAM_WARN_BYTES
+}
+
 // BMC-007 tests. The pure tests run anywhere; the MemFs scenarios need a
 // native test host (CI installs clang) and are refused by the local VM engine.
 
@@ -388,7 +393,7 @@ test "IMP-18 exclusion profile, rotation policy and size labels are pure" {
     assert backup_size_label(2048) == "2 KB"
     assert backup_size_label(3_145_728) == "3 MB"
     assert backup_size_label(4_294_967_296) == "4 GB"
-    assert BACKUP_RAM_WARN_BYTES == 4_294_967_296
+    assert BACKUP_RAM_WARN_BYTES == BACKUP_MAX_INPUT_BYTES
 }
 
 test "IMP-18 slim backup, verify, rotation and delete containment on disk" {

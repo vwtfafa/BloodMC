@@ -11,6 +11,28 @@ pub enum ScheduleInterval {
     Weekly
 }
 
+pub fn schedule_interval_name(interval: ScheduleInterval) -> str {
+    match interval {
+        .Disabled => "disabled",
+        .Hourly => "hourly",
+        .Every6Hours => "every_6_hours",
+        .Every12Hours => "every_12_hours",
+        .Daily => "daily",
+        .Weekly => "weekly",
+    }
+}
+
+pub fn parse_schedule_interval(value: str) -> ScheduleInterval {
+    match lower(value.trim()) {
+        "hourly" => .Hourly,
+        "every_6_hours" => .Every6Hours,
+        "every_12_hours" => .Every12Hours,
+        "daily" => .Daily,
+        "weekly" => .Weekly,
+        _ => .Disabled,
+    }
+}
+
 pub struct BackupSchedule {
     pub enabled: bool
     pub interval: ScheduleInterval
