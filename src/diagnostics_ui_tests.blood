@@ -1,0 +1,115 @@
+namespace bloodmc
+
+// IMP-30 diagnostics bundle handler tests. Effect-free for `blood test --engine vm`.
+
+test "IMP-30 settings navigation preselects the first server for diagnostics" {
+    let s = State {}
+    s.servers.push(ServerProfile { id: 1, name: "Survival", directory: "G:/srv/survival" })
+    let job = handle(mut s, Msg.Nav { page: Page.Settings })
+    match job {
+        .Some(.DetectJava) => {}
+        _ => assert false
+    }
+    assert s.diagnostics_server_id == .Some(1)
+    assert s.diagnostics_server_name == "Survival"
+    assert s.diagnostics_directory == "G:/srv/survival"
+    assert s.diagnostics_path.is_empty()
+}
+
+test "IMP-30 diagnostics build validates selection and runs once" {
+    let s = State {}
+    let missing = handle(mut s, Msg.BuildDiagnostics)
+    assert missing.is_none()
+    assert s.diagnostics_message.contains("Select a server")
+
+    let picked = handle(mut s, Msg.SelectDiagnosticsServer {
+        server_id: 7,
+        name: "Creative",
+        directory: "G:/srv/creative",
+    })
+    assert picked.is_none()
+    assert s.diagnostics_server_id == .Some(7)
+    assert s.diagnostics_directory == "G:/srv/creative"
+
+    let job = handle(mut s, Msg.BuildDiagnostics)
+    match job {
+        .Some(.BuildDiagnostics { server_id, server_name, directory }) => {
+            assert server_id == 7
+            assert server_name == "Creative"
+            assert directory == "G:/srv/creative"
+        }
+        _ => assert false
+    }
+    assert s.diagnostics_loading
+    let duplicate = handle(mut s, Msg.BuildDiagnostics)
+    assert duplicate.is_none()
+    let blocked = handle(mut s, Msg.SelectDiagnosticsServer {
+        server_id: 8,
+        name: "Other",
+        directory: "G:/srv/other",
+    })
+    assert blocked.is_none()
+    assert s.diagnostics_server_id == .Some(7)
+}
+
+test "IMP-30 diagnostics result, reveal and error states update the UI" {
+    let s = State {}
+    s.servers.push(ServerProfile { id: 1, name: "Survival", directory: "G:/srv/survival" })
+    handle(mut s, Msg.SelectDiagnosticsServer { server_id: 1, name: "Survival", directory: "G:/srv/survival" })
+    handle(mut s, Msg.BuildDiagnostics)
+    apply(mut s, Done.DiagnosticsBuilt {
+        server_id: 1,
+        path: "C:/BloodMC/diagnostics/diagnostics-1-1735689600.zip",
+        size: 48_211,
+        error: "",
+    })
+    assert !s.diagnostics_loading
+    assert s.diagnostics_path == "C:/BloodMC/diagnostics/diagnostics-1-1735689600.zip"
+    assert s.diagnostics_size == 48_211
+    assert s.diagnostics_message.contains("Support bundle created")
+
+    let reveal = handle(mut s, Msg.RevealDiagnostics)
+    match reveal {
+        .Some(.RevealDiagnostics { path }) => {
+            assert path == "C:/BloodMC/diagnostics/diagnostics-1-1735689600.zip"
+        }
+        _ => assert false,
+    }
+    apply(mut s, Done.DiagnosticsRevealed { error: "" })
+    assert s.diagnostics_message.contains("Revealed")
+
+    handle(mut s, Msg.BuildDiagnostics)
+    apply(mut s, Done.DiagnosticsBuilt {
+        server_id: 1,
+        path: "",
+        size: 0,
+        error: "disk full",
+    })
+    assert !s.diagnostics_loading
+    assert s.diagnostics_path.is_empty()
+    assert s.diagnostics_size == 0
+    assert s.diagnostics_message.contains("disk full")
+}
+
+test "IMP-30 stale diagnostics result does not overwrite another server" {
+    let s = State {}
+    s.diagnostics_server_id = .Some(2)
+    s.diagnostics_server_name = "Creative"
+    s.diagnostics_directory = "G:/srv/creative"
+    s.diagnostics_loading = true
+    apply(mut s, Done.DiagnosticsBuilt {
+        server_id: 1,
+        path: "C:/BloodMC/diagnostics/diagnostics-1-123.zip",
+        size: 1234,
+        error: "",
+    })
+    assert !s.diagnostics_loading
+    assert s.diagnostics_path.is_empty()
+    assert s.diagnostics_size == 0
+}
+
+test "IMP-30 diagnostics archive names are stable and unique" {
+    assert diagnostics_archive_name(1, 1735689600) == "diagnostics-1-1735689600.zip"
+    assert diagnostics_archive_name(42, 1735689700) == "diagnostics-42-1735689700.zip"
+    assert diagnostics_archive_name(1, 1735689600) != diagnostics_archive_name(1, 1735689601)
+}

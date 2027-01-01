@@ -87,6 +87,12 @@ priv fn populated_test_state() -> State {
         players_server_name: "Survival",
         players_directory: "G:\\Minecraft\\Survival",
         players_message: "Loaded 1 operator(s), 1 whitelist entry(ies), 1 ban(s).",
+        diagnostics_server_id: .Some(1),
+        diagnostics_server_name: "Survival",
+        diagnostics_directory: "G:\\Minecraft\\Survival",
+        diagnostics_path: "C:\\BloodMC\\diagnostics\\diagnostics-1-1735689600.zip",
+        diagnostics_size: 48_211,
+        diagnostics_message: "Support bundle created (47 KB). Passwords and tokens are redacted.",
     }
 
     s.servers.push(ServerProfile { id: 1, name: "Survival", directory: "G:\\Minecraft\\Survival" })
@@ -224,6 +230,7 @@ test "populated state renders each page" {
     assert s.backups.len() == 2
     assert s.java_major == 21
     assert s.dashboard is .Some(summary) && summary.items.len() == 4
+    assert !s.diagnostics_path.is_empty()
 }
 
 test "IMP-21 players page renders all three access lists" {

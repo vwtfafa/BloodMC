@@ -2,6 +2,106 @@ namespace bloodmc
 
 // ---- Settings -------------------------------------------------------------
 
+// ---- Diagnostics support bundle (IMP-30) -----------------------------------
+
+priv fn diagnostics_card(s: State, mut v: ui.View<Msg>) {
+    let panel = panel_style(mut v)
+    let item = item_style(mut v)
+    v.col("diagnostics", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
+                label_semi(mut v, "title", "Diagnostics & support bundle", C_TEXT, 17.0)
+                label(
+                    mut v,
+                    "intro",
+                    "Creates a bounded ZIP with a redacted report, server.properties and latest.log tail in the BloodMC data folder.",
+                    C_MUTED,
+                    12.5,
+                )
+            }
+            if s.diagnostics_loading {
+                badge(mut v, "state", "Building.", C_WARN, C_WARN_SOFT, C_WARN_BORDER)
+            } else if !s.diagnostics_path.is_empty() {
+                badge(mut v, "state", "Ready", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
+            } else {
+                badge(mut v, "state", "Idle", C_MUTED, C_CARD_HEAD, C_BORDER)
+            }
+        }
+        if s.servers.is_empty() {
+            v.col("empty", ui.Box { style: item, gap: 4.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                label(mut v, "text", "Register a server first to collect its configuration and log tail.", C_MUTED, 12.5)
+            }
+        } else {
+            v.col("select-wrap", ui.Box { gap: 6.0 }) { mut v =>
+                eyebrow(mut v, "label", "SERVER")
+                v.row("selector", ui.Box { gap: 6.0 }) { mut v =>
+                    for i in 0..s.servers.len() {
+                        let selected = s.diagnostics_server_id == .Some(s.servers[i].id)
+                        let style = if selected { chip_selected(mut v) } else { chip_idle(mut v) }
+                        let name = if selected { "V ${s.servers[i].name}" } else { s.servers[i].name }
+                        v.row_ix(i, ui.Box {}) { mut v =>
+                            v.button_styled(
+                                "d",
+                                name,
+                                style,
+                                Msg.SelectDiagnosticsServer {
+                                    server_id: s.servers[i].id,
+                                    name: s.servers[i].name.clone(),
+                                    directory: s.servers[i].directory.clone(),
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            if !s.diagnostics_server_name.is_empty() {
+                label(mut v, "selected", "Selected folder: ${s.diagnostics_directory}", C_MUTED, 12.0)
+            }
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let primary = btn_primary(mut v)
+                v.button_styled(
+                    "build",
+                    if s.diagnostics_loading { "Building..." } else { "Create support bundle" },
+                    primary,
+                    Msg.BuildDiagnostics,
+                )
+                if !s.diagnostics_path.is_empty() {
+                    let secondary = btn_secondary(mut v)
+                    v.button_styled("reveal", "Show in folder", secondary, Msg.RevealDiagnostics)
+                }
+            }
+            if !s.diagnostics_path.is_empty() {
+                v.col("result", ui.Box { style: item, gap: 4.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    v.row("result-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        label_med(mut v, "label", "Latest bundle", C_TEXT, 13.0)
+                        badge(
+                            mut v,
+                            "size",
+                            backup_size_label(s.diagnostics_size),
+                            C_ACCENT_TEXT,
+                            C_ACCENT_SOFT,
+                            C_ACCENT_BORDER,
+                        )
+                    }
+                    para(mut v, "path", s.diagnostics_path, C_TEXT_SOFT, 12.0, 105)
+                }
+            }
+            label(mut v, "message", s.diagnostics_message, C_TEXT_SOFT, 12.5)
+            let note_st = v.style(ui.Style {
+                bg: .Some(rgb(C_INSET)),
+                border: .Some(rgb(C_BORDER)),
+                border_w: 1.0,
+                radius: 10.0,
+                pad: ui.Insets.all(12.0),
+            })
+            v.col("note", ui.Box { style: note_st, gap: 2.0 }) { mut v =>
+                eyebrow(mut v, "label", "REDACTION")
+                para(mut v, "text", "Sensitive server.properties keys, bearer tokens, key/value secrets and IPv4 addresses are replaced with [redacted] markers. Output size and log lines are capped.", C_MUTED, 12.0, 105)
+            }
+        }
+    }
+}
+
 priv fn settings_page(s: State, mut v: ui.View<Msg>) {
     let panel = panel_style(mut v)
     let item = item_style(mut v)
@@ -34,7 +134,7 @@ priv fn settings_page(s: State, mut v: ui.View<Msg>) {
                 }
                 label(mut v, "path", s.java_path, C_TEXT_SOFT, 12.5)
                 let mc = state_mc_version(s)
-                let compat = java_compatibility(mc.clone(), s.java_major)
+                let compat = java_compatibility(mc, s.java_major)
                 let compat_color: u32 = match compat {
                     .Ok => C_SUCCESS
                     .TooOld => C_DANGER
@@ -153,6 +253,8 @@ priv fn settings_page(s: State, mut v: ui.View<Msg>) {
             label(mut v, "message", s.settings_message, C_MUTED, 12.5)
         }
     }
+
+    diagnostics_card(s, mut v)
 
     v.col("updater", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
         v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>

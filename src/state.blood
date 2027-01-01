@@ -110,6 +110,9 @@ pub enum Job {
     SaveBannedPlayers { server_id: u64, directory: str, entries: Vec<BannedPlayerEntry> },
     /// IMP-23: read-only snapshots powering the Home attention dashboard.
     LoadDashboard { servers: Vec<ServerProfile> },
+    /// IMP-30: build a redacted diagnostics/support ZIP for one server.
+    BuildDiagnostics { server_id: u64, server_name: str, directory: str },
+    RevealDiagnostics { path: str },
 }
 
 /// The answer to one [[Job]].
@@ -162,6 +165,8 @@ pub enum Done {
     WhitelistSaved { server_id: u64, whitelist: Vec<WhitelistEntry>, error: str },
     BannedPlayersSaved { server_id: u64, banned: Vec<BannedPlayerEntry>, error: str },
     DashboardLoaded { snapshots: Vec<DashboardServerSnapshot>, now_unix: i64 },
+    DiagnosticsBuilt { server_id: u64, path: str, size: u64, error: str },
+    DiagnosticsRevealed { error: str },
 }
 
 pub enum Msg {
@@ -275,6 +280,9 @@ pub enum Msg {
     AddPlayerEntry,
     RemovePlayerEntry { selector: str },
     RefreshDashboard,
+    SelectDiagnosticsServer { server_id: u64, name: str, directory: str },
+    BuildDiagnostics,
+    RevealDiagnostics,
     Poll,
     /// Fires after the shutdown notice frame rendered; the UI loop then ends.
     QuitNow,
@@ -416,6 +424,14 @@ pub struct State {
     /// IMP-23: Home dashboard summary built from worker snapshots.
     pub dashboard: Option<DashboardSummary> = .None
     pub dashboard_loading: bool = false
+    /// IMP-30: redacted diagnostics/support bundle for a selected server.
+    pub diagnostics_server_id: Option<u64> = .None
+    pub diagnostics_server_name: str = ""
+    pub diagnostics_directory: str = ""
+    pub diagnostics_loading: bool = false
+    pub diagnostics_message: str = "Select a server, then create a redacted support bundle."
+    pub diagnostics_path: str = ""
+    pub diagnostics_size: u64 = 0
     /// IMP-18: default is the slim profile (regenerable Paper folders skipped).
     pub backup_slim: bool = true
     pub backup_estimate_bytes: u64 = 0

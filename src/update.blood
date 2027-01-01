@@ -69,10 +69,18 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
                     })
                 }
             }
-            if page == Page.Settings && !s.java_checked && !s.java_checking {
-                s.java_checking = true
-                s.settings_message = "Checking the Java runtime..."
-                return .Some(.DetectJava)
+            if page == Page.Settings {
+                if s.diagnostics_server_id is .None && s.servers.len() > 0 {
+                    let first = s.servers[0]
+                    s.diagnostics_server_id = .Some(first.id)
+                    s.diagnostics_server_name = first.name.clone()
+                    s.diagnostics_directory = first.directory.clone()
+                }
+                if !s.java_checked && !s.java_checking {
+                    s.java_checking = true
+                    s.settings_message = "Checking the Java runtime..."
+                    return .Some(.DetectJava)
+                }
             }
         }
         .Poll => {}
@@ -185,6 +193,19 @@ priv fn clear_removed_selections(mut s: State, id: u64, directory: str, remainin
         s.players_banned = []
         s.players_loading = false
         s.players_message = "Select a server to manage its players."
+    }
+    let diagnostics_match: bool = match s.diagnostics_server_id {
+        .Some(server_id) => server_id == id,
+        .None => !dir_still && s.diagnostics_directory == directory,
+    }
+    if diagnostics_match {
+        s.diagnostics_server_id = .None
+        s.diagnostics_server_name = ""
+        s.diagnostics_directory = ""
+        s.diagnostics_loading = false
+        s.diagnostics_path = ""
+        s.diagnostics_size = 0
+        s.diagnostics_message = "Select a server, then create a redacted support bundle."
     }
     let created_match: bool = match s.created_directory {
         .Some(created) => created == directory && !dir_still,

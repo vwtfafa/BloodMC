@@ -509,6 +509,11 @@ pub fn build_diagnostics_zip(
     blob
 }
 
+/// Stable, file-system-safe archive name for a generated support bundle.
+pub fn diagnostics_archive_name(server_id: u64, generated_unix: i64) -> str {
+    "diagnostics-${server_id}-${generated_unix}.zip"
+}
+
 /// Convenience entry point: redacts raw properties/log text, formats the
 /// report and returns the finished diagnostics ZIP bytes.
 pub fn build_diagnostics_bundle(

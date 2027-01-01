@@ -645,6 +645,28 @@ pub fn run_job(
             }
             .PropertiesRevealed { error: "" }
         } catch { Fail { msg } => .PropertiesRevealed { error: msg } }
+        .BuildDiagnostics { server_id, server_name, directory } => try {
+            let props = read_optional(std.path.join(directory, "server.properties")) ?? ""
+            let log_path = std.path.join(std.path.join(directory, "logs"), "latest.log")
+            let log_text = read_optional(log_path) ?? ""
+            let generated_unix = unix_nanos() / 1_000_000_000
+            let blob = build_diagnostics_bundle(server_name, props, log_text, generated_unix)?
+            let folder = std.path.join(dir, "diagnostics")
+            std.sys.Fs.make_dir_all(folder.clone())?
+            let path = std.path.join(folder, diagnostics_archive_name(server_id, generated_unix))
+            std.sys.Fs.write_atomic(path.clone(), blob.view_of())?
+            .DiagnosticsBuilt { server_id, path, size: blob.len(), error: "" }
+        } catch {
+            Fail { msg } => .DiagnosticsBuilt { server_id, path: "", size: 0, error: msg }
+            std.sys.IoError { .. } => .DiagnosticsBuilt { server_id, path: "", size: 0, error: "Could not write the diagnostics bundle under the BloodMC data folder." }
+        }
+        .RevealDiagnostics { path } => try {
+            let folder = try {
+                std.path.parent(path)?
+            } catch { _e => fail failure("The diagnostics bundle has no containing folder.") }
+            reveal_file(path, folder)?
+            .DiagnosticsRevealed { error: "" }
+        } catch { Fail { msg } => .DiagnosticsRevealed { error: msg } }
         .LoadDashboard { servers } => {
             let settings = load_settings(dir)
             let (runtime, _) = resolve_java(java_env, settings.java_exe_override.clone())

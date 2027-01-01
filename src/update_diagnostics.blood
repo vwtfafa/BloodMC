@@ -1,0 +1,78 @@
+namespace bloodmc
+
+// IMP-30: diagnostics/support bundle handlers. The worker reads the server's
+// properties and log tail, builds a redacted ZIP and stores it under the
+// BloodMC data directory; the UI only records the outcome.
+
+priv fn handle_diagnostics(mut s: State, move msg: Msg) -> Option<Job> {
+    match move msg {
+        .SelectDiagnosticsServer { server_id, name, directory } => {
+            if s.diagnostics_loading {
+                s.diagnostics_message = "Wait for the running diagnostics bundle to finish before switching servers."
+                return .None
+            }
+            s.diagnostics_server_id = .Some(server_id)
+            s.diagnostics_server_name = name
+            s.diagnostics_directory = directory
+            s.diagnostics_path = ""
+            s.diagnostics_size = 0
+            s.diagnostics_message = "Ready to create a redacted support bundle for ${s.diagnostics_server_name}."
+        }
+        .BuildDiagnostics => {
+            if s.diagnostics_loading { return .None }
+            let .Some(server_id) = s.diagnostics_server_id else {
+                s.diagnostics_message = "Select a server before creating a diagnostics bundle."
+                return .None
+            }
+            if s.diagnostics_directory.trim().is_empty() {
+                s.diagnostics_message = "The selected server profile has no directory set."
+                return .None
+            }
+            s.diagnostics_loading = true
+            s.diagnostics_path = ""
+            s.diagnostics_size = 0
+            s.diagnostics_message = "Building a redacted diagnostics bundle for ${s.diagnostics_server_name}..."
+            return .Some(.BuildDiagnostics {
+                server_id,
+                server_name: s.diagnostics_server_name.clone(),
+                directory: s.diagnostics_directory.clone(),
+            })
+        }
+        .RevealDiagnostics => {
+            if s.diagnostics_path.trim().is_empty() {
+                s.diagnostics_message = "Create a diagnostics bundle first."
+                return .None
+            }
+            return .Some(.RevealDiagnostics { path: s.diagnostics_path.clone() })
+        }
+        _ => return .None,
+    }
+    .None
+}
+
+priv fn apply_diagnostics(mut s: State, move done: Done) {
+    match move done {
+        .DiagnosticsBuilt { server_id, path, size, error } => {
+            s.diagnostics_loading = false
+            let current_id = s.diagnostics_server_id ?? 0
+            if server_id != current_id { return }
+            if error.is_empty() {
+                s.diagnostics_path = path
+                s.diagnostics_size = size
+                s.diagnostics_message = "Support bundle created (${backup_size_label(size)}). Passwords, tokens and IPv4 addresses are redacted; share the file only with people you trust."
+            } else {
+                s.diagnostics_path = ""
+                s.diagnostics_size = 0
+                s.diagnostics_message = "Could not create the diagnostics bundle: $error"
+            }
+        }
+        .DiagnosticsRevealed { error } => {
+            if error.is_empty() {
+                s.diagnostics_message = "Revealed the diagnostics bundle in the file manager."
+            } else {
+                s.diagnostics_message = "Could not reveal the diagnostics bundle: $error"
+            }
+        }
+        _ => {}
+    }
+}

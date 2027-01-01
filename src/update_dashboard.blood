@@ -10,7 +10,7 @@ priv fn handle_dashboard(mut s: State, move msg: Msg) -> Option<Job> {
             s.dashboard_loading = true
             return .Some(.LoadDashboard { servers: s.servers.clone() })
         }
-        _ => return .None,
+        other => return handle_diagnostics(mut s, other),
     }
     .None
 }
@@ -21,6 +21,6 @@ priv fn apply_dashboard(mut s: State, move done: Done) {
             s.dashboard = .Some(build_dashboard_summary(snapshots, now_unix))
             s.dashboard_loading = false
         }
-        _ => {}
+        other => return apply_diagnostics(mut s, other),
     }
 }
