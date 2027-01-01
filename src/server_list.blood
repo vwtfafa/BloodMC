@@ -1,0 +1,31 @@
+namespace bloodmc
+
+// IMP-25: pure server-profile search and lookup helpers for the Servers page
+// detail layout. Kept side-effect free so the search policy is VM-testable.
+
+/// Case-insensitive substring filter over profile name and directory. An empty
+/// query returns every profile in registry order.
+pub fn filter_server_profiles(servers: [ServerProfile], query: str) -> Vec<ServerProfile> {
+    let needle = lower(query.trim())
+    let out: Vec<ServerProfile> = []
+    if needle.is_empty() {
+        for profile in servers { out.push(profile.clone()) }
+        return out
+    }
+    for profile in servers {
+        let name = lower(profile.name)
+        let directory = lower(profile.directory)
+        if name.contains(needle) || directory.contains(needle) {
+            out.push(profile.clone())
+        }
+    }
+    out
+}
+
+/// Finds a registered profile by its server directory.
+pub fn find_server_profile(servers: [ServerProfile], directory: str) -> Option<ServerProfile> {
+    for profile in servers {
+        if profile.directory == directory { return .Some(profile.clone()) }
+    }
+    Option<ServerProfile>.None
+}

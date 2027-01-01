@@ -1,0 +1,198 @@
+namespace bloodmc
+
+// IMP-25: server search, detail view handlers and render coverage.
+
+priv fn server_detail_state() -> State {
+    let s = State {}
+    s.servers.push(ServerProfile { id: 3, name: "Survival", directory: "G:/Minecraft/Survival" })
+    s.servers.push(ServerProfile { id: 4, name: "Creative", directory: "G:/Minecraft/Creative" })
+    s
+}
+
+test "IMP-25 server profile search matches name and directory case insensitively" {
+    let servers: Vec<ServerProfile> = []
+    servers.push(ServerProfile { id: 1, name: "Survival", directory: "G:/Minecraft/Survival" })
+    servers.push(ServerProfile { id: 2, name: "Creative", directory: "G:/Minecraft/Creative" })
+
+    assert filter_server_profiles(servers.view_of(), "").len() == 2
+    assert filter_server_profiles(servers.view_of(), "surv").len() == 1
+    assert filter_server_profiles(servers.view_of(), "SURV").len() == 1
+    assert filter_server_profiles(servers.view_of(), "surv")[0].id == 1
+    assert filter_server_profiles(servers.view_of(), "creative")[0].id == 2
+    assert filter_server_profiles(servers.view_of(), "g:/minecraft/c").len() == 1
+    assert filter_server_profiles(servers.view_of(), "g:/minecraft/").len() == 2
+    assert filter_server_profiles(servers.view_of(), "zzz-no-match").is_empty()
+
+    assert find_server_profile(servers.view_of(), "G:/Minecraft/Survival").is_some()
+    assert find_server_profile(servers.view_of(), "G:/Minecraft/Missing").is_none()
+}
+
+test "IMP-25 servers query open close and missing detail selection" {
+    let s = server_detail_state()
+    assert handle(mut s, Msg.ServersQuery { value: "cre" }).is_none()
+    assert s.servers_query == "cre"
+    assert handle(mut s, Msg.ServersQuery { value: "" }).is_none()
+    assert s.servers_query.is_empty()
+
+    assert handle(mut s, Msg.ToggleServerSetup).is_none()
+    assert s.servers_setup_open
+    assert handle(mut s, Msg.ToggleServerSetup).is_none()
+    assert !s.servers_setup_open
+
+    assert handle(mut s, Msg.OpenServerDetail { directory: "G:/Minecraft/Survival" }).is_none()
+    assert s.selected_server == .Some("G:/Minecraft/Survival")
+    assert s.server_tab == .Overview
+    assert s.paper_message.contains("Survival")
+
+    let before = s.selected_server.clone()
+    assert handle(mut s, Msg.OpenServerDetail { directory: "G:/Minecraft/Missing" }).is_none()
+    assert s.selected_server == before
+
+    assert handle(mut s, Msg.CloseServerDetail).is_none()
+    assert s.selected_server.is_none()
+    assert s.server_tab == .Overview
+}
+
+test "IMP-25 detail tabs load properties and player lists for the selected server" {
+    let s = server_detail_state()
+    assert handle(mut s, Msg.OpenServerDetail { directory: "G:/Minecraft/Survival" }).is_none()
+
+    let props_job = handle(mut s, Msg.ServerTab { tab: .Properties })
+    let props_loaded = match props_job {
+        .Some(.LoadProperties { directory }) => directory == "G:/Minecraft/Survival",
+        _ => false,
+    }
+    assert props_loaded
+    assert s.server_tab == .Properties
+    assert s.properties_open
+    assert s.properties_directory == "G:/Minecraft/Survival"
+
+    let players_job = handle(mut s, Msg.ServerTab { tab: .Players })
+    let players_loaded = match players_job {
+        .Some(.LoadPlayers { server_id, server_name, directory }) =>
+            server_id == 3 && server_name == "Survival" && directory == "G:/Minecraft/Survival",
+        _ => false,
+    }
+    assert players_loaded
+    assert s.server_tab == .Players
+    assert s.players_server_id == .Some(3)
+    assert s.players_directory == "G:/Minecraft/Survival"
+
+    assert handle(mut s, Msg.ServerTab { tab: .Overview }).is_none()
+    assert s.server_tab == .Overview
+}
+
+test "IMP-25 detail tab switch without open server is a safe no-op" {
+    let s = State {}
+    assert handle(mut s, Msg.ServerTab { tab: .Properties }).is_none()
+    assert s.server_tab == .Overview
+    assert !s.properties_open
+}
+
+test "IMP-25 quick actions select the server and open the destination page" {
+    let console_state = server_detail_state()
+    let console_job = handle(mut console_state, Msg.OpenServerPage {
+        directory: "G:/Minecraft/Survival",
+        destination: .Console,
+    })
+    let console_ok = match console_job {
+        .Some(.ConsolePoll { directory, .. }) => directory == "G:/Minecraft/Survival",
+        _ => false,
+    }
+    assert console_ok
+    assert console_state.page == .Console
+    assert console_state.console_directory == "G:/Minecraft/Survival"
+
+    let backup_state = server_detail_state()
+    let backup_job = handle(mut backup_state, Msg.OpenServerPage {
+        directory: "G:/Minecraft/Survival",
+        destination: .Backups,
+    })
+    let backup_ok = match backup_job {
+        .Some(.ListBackups { server_id, server_name, directory, .. }) =>
+            server_id == 3 && server_name == "Survival" && directory == "G:/Minecraft/Survival",
+        _ => false,
+    }
+    assert backup_ok
+    assert backup_state.page == .Backups
+    assert backup_state.backups_server_id == .Some(3)
+    assert backup_state.backups_directory == "G:/Minecraft/Survival"
+
+    let content_state = server_detail_state()
+    let content_job = handle(mut content_state, Msg.OpenServerPage {
+        directory: "G:/Minecraft/Creative",
+        destination: .Content,
+    })
+    let content_ok = match content_job {
+        .Some(.ListWorlds { directory }) => directory == "G:/Minecraft/Creative",
+        _ => false,
+    }
+    assert content_ok
+    assert content_state.page == .Content
+    assert content_state.content_directory == "G:/Minecraft/Creative"
+
+    let players_state = server_detail_state()
+    let players_job = handle(mut players_state, Msg.OpenServerPage {
+        directory: "G:/Minecraft/Creative",
+        destination: .Players,
+    })
+    let players_ok = match players_job {
+        .Some(.LoadPlayers { server_id, directory, .. }) =>
+            server_id == 4 && directory == "G:/Minecraft/Creative",
+        _ => false,
+    }
+    assert players_ok
+    assert players_state.page == .Players
+    assert players_state.players_server_id == .Some(4)
+    assert players_state.players_directory == "G:/Minecraft/Creative"
+
+    let missing_state = server_detail_state()
+    let missing_job = handle(mut missing_state, Msg.OpenServerPage {
+        directory: "G:/Minecraft/Missing",
+        destination: .Backups,
+    })
+    assert missing_job.is_none()
+    assert missing_state.page == .Home
+}
+
+test "IMP-25 removing the selected profile closes the detail view" {
+    let s = server_detail_state()
+    assert handle(mut s, Msg.OpenServerDetail { directory: "G:/Minecraft/Survival" }).is_none()
+    let remaining: Vec<ServerProfile> = []
+    remaining.push(ServerProfile { id: 4, name: "Creative", directory: "G:/Minecraft/Creative" })
+    apply(mut s, Done.ServerRemoved {
+        id: 3,
+        directory: "G:/Minecraft/Survival",
+        delete_files: false,
+        servers: remaining,
+        error: "",
+    })
+    assert s.selected_server.is_none()
+    assert s.server_tab == .Overview
+    assert s.servers.len() == 1
+}
+
+test "IMP-25 servers list and detail tabs render with search and empty results" {
+    let w = ui.Scene.open<Msg>(64, 1120.0, 720.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let s = server_detail_state()
+    s.page = .Servers
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    s.servers_query = "surv"
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    s.servers_query = "zzz-no-match"
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    s.servers_query = ""
+    s.servers_setup_open = true
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    s.servers_setup_open = false
+    s.selected_server = .Some("G:/Minecraft/Survival")
+    s.server_tab = .Overview
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    s.server_tab = .Properties
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    s.server_tab = .Players
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.page == .Servers
+}

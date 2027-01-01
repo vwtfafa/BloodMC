@@ -17,6 +17,7 @@ BloodMC is a local-first Paper server manager. Since **0.2** the whole applicati
 - Settings page with Java runtime detection/compatibility, memory/JVM flags (Aikar + validated extra args), stop timeout and backup retention in `settings.json`.
 - Inline validated `server.properties` editor with atomic save and backup.
 - Command palette (`Ctrl/Cmd+K`) with ranked search over page navigation, server start/stop/restart, backup, content-update, Java detection and app-update commands, plus `Ctrl/Cmd+1..6` page shortcuts.
+- Server list with name/folder search and a per-server detail view (Overview, `server.properties`, Players tabs) with quick actions that open Console, Backups, Content or Players already pointed at that server.
 - MCP stdio server (`BloodMC.exe mcp`) with a fixed safe tool set and documented aliases.
 - Self-update from GitHub releases with manifest SHA-256/size validation and a PowerShell swap/restart helper.
 - CI: `blood pkg fetch`, `blood check`, native `blood test` on Linux (clang), advisory `blood lint`, native `blood test` + `BloodMC.exe` build/artifact on Windows, and release publishing on `main`.
@@ -43,15 +44,15 @@ monitoring RAM/uptime + SLP (IMP-28 A+B), backup schedules with per-server setti
 player/ops/whitelist/ban access lists (IMP-21), Home dashboard with attention items (IMP-23), server
 configuration/network hints on scanned servers (IMP-29), a redacted diagnostics/support bundle (IMP-30),
 first-run onboarding with `start.bat`/`start.sh` import suggestions and automatic Paper version/build loading
-(IMP-22), command palette with keyboard shortcuts (IMP-26), CI Windows native tests (IMP-35), UI refresh/theme
-tokens (IMP-37 core), and the Windows updater path fix.
+(IMP-22), command palette with keyboard shortcuts (IMP-26), server list search and detail view (IMP-25), CI
+Windows native tests (IMP-35), UI refresh/theme tokens (IMP-37 core), and the Windows updater path fix.
 
 Open items, roughly in priority order (see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) for details):
 
 1. **Download progress/cancel (IMP-14 rest):** live progress and cancellation during curl downloads.
 2. **Dependency preview (IMP-17 rest):** show/confirm required dependencies before install; optional transitive resolution.
 3. **MCP depth:** action tools with confirmation gates and runtime lock (IMP-33), loopback Streamable HTTP (IMP-34).
-4. **UX/IA:** server detail view (IMP-25), a11y/focus/narrow-window pass (IMP-37 rest).
+4. **UX/IA:** a11y/focus/narrow-window pass (IMP-37 rest).
 5. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, Modrinth icon cache (IMP-38), i18n preparation (IMP-39).
 6. **Tests/maintenance:** filled-state render tests per page (IMP-36 rest), split the large hot files (`view.blood`, `update.blood`, `content.blood`).
 

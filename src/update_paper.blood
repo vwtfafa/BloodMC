@@ -221,11 +221,15 @@ priv fn apply_paper(mut s: State, move done: Done) {
                 s.paper_message = "Server creation failed: $error"
                 return
             }
-            s.created_directory = .Some(directory)
+            s.created_directory = .Some(directory.clone())
             s.metadata = .None
             s.metadata_directory = .None
             if error.is_empty() {
                 set_servers(mut s, servers.view_of())
+                // IMP-25: open the newly created profile directly in the detail view.
+                s.selected_server = .Some(directory.clone())
+                s.server_tab = .Overview
+                s.servers_setup_open = false
                 s.paper_message = "Paper $version build $build installed and verified. eula.txt was created with eula=false."
             } else {
                 s.paper_message = "Paper files installed, but profile registration failed: $error"
@@ -248,7 +252,7 @@ priv fn apply_paper(mut s: State, move done: Done) {
             s.created_directory = .None
             s.metadata = .Some(found)
             s.metadata_directory = .Some(directory.clone())
-            s.hints_directory = .Some(directory)
+            s.hints_directory = .Some(directory.clone())
             s.hints = hints
             reset_start_script(mut s)
             if start_script is .Some(script) {
@@ -269,6 +273,10 @@ priv fn apply_paper(mut s: State, move done: Done) {
             }
             if error.is_empty() {
                 set_servers(mut s, servers.view_of())
+                // IMP-25: open the imported profile directly in the detail view.
+                s.selected_server = .Some(directory.clone())
+                s.server_tab = .Overview
+                s.servers_setup_open = false
                 s.paper_message = if s.start_script_available {
                     "Existing server imported. $summary ${s.start_script_summary}"
                 } else {

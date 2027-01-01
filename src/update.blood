@@ -235,12 +235,31 @@ priv fn clear_removed_selections(mut s: State, id: u64, directory: str, remainin
         s.rename_server_id = .None
         s.rename_server_name = ""
     }
+    // IMP-25: close the detail view if its profile disappeared.
+    let selected_match: bool = match s.selected_server {
+        .Some(selected) => selected == directory && !dir_still,
+        .None => false,
+    }
+    if selected_match {
+        s.selected_server = .None
+        s.server_tab = .Overview
+    }
 }
 
 priv fn set_servers(mut s: State, servers: [ServerProfile]) {
     let next: Vec<ServerProfile> = []
     for server in servers { next.push(server.clone()) }
     s.servers = next
+    // IMP-25: never keep the detail view pointed at a profile that vanished.
+    match s.selected_server.clone() {
+        .Some(selected) => {
+            if find_server_profile(s.servers.view_of(), selected).is_none() {
+                s.selected_server = .None
+                s.server_tab = .Overview
+            }
+        }
+        .None => {}
+    }
     if s.content_directory.is_empty() && s.servers.len() > 0 {
         s.content_directory = s.servers[0].directory.clone()
     }

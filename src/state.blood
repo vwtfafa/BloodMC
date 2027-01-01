@@ -50,6 +50,23 @@ pub enum SetupTab {
     Import
 }
 
+/// IMP-25: tabs of the server detail view.
+@derive(Copy, Eq)
+pub enum ServerTab {
+    Overview
+    Properties
+    Players
+}
+
+/// IMP-25: page a server detail quick action opens with that server selected.
+@derive(Copy, Eq)
+pub enum ServerDestination {
+    Console
+    Backups
+    Content
+    Players
+}
+
 @derive(Copy, Eq)
 pub enum LogSource {
     BloodMc
@@ -176,6 +193,13 @@ pub enum Msg {
     CreateDirectory { value: str },
     ImportName { value: str },
     ImportDirectory { value: str },
+    /// IMP-25: Servers page search, detail view, tabs and quick actions.
+    ServersQuery { value: str },
+    OpenServerDetail { directory: str },
+    CloseServerDetail,
+    ServerTab { tab: ServerTab },
+    ToggleServerSetup,
+    OpenServerPage { directory: str, destination: ServerDestination },
     Query { value: str },
     World { value: str },
     ToggleWorldMenu,
@@ -314,6 +338,11 @@ pub struct State {
     pub remove_confirm_directory: str = ""
     pub remove_delete_files: bool = false
     pub remove_confirm_input: str = ""
+    /// IMP-25: server search, selected detail directory, active tab and setup panel.
+    pub servers_query: str = ""
+    pub selected_server: Option<str> = .None
+    pub server_tab: ServerTab = .Overview
+    pub servers_setup_open: bool = false
     pub create_name: str = ""
     pub create_directory: str = ""
     pub import_name: str = ""

@@ -6,6 +6,96 @@ priv fn handle_servers(mut s: State, move msg: Msg) -> Option<Job> {
         .CreateDirectory { value } => s.create_directory = value
         .ImportName { value } => s.import_name = value
         .ImportDirectory { value } => s.import_directory = value
+        .ServersQuery { value } => s.servers_query = value
+        .ToggleServerSetup => s.servers_setup_open = !s.servers_setup_open
+        .OpenServerDetail { directory } => {
+            let .Some(profile) = find_server_profile(s.servers.view_of(), directory.clone()) else {
+                s.paper_message = "That server profile no longer exists."
+                return .None
+            }
+            s.selected_server = .Some(profile.directory.clone())
+            s.server_tab = .Overview
+            s.rename_server_id = .None
+            s.rename_server_name = ""
+            s.remove_confirm_id = .None
+            s.remove_confirm_name = ""
+            s.remove_confirm_directory = ""
+            s.remove_delete_files = false
+            s.remove_confirm_input = ""
+            s.paper_message = "Managing '${profile.name}'. Choose a tab or open a section below."
+        }
+        .CloseServerDetail => {
+            s.selected_server = .None
+            s.server_tab = .Overview
+            s.rename_server_id = .None
+            s.rename_server_name = ""
+            s.remove_confirm_id = .None
+            s.remove_confirm_name = ""
+            s.remove_confirm_directory = ""
+            s.remove_delete_files = false
+            s.remove_confirm_input = ""
+        }
+        .ServerTab { tab } => {
+            let .Some(directory) = s.selected_server.clone() else {
+                s.paper_message = "Open a server before switching detail tabs."
+                return .None
+            }
+            let .Some(profile) = find_server_profile(s.servers.view_of(), directory.clone()) else {
+                s.selected_server = .None
+                s.server_tab = .Overview
+                s.paper_message = "That server profile no longer exists."
+                return .None
+            }
+            s.server_tab = tab
+            if tab == .Properties {
+                if s.properties_open && s.properties_directory == directory { return .None }
+                return handle(mut s, Msg.ToggleProperties { directory })
+            }
+            if tab == .Players {
+                if s.players_directory == directory { return .None }
+                if s.players_loading {
+                    s.players_message = "Wait for the running player list operation to finish before switching servers."
+                    return .None
+                }
+                return handle(mut s, Msg.SelectPlayersServer {
+                    server_id: profile.id,
+                    name: profile.name.clone(),
+                    directory,
+                })
+            }
+        }
+        .OpenServerPage { directory, destination } => {
+            let .Some(profile) = find_server_profile(s.servers.view_of(), directory.clone()) else {
+                s.paper_message = "That server profile no longer exists."
+                return .None
+            }
+            if destination == .Console {
+                let job = handle(mut s, Msg.ConsoleSelect { directory: profile.directory.clone() })
+                s.page = .Console
+                return job
+            }
+            if destination == .Backups {
+                let job = handle(mut s, Msg.SelectBackupServer {
+                    server_id: profile.id,
+                    name: profile.name.clone(),
+                    directory: profile.directory.clone(),
+                })
+                if job.is_some() { s.page = .Backups }
+                return job
+            }
+            if destination == .Content {
+                let job = handle(mut s, Msg.SelectServer { directory: profile.directory.clone() })
+                if job.is_some() { s.page = .Content }
+                return job
+            }
+            let job = handle(mut s, Msg.SelectPlayersServer {
+                server_id: profile.id,
+                name: profile.name.clone(),
+                directory: profile.directory.clone(),
+            })
+            if job.is_some() { s.page = .Players }
+            return job
+        }
         .ChooseCreate => {
             if s.choosing_folder { return .None }
             s.choosing_folder = true
