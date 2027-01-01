@@ -178,6 +178,17 @@ priv fn populated_test_state() -> State {
         size: 812_646_400,
         created_unix: 1_735_600_000,
     })
+    let snapshots: Vec<DashboardServerSnapshot> = []
+    snapshots.push(DashboardServerSnapshot {
+        name: "Survival",
+        running: false,
+        last_exit_code: .Some(1),
+        eula_accepted: .Some(false),
+        has_paper_update: true,
+        java_too_old: false,
+        latest_backup_unix: .None,
+    })
+    s.dashboard = .Some(build_dashboard_summary(snapshots, 1_735_689_600))
     s
 }
 
@@ -199,6 +210,7 @@ test "populated state renders each page" {
     assert s.installed.len() == 2
     assert s.backups.len() == 2
     assert s.java_major == 21
+    assert s.dashboard is .Some(summary) && summary.items.len() == 4
 }
 
 test "IMP-21 players page renders all three access lists" {

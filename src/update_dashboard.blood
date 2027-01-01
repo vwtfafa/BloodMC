@@ -1,0 +1,26 @@
+namespace bloodmc
+
+// IMP-23: Home dashboard attention items. The worker builds read-only server
+// snapshots; this handler runs the pure summary builder against them.
+
+priv fn handle_dashboard(mut s: State, move msg: Msg) -> Option<Job> {
+    match move msg {
+        .RefreshDashboard => {
+            if s.dashboard_loading { return .None }
+            s.dashboard_loading = true
+            return .Some(.LoadDashboard { servers: s.servers.clone() })
+        }
+        _ => return .None,
+    }
+    .None
+}
+
+priv fn apply_dashboard(mut s: State, move done: Done) {
+    match move done {
+        .DashboardLoaded { snapshots, now_unix } => {
+            s.dashboard = .Some(build_dashboard_summary(snapshots, now_unix))
+            s.dashboard_loading = false
+        }
+        _ => {}
+    }
+}

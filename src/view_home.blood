@@ -11,9 +11,100 @@ priv fn stat_card(mut v: ui.View<Msg>, key: str, title: str, value: str, value_c
     }
 }
 
+priv fn severity_colors(severity: AttentionSeverity) -> (u32, u32, u32) {
+    match severity {
+        .Critical => (C_DANGER, C_DANGER_SOFT, C_DANGER_BORDER)
+        .Warning => (C_WARN, C_WARN_SOFT, C_WARN_BORDER)
+        .Info => (C_ACCENT_TEXT, C_ACCENT_SOFT, C_ACCENT_BORDER)
+    }
+}
+
+priv fn severity_label(severity: AttentionSeverity) -> str {
+    match severity {
+        .Critical => "Critical"
+        .Warning => "Warning"
+        .Info => "Info"
+    }
+}
+
+priv fn dashboard_panel(s: State, mut v: ui.View<Msg>) {
+    let panel = panel_style(mut v)
+    let item = item_style(mut v)
+    let inset = inset_style(mut v)
+    v.col("dashboard", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
+                label_semi(mut v, "title", "Needs attention", C_TEXT, 18.0)
+                label(
+                    mut v,
+                    "hint",
+                    "Checks EULA acceptance, Java compatibility, backup age and server exits for every registered server.",
+                    C_MUTED,
+                    12.5,
+                )
+            }
+            let secondary = btn_secondary(mut v)
+            v.button_styled(
+                "refresh-dashboard",
+                if s.dashboard_loading { "Checking…" } else { "Check servers" },
+                secondary,
+                Msg.RefreshDashboard,
+            )
+        }
+        if s.dashboard_loading && s.dashboard.is_none() {
+            v.col("loading", ui.Box { style: inset, gap: 4.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                label(mut v, "text", "Checking all registered servers…", C_MUTED, 12.5)
+            }
+        }
+        if s.dashboard is .Some(found) {
+            if found.items.is_empty() {
+                v.col("clear", ui.Box { style: inset, gap: 4.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    label_semi(mut v, "title", "All clear", C_SUCCESS, 13.5)
+                    label(mut v, "text", "No attention items for the current server list.", C_MUTED, 12.5)
+                }
+            } else {
+                v.col("items", ui.Box { gap: 8.0 }) { mut v =>
+                    for i in 0..found.items.len() {
+                        let it = found.items[i].clone()
+                        let (fg, bg, border) = severity_colors(it.severity)
+                        v.row_ix(i, ui.Box { style: item, justify: .SpaceBetween, align: .Center, gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                            v.col("body", ui.Box { gap: 3.0 }) { mut v =>
+                                v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                                    label_med(mut v, "who", "${it.server_name} · ${attention_label(it.kind)}", C_TEXT, 14.0)
+                                    badge(mut v, "sev", severity_label(it.severity), fg, bg, border)
+                                }
+                                label(mut v, "message", it.message.clone(), C_TEXT_SOFT, 12.5)
+                            }
+                            let secondary = btn_secondary(mut v)
+                            v.button_styled(
+                                "open-page",
+                                "Open ${page_title(it.target_page)}",
+                                secondary,
+                                Msg.Nav { page: it.target_page },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn home_page(s: State, mut v: ui.View<Msg>) {
     let panel = panel_style(mut v)
     let item = item_style(mut v)
+    let running_text = "0"
+    let attention_text = "0"
+    let attention_color = C_SUCCESS
+    let attention_caption = "No attention items"
+    if s.dashboard is .Some(found) {
+        running_text = "${found.running_servers}"
+        attention_text = "${found.servers_needing_attention}"
+        if found.servers_needing_attention > 0 {
+            attention_color = if found.critical_count > 0 { C_DANGER } else { C_WARN }
+            attention_caption = "${found.critical_count} critical · ${found.warning_count} warning · ${found.info_count} info"
+        }
+    }
     v.row("stats", ui.Box { gap: 14.0 }) { mut v =>
         stat_card(
             mut v,
@@ -25,6 +116,22 @@ priv fn home_page(s: State, mut v: ui.View<Msg>) {
         )
         stat_card(
             mut v,
+            "running",
+            "RUNNING NOW",
+            running_text,
+            if running_text == "0" { C_MUTED } else { C_SUCCESS },
+            "Servers started under BloodMC",
+        )
+        stat_card(
+            mut v,
+            "attention",
+            "NEEDS ATTENTION",
+            attention_text,
+            attention_color,
+            attention_caption,
+        )
+        stat_card(
+            mut v,
             "backend",
             "BACKEND STATUS",
             if s.online { "Connected" } else { "Offline" },
@@ -32,6 +139,7 @@ priv fn home_page(s: State, mut v: ui.View<Msg>) {
             if s.online { "Local worker is ready" } else { "Check the connection details below" },
         )
     }
+    dashboard_panel(s, mut v)
     v.col("setup", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
         v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
             v.col("titles", ui.Box { gap: 4.0 }) { mut v =>

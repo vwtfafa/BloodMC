@@ -47,6 +47,10 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
                     return .Some(.ConsolePoll { directory: s.console_directory.clone(), source: s.console_source })
                 }
             }
+            if page == Page.Home && !s.dashboard_loading {
+                s.dashboard_loading = true
+                return .Some(.LoadDashboard { servers: s.servers.clone() })
+            }
             if page == Page.Players {
                 if s.players_server_id is .None && s.servers.len() > 0 {
                     let first = s.servers[0]

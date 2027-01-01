@@ -169,7 +169,7 @@ priv fn handle_players(mut s: State, move msg: Msg) -> Option<Job> {
                 }
             }
         }
-        _ => return .None,
+        other => return handle_dashboard(mut s, other),
     }
     .None
 }
@@ -228,6 +228,6 @@ priv fn apply_players(mut s: State, move done: Done) {
                 s.players_message = "Could not save banned-players.json: $error"
             }
         }
-        _ => {}
+        other => return apply_dashboard(mut s, other),
     }
 }

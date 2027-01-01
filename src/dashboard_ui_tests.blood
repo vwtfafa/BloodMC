@@ -1,0 +1,62 @@
+namespace bloodmc
+
+// IMP-23 Home dashboard handler tests. Effect-free for `blood test --engine vm`.
+
+test "IMP-23 navigating home requests dashboard snapshots" {
+    let s = State {}
+    s.servers.push(ServerProfile { id: 1, name: "Survival", directory: "G:/srv/survival" })
+    let job = handle(mut s, Msg.Nav { page: Page.Home })
+    match job {
+        .Some(.LoadDashboard { servers }) => {
+            assert servers.len() == 1
+            assert servers[0].name == "Survival"
+        }
+        _ => assert false
+    }
+    assert s.page == Page.Home
+    assert s.dashboard_loading
+    assert s.dashboard.is_none()
+
+    // Navigating home again while the snapshot job runs does not queue a duplicate.
+    let again = handle(mut s, Msg.Nav { page: Page.Home })
+    assert again.is_none()
+}
+
+test "IMP-23 dashboard result builds the summary and refresh is gated while loading" {
+    let s = State {}
+    let snapshots: Vec<DashboardServerSnapshot> = []
+    snapshots.push(DashboardServerSnapshot {
+        name: "Survival",
+        running: false,
+        last_exit_code: .Some(1),
+        eula_accepted: .Some(false),
+        has_paper_update: false,
+        java_too_old: false,
+        latest_backup_unix: .None,
+    })
+    snapshots.push(DashboardServerSnapshot {
+        name: "Creative",
+        running: true,
+        last_exit_code: .None,
+        eula_accepted: .Some(true),
+        has_paper_update: false,
+        java_too_old: false,
+        latest_backup_unix: .Some(1_000_000),
+    })
+    apply(mut s, Done.DashboardLoaded { snapshots, now_unix: 1_000_100 })
+    assert !s.dashboard_loading
+    assert s.dashboard is .Some(summary) && summary.total_servers == 2
+    assert s.dashboard is .Some(summary) && summary.running_servers == 1
+    assert s.dashboard is .Some(summary) && summary.servers_needing_attention == 1
+    assert s.dashboard is .Some(summary) && summary.critical_count == 2
+    assert s.dashboard is .Some(summary) && summary.warning_count == 1
+
+    let job = handle(mut s, Msg.RefreshDashboard)
+    match job {
+        .Some(.LoadDashboard { servers }) => assert servers.is_empty(),
+        _ => assert false,
+    }
+    assert s.dashboard_loading
+    let blocked = handle(mut s, Msg.RefreshDashboard)
+    assert blocked.is_none()
+}

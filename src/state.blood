@@ -108,6 +108,8 @@ pub enum Job {
     SaveOps { server_id: u64, directory: str, entries: Vec<OpEntry> },
     SaveWhitelist { server_id: u64, directory: str, entries: Vec<WhitelistEntry> },
     SaveBannedPlayers { server_id: u64, directory: str, entries: Vec<BannedPlayerEntry> },
+    /// IMP-23: read-only snapshots powering the Home attention dashboard.
+    LoadDashboard { servers: Vec<ServerProfile> },
 }
 
 /// The answer to one [[Job]].
@@ -159,6 +161,7 @@ pub enum Done {
     OpsSaved { server_id: u64, ops: Vec<OpEntry>, error: str },
     WhitelistSaved { server_id: u64, whitelist: Vec<WhitelistEntry>, error: str },
     BannedPlayersSaved { server_id: u64, banned: Vec<BannedPlayerEntry>, error: str },
+    DashboardLoaded { snapshots: Vec<DashboardServerSnapshot>, now_unix: i64 },
 }
 
 pub enum Msg {
@@ -271,6 +274,7 @@ pub enum Msg {
     ToggleOpBypass,
     AddPlayerEntry,
     RemovePlayerEntry { selector: str },
+    RefreshDashboard,
     Poll,
     /// Fires after the shutdown notice frame rendered; the UI loop then ends.
     QuitNow,
@@ -406,6 +410,9 @@ pub struct State {
     pub players_ban_reason_input: str = ""
     pub players_op_level: u64 = 4
     pub players_op_bypass: bool = false
+    /// IMP-23: Home dashboard summary built from worker snapshots.
+    pub dashboard: Option<DashboardSummary> = .None
+    pub dashboard_loading: bool = false
     /// IMP-18: default is the slim profile (regenerable Paper folders skipped).
     pub backup_slim: bool = true
     pub backup_estimate_bytes: u64 = 0

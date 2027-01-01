@@ -622,6 +622,46 @@ pub fn run_job(
             }
             .PropertiesRevealed { error: "" }
         } catch { Fail { msg } => .PropertiesRevealed { error: msg } }
+        .LoadDashboard { servers } => {
+            let settings = load_settings(dir)
+            let (runtime, _) = resolve_java(java_env, settings.java_exe_override.clone())
+            let java_major: u64 = match runtime {
+                .Some(found) => found.major,
+                .None => 0,
+            }
+            let snapshots: Vec<DashboardServerSnapshot> = []
+            for profile in servers {
+                let directory = profile.directory.clone()
+                let metadata: Option<ServerMetadata> = try {
+                    Option<ServerMetadata>.Some(scan_server_cached(directory.clone(), dir, false)?)
+                } catch { Fail { .. } => Option<ServerMetadata>.None }
+                let (running, code) = refresh_server(mut manager, directory.clone())
+                let (eula_accepted, java_too_old) = match metadata {
+                    .Some(meta) => {
+                        let too_old = java_compatibility(meta.minecraft_version.clone(), java_major) is .TooOld
+                        (Option<bool>.Some(meta.eula_accepted), too_old)
+                    }
+                    .None => (Option<bool>.None, false)
+                }
+                let folder = std.path.join(backups_root(dir), backup_folder_name(profile.id, profile.name.clone()))
+                let backups = list_backups(folder)
+                let latest_backup_unix: Option<i64> = if backups.is_empty() {
+                    Option<i64>.None
+                } else {
+                    Option<i64>.Some(backups[0].created_unix)
+                }
+                snapshots.push(DashboardServerSnapshot {
+                    name: profile.name.clone(),
+                    running,
+                    last_exit_code: if running { Option<u64>.None } else { Option<u64>.Some(code) },
+                    eula_accepted,
+                    has_paper_update: false,
+                    java_too_old,
+                    latest_backup_unix,
+                })
+            }
+            .DashboardLoaded { snapshots, now_unix: unix_nanos() / 1_000_000_000 }
+        }
         .LoadPlayers { server_id, server_name: _, directory } => try {
             let ops = load_ops(directory.clone())?
             let whitelist = load_whitelist(directory.clone())?
