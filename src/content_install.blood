@@ -34,9 +34,12 @@ priv fn discard_plan_downloads(plans: [DownloadPlan]) needs { std.sys.Fs } {
     }
 }
 
-/// `.None` when the newest compatible version is the one already installed.
-priv fn resolve_download(
+/// Resolves the compatible version metadata without downloading the file
+/// (IMP-17). The preview and the installer share this so version selection,
+/// target validation and dependency parsing cannot drift apart.
+priv fn resolve_candidate_from_project(
     root: str,
+    project: std.json.Value,
     project_id: str,
     kind: ContentKind,
     minecraft_version: Option<str>,
@@ -44,10 +47,8 @@ priv fn resolve_download(
     world: Option<str>,
     existing: Option<ContentRecord>,
     cancel: std.sync.Atomic<bool>,
-) -> Option<ResolvedVersion> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+) -> Option<VersionCandidate> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     ensure_not_cancelled(cancel)?
-    if !is_alphanumeric(project_id) { fail failure("Invalid Modrinth project ID.") }
-    let project = modrinth_json("$MODRINTH_API/project/$project_id", "Could not load Modrinth project")?
     let slug: str = json_str(project, "slug") ?? project_id.clone()
     let title: str = json_str(project, "title") ?? slug.clone()
     let versions = modrinth_json("$MODRINTH_API/project/$project_id/version", "Could not load Modrinth versions")?
@@ -117,9 +118,6 @@ priv fn resolve_download(
         target = std.path.join(std.path.join(world_dir, install_dir(kind)), filename)
     }
     let parent = try { std.path.parent(target)? } catch { _e => fail failure("Install target has no parent directory.") }
-    try { std.sys.Fs.make_dir_all(parent)? } catch { e => fail failure("Could not create install directory: $e") }
-    let real = try { std.path.resolve(parent)? } catch { e => fail failure("$e") }
-    let _ = try { relative_to(root, real)? } catch { _e => fail failure("Install path escapes the selected server directory.") }
 
     let record_id: str = match existing {
         .Some(record) => record.id.clone()
@@ -132,37 +130,112 @@ priv fn resolve_download(
             }
         }
     }
-    // Download only after the target was validated, so a bad target never
-    // leaves a temporary download behind.
-    let staged = fetch_staged(root, url, cancel)?
+    .Some(VersionCandidate {
+        project_id: project_id.clone(),
+        kind,
+        slug,
+        title,
+        version_id: version_id.clone(),
+        version_number: version_number.clone(),
+        published_at,
+        filename: filename.clone(),
+        game_versions: json_strings(chosen, "game_versions"),
+        loaders: json_strings(chosen, "loaders"),
+        dependencies,
+        dependency_refs,
+        url,
+        sha512: expected,
+        compat_warning: if fallback_used { compat_warning_text(minecraft_version) } else { "" },
+        record_id,
+        target,
+        previous_target: previous,
+    })
+}
+
+/// `.None` when the newest compatible version is the one already installed.
+priv fn resolve_version_candidate(
+    root: str,
+    project_id: str,
+    kind: ContentKind,
+    minecraft_version: Option<str>,
+    loader: Option<str>,
+    world: Option<str>,
+    existing: Option<ContentRecord>,
+    cancel: std.sync.Atomic<bool>,
+) -> Option<VersionCandidate> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    ensure_not_cancelled(cancel)?
+    if !is_alphanumeric(project_id) { fail failure("Invalid Modrinth project ID.") }
+    let project = modrinth_json("$MODRINTH_API/project/$project_id", "Could not load Modrinth project")?
+    resolve_candidate_from_project(
+        root,
+        project,
+        project_id,
+        kind,
+        minecraft_version,
+        loader,
+        world,
+        existing,
+        cancel,
+    )?
+}
+
+/// Downloads and hash-verifies one resolved candidate into a `DownloadPlan`.
+priv fn download_candidate(root: str, candidate: VersionCandidate, cancel: std.sync.Atomic<bool>) -> DownloadPlan needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let parent = try { std.path.parent(candidate.target)? } catch { _e => fail failure("Install target has no parent directory.") }
+    try { std.sys.Fs.make_dir_all(parent)? } catch { e => fail failure("Could not create install directory: $e") }
+    let real = try { std.path.resolve(parent)? } catch { e => fail failure("$e") }
+    let _ = try { relative_to(root, real)? } catch { _e => fail failure("Install path escapes the selected server directory.") }
+    if path_exists(candidate.target) && !is_file(candidate.target) {
+        fail failure("Install target is not a regular file: ${candidate.target}")
+    }
+    // The target is validated before downloading, so a bad path leaves no
+    // temporary download behind.
+    let staged = fetch_staged(root, candidate.url.clone(), cancel)?
     let actual = try { hash_file_sha512(staged.clone())? } catch { Fail { msg } => {
         discard_file(staged)
         fail failure(msg)
     } }
-    if actual != lower(expected) {
+    if actual != lower(candidate.sha512.clone()) {
         discard_file(staged)
-        fail failure("SHA-512 verification failed for $filename; no files were changed.")
+        fail failure("SHA-512 verification failed for ${candidate.filename}; no files were changed.")
     }
-    let plan = DownloadPlan {
-        record_id,
-        target,
-        previous_target: previous,
-        filename: filename.clone(),
+    DownloadPlan {
+        record_id: candidate.record_id.clone(),
+        target: candidate.target.clone(),
+        previous_target: candidate.previous_target.clone(),
+        filename: candidate.filename.clone(),
         staged_download: staged,
         hash: actual,
-        version_id: version_id.clone(),
-        version_number,
-        project_id: project_id.clone(),
-        project_slug: slug,
-        project_title: title,
-        kind,
-        game_versions: json_strings(chosen, "game_versions"),
-        loaders: json_strings(chosen, "loaders"),
-        dependencies,
-        published_at,
-        compat_warning: if fallback_used { compat_warning_text(minecraft_version) } else { "" },
+        version_id: candidate.version_id.clone(),
+        version_number: candidate.version_number.clone(),
+        project_id: candidate.project_id.clone(),
+        project_slug: candidate.slug.clone(),
+        project_title: candidate.title.clone(),
+        kind: candidate.kind,
+        game_versions: candidate.game_versions.clone(),
+        loaders: candidate.loaders.clone(),
+        dependencies: candidate.dependencies.clone(),
+        published_at: candidate.published_at.clone(),
+        compat_warning: candidate.compat_warning.clone(),
     }
-    .Some(ResolvedVersion { plan, dependencies: dependency_refs })
+}
+
+/// `.None` when the newest compatible version is the one already installed.
+priv fn resolve_download(
+    root: str,
+    project_id: str,
+    kind: ContentKind,
+    minecraft_version: Option<str>,
+    loader: Option<str>,
+    world: Option<str>,
+    existing: Option<ContentRecord>,
+    cancel: std.sync.Atomic<bool>,
+) -> Option<ResolvedVersion> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let resolved = resolve_version_candidate(root, project_id, kind, minecraft_version, loader, world, existing, cancel)?
+    let .Some(candidate) = resolved else { return .None }
+    let dependencies = candidate.dependency_refs.clone()
+    let plan = download_candidate(root, candidate, cancel)?
+    .Some(ResolvedVersion { plan, dependencies })
 }
 
 priv struct Backup {
@@ -345,20 +418,9 @@ priv fn install_batch(root: str, plans: [DownloadPlan], cancel: std.sync.Atomic<
     discard_tree(folder)
 }
 
-pub fn install_content(
-    server: str,
-    project_id: str,
-    kind: ContentKind,
-    minecraft_version: Option<str>,
-    loader: Option<str>,
-    world: Option<str>,
-    cancel: std.sync.Atomic<bool>,
-) -> InstallReport needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
-    ensure_not_cancelled(cancel)?
-    let root = open_root(server)?
-    let records = load_content_registry(root)?
-    // Cheap plugins/ listing for filename-based dependency skip detection;
-    // unlike inventory() this does not open every JAR as a ZIP.
+/// Managed records plus current plugin JAR names as dependency skip facts.
+priv fn installed_plugins_for(root: str, records: [ContentRecord]) -> Vec<InstalledPlugin> needs { std.sys.Fs } fails { Fail } {
+    // Cheap plugins/ listing; unlike inventory() this does not open every JAR as a ZIP.
     let plugin_files: Vec<str> = []
     let plugins_folder = std.path.join(root, "plugins")
     if is_dir(plugins_folder) {
@@ -368,9 +430,13 @@ pub fn install_content(
             }
         }
     }
-    let installed = build_installed_plugins(records.view_of(), plugin_files.view_of())
+    build_installed_plugins(records, plugin_files.view_of())
+}
+
+/// Finds the managed record updated by an install of this project/kind/world.
+priv fn find_existing_record(records: [ContentRecord], project_id: str, kind: ContentKind, world: Option<str>) -> Option<ContentRecord> {
     let existing: Option<ContentRecord> = .None
-    for record in records.view_of() {
+    for record in records {
         let same_project = match record.project_id.clone() {
             .Some(id) => id == project_id,
             .None => false,
@@ -384,36 +450,125 @@ pub fn install_content(
         existing = .Some(record.clone())
         break
     }
-    let resolved = resolve_download(root, project_id, kind, minecraft_version.clone(), loader.clone(), world, existing, cancel)?
-    // Note: the clones above keep the filters available for dependency resolution.
-    let .Some(main_resolved) = resolved else { fail failure("The latest compatible version is already installed.") }
-    let main_dependencies = main_resolved.dependencies
-    let warning = main_resolved.plan.compat_warning.clone()
-    let main_plan = main_resolved.plan
+    existing
+}
 
-    // M-6: for plugins, missing required dependencies join the SAME transaction
-    // batch. All resolution/download happens before apply_batch, so a failure
-    // leaves the plugins folder and registry untouched. The resolver appends
-    // dependency plans directly to this batch (file-backed, no in-memory bytes).
+/// IMP-17: resolves the main version and every missing required dependency
+/// without downloading anything, so the user can confirm the transaction.
+pub fn preview_install(
+    server: str,
+    project_id: str,
+    kind: ContentKind,
+    minecraft_version: Option<str>,
+    loader: Option<str>,
+    world: Option<str>,
+    cancel: std.sync.Atomic<bool>,
+) -> InstallPreview needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    ensure_not_cancelled(cancel)?
+    let root = open_root(server)?
+    let records = load_content_registry(root)?
+    let installed = installed_plugins_for(root, records.view_of())?
+    let existing = find_existing_record(records.view_of(), project_id, kind, world.clone())
+    let resolved_main = resolve_version_candidate(
+        root,
+        project_id.clone(),
+        kind,
+        minecraft_version.clone(),
+        loader.clone(),
+        world.clone(),
+        existing,
+        cancel,
+    )?
+    let .Some(candidate) = resolved_main else { fail failure("The latest compatible version is already installed.") }
+    let optional_count = optional_dependency_count(candidate.dependency_refs.view_of())
+    let dependencies: Vec<DependencyPreview> = []
+    if kind == .Plugin {
+        let required = required_dependency_refs(candidate.dependency_refs.clone())
+        let resolved = resolve_dependency_candidates(
+            root,
+            project_id.clone(),
+            required,
+            installed.view_of(),
+            minecraft_version,
+            loader,
+            cancel,
+        )?
+        let needs: Vec<DependencyNeed> = []
+        for entry in resolved {
+            needs.push(entry.need.clone())
+        }
+        dependencies = dependency_previews(needs)
+    }
+    let world_name: str = world.clone() ?? "".clone()
+    InstallPreview {
+        project_id: project_id.clone(),
+        kind,
+        world: world_name,
+        title: candidate.title,
+        version_number: candidate.version_number,
+        filename: candidate.filename,
+        dependencies,
+        optional_count,
+        compat_warning: candidate.compat_warning,
+    }
+}
+
+pub fn install_content(
+    server: str,
+    project_id: str,
+    kind: ContentKind,
+    minecraft_version: Option<str>,
+    loader: Option<str>,
+    world: Option<str>,
+    include_dependencies: bool,
+    cancel: std.sync.Atomic<bool>,
+) -> InstallReport needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    ensure_not_cancelled(cancel)?
+    let root = open_root(server)?
+    let records = load_content_registry(root)?
+    let installed = installed_plugins_for(root, records.view_of())?
+    let existing = find_existing_record(records.view_of(), project_id, kind, world.clone())
+    let resolved = resolve_version_candidate(
+        root,
+        project_id.clone(),
+        kind,
+        minecraft_version.clone(),
+        loader.clone(),
+        world,
+        existing,
+        cancel,
+    )?
+    let .Some(main_candidate) = resolved else { fail failure("The latest compatible version is already installed.") }
+    let main_dependencies = main_candidate.dependency_refs.clone()
+    let warning = main_candidate.compat_warning.clone()
+
+    // M-6/IMP-17: missing required dependencies (transitively) join the SAME
+    // transaction batch. All resolution/download happens before apply_batch,
+    // so a failure leaves the plugins folder and registry untouched.
     let batch: Vec<DownloadPlan> = []
+    let main_plan = download_candidate(root, main_candidate, cancel)?
     batch.push(main_plan)
-    let dependency_names = if kind == .Plugin {
+    let dependency_names = if kind == .Plugin && include_dependencies {
         let required = required_dependency_refs(main_dependencies)
-        try {
-            resolve_dependency_plans(
-                root,
-                required,
-                mut batch,
-                installed.view_of(),
-                records.view_of(),
-                minecraft_version,
-                loader,
-                cancel,
-            )?
-        } catch { Fail { msg } => {
-            discard_plan_downloads(batch.view_of())
-            fail failure(msg)
-        } }
+        if required.is_empty() {
+            Vec<str>.new()
+        } else {
+            try {
+                resolve_dependency_plans(
+                    root,
+                    project_id.clone(),
+                    required,
+                    mut batch,
+                    installed.view_of(),
+                    minecraft_version,
+                    loader,
+                    cancel,
+                )?
+            } catch { Fail { msg } => {
+                discard_plan_downloads(batch.view_of())
+                fail failure(msg)
+            } }
+        }
     } else {
         Vec<str>.new()
     }

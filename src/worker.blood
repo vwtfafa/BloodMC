@@ -475,6 +475,22 @@ pub fn run_job(
         .Search { query, kind } => try {
             .Searched { projects: search_modrinth(query, kind)?, error: "" }
         } catch { Fail { msg } => .Searched { projects: [], error: msg } }
+        .PreviewContent { directory, project_id, kind, world } => try {
+            let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.", dir)?
+            let target: Option<str> = if kind == .Datapack { .Some(world.clone()) } else { .None }
+            let preview = preview_install(
+                directory,
+                project_id,
+                kind,
+                metadata.minecraft_version.clone(),
+                loader_for(metadata.server_type),
+                target,
+                cancel,
+            )?
+            .ContentPreview { directory: directory.clone(), preview: .Some(preview), error: "" }
+        } catch { Fail { msg } =>
+            .ContentPreview { directory: directory.clone(), preview: .None, error: msg }
+        }
         .ListWorlds { directory } => try {
             let metadata = scan_server_cached(directory.clone(), dir, false)?
             let props = read_optional(std.path.join(directory.clone(), "server.properties")) ?? ""
@@ -487,7 +503,7 @@ pub fn run_job(
             ensure_server_not_live(mut manager, directory)?
             let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.", dir)?
             let target: Option<str> = if kind == .Datapack { .Some(world.clone()) } else { .None }
-            let report = install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target, cancel)?
+            let report = install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target, true, cancel)?
             // Installed plugins change the plugin count; drop the metadata cache entry.
             invalidate_meta_cache(dir, directory)
             .Installed {

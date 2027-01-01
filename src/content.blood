@@ -101,6 +101,30 @@ pub struct ResolvedVersion {
     pub dependencies: Vec<DependencyRef>
 }
 
+/// Metadata of the compatible Modrinth version before its file is downloaded
+/// (IMP-17). Shared by the preview and the transactional installer so version
+/// selection and validation cannot drift apart.
+pub struct VersionCandidate {
+    pub project_id: str
+    pub kind: ContentKind
+    pub slug: str
+    pub title: str
+    pub version_id: str
+    pub version_number: str
+    pub published_at: Option<str>
+    pub filename: str
+    pub game_versions: Vec<str>
+    pub loaders: Vec<str>
+    pub dependencies: Vec<str>
+    pub dependency_refs: Vec<DependencyRef>
+    pub url: str
+    pub sha512: str
+    pub compat_warning: str
+    pub record_id: str
+    pub target: str
+    pub previous_target: Option<str>
+}
+
 /// Minimal installed-plugin facts used by the pure dependency selection.
 pub struct InstalledPlugin {
     pub project_id: Option<str>
@@ -116,6 +140,27 @@ pub struct DependencyNeed {
     pub title: str
 }
 
+/// IMP-17: one required dependency shown in the pre-install preview.
+pub struct DependencyPreview {
+    pub project_id: str
+    pub slug: str
+    pub title: str
+}
+
+/// IMP-17: resolved main version and missing required dependencies, fetched
+/// before anything is downloaded so the user can confirm the transaction.
+pub struct InstallPreview {
+    pub project_id: str
+    pub kind: ContentKind
+    pub world: str
+    pub title: str
+    pub version_number: str
+    pub filename: str
+    pub dependencies: Vec<DependencyPreview>
+    pub optional_count: u64
+    pub compat_warning: str
+}
+
 /// Result of a content install: the main plan plus how many extra required
 /// dependency plans were committed in the same transaction.
 pub struct InstallReport {
@@ -124,8 +169,8 @@ pub struct InstallReport {
     pub warning: str
 }
 
-/// First-level dependency resolution is capped to keep a malicious or broken
-/// dependency graph small; transitive depth is intentionally not walked.
+/// Transitive dependency resolution is capped at this many missing plans to
+/// keep a malicious or broken dependency graph small.
 pub const MAX_DEPENDENCY_PLANS: u64 = 8
 
 // ---- Paths, metadata, registry and inventory -------------------------------

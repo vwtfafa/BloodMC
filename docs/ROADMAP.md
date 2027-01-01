@@ -32,14 +32,14 @@ BloodMC is a local-first Paper server manager. Since **0.2** the whole applicati
 - A malformed managed-content record is skipped instead of failing the whole inventory (M-14).
 - Registration result is shown in the form message (N-1); the datapack world field only shows on the Datapack tab (N-5); the stopped-confirmation resets on a new scan (N-3); the dead `LoadState/Loaded` path was removed (N-7).
 
-### Remaining work (updated 2026-12-31 after W3)
+### Remaining work (updated 2027-01-01)
 
 Done since the 0.2 rewrite: lifecycle/console (BMC-004), backups/restore with profiles and rotation
 (BMC-007, IMP-18), stdio MCP (BMC-008, IMP-32), W1 hardening (IMP-01..08), cooperative cancel/shutdown
 (IMP-09), Java detection/JVM settings (IMP-10), startup diagnostics/port preflight (IMP-11), console UX
 (IMP-12), profile rename/duplicate/remove (IMP-13), streaming file hashes and file-based download plans
 (IMP-14 core), content update hardening (IMP-15), world picker (IMP-16), required first-level dependencies
-(IMP-17 core), `server.properties` editor (IMP-20), metadata cache (IMP-24), log viewer (IMP-27),
+(IMP-17 core, including pre-install dependency preview and confirmation), `server.properties` editor (IMP-20), metadata cache (IMP-24), log viewer (IMP-27),
 monitoring RAM/uptime + SLP (IMP-28 A+B), backup schedules with per-server settings and retention (IMP-19),
 player/ops/whitelist/ban access lists (IMP-21), Home dashboard with attention items (IMP-23), server
 configuration/network hints on scanned servers (IMP-29), a redacted diagnostics/support bundle (IMP-30),
@@ -50,7 +50,7 @@ Windows native tests (IMP-35), UI refresh/theme tokens (IMP-37 core), and the Wi
 Open items, roughly in priority order (see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) for details):
 
 1. **Download progress/cancel (IMP-14 rest):** live progress and cancellation during curl downloads.
-2. **Dependency preview (IMP-17 rest):** show/confirm required dependencies before install; optional transitive resolution.
+2. **Optional dependency resolution (IMP-17 rest):** optionally resolve and install transitive dependencies; required dependencies are now previewed before install.
 3. **MCP depth:** action tools with confirmation gates and runtime lock (IMP-33), loopback Streamable HTTP (IMP-34).
 4. **UX/IA:** a11y/focus/narrow-window pass (IMP-37 rest).
 5. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, Modrinth icon cache (IMP-38), i18n preparation (IMP-39).

@@ -252,3 +252,63 @@ test "M-6 install success message reports the extra dependency count" {
     })
     assert s.content_message == "Content installed and verified successfully."
 }
+
+test "IMP-17 install requires reviewing a preview and cancellation downloads nothing" {
+    let s = State { content_directory: "G:/srv", content_confirmed_stopped: true }
+    let request = handle(mut s, Msg.Install { project_id: "abc", kind: .Plugin })
+    assert request.is_some()
+    assert s.content_loading
+    assert s.content_install_preview.is_none()
+    assert s.content_message.contains("preview")
+
+    let dependencies: Vec<DependencyPreview> = []
+    dependencies.push(DependencyPreview { project_id: "dep1", slug: "required", title: "RequiredPlugin" })
+    apply(mut s, Done.ContentPreview {
+        directory: "G:/srv",
+        preview: .Some(InstallPreview {
+            project_id: "abc",
+            kind: .Plugin,
+            world: "",
+            title: "Example Plugin",
+            version_number: "1.2.3",
+            filename: "example-1.2.3.jar",
+            dependencies,
+            optional_count: 2,
+            compat_warning: "Using a fallback compatible version.",
+        }),
+        error: "",
+    })
+    assert !s.content_loading
+    assert s.content_install_preview.is_some()
+    assert s.content_message.contains("Nothing has been downloaded")
+
+    assert handle(mut s, Msg.CancelInstall).is_none()
+    assert s.content_install_preview.is_none()
+    assert !s.content_confirmed_stopped
+    assert s.content_message.contains("No files were downloaded")
+}
+
+test "IMP-17 only explicit preview confirmation starts the install job" {
+    let dependencies: Vec<DependencyPreview> = []
+    let s = State {
+        content_directory: "G:/srv",
+        content_confirmed_stopped: true,
+        content_install_preview: .Some(InstallPreview {
+            project_id: "abc",
+            kind: .Plugin,
+            world: "",
+            title: "Example Plugin",
+            version_number: "1.2.3",
+            filename: "example-1.2.3.jar",
+            dependencies,
+            optional_count: 0,
+            compat_warning: "",
+        }),
+    }
+    let job = handle(mut s, Msg.ConfirmInstall)
+    assert job.is_some()
+    assert s.content_install_preview.is_none()
+    assert s.content_loading
+    assert !s.content_confirmed_stopped
+    assert s.content_message.contains("confirmed")
+}

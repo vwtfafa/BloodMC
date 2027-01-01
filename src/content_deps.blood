@@ -159,44 +159,87 @@ pub fn select_missing_needs(needs: Vec<DependencyNeed>, installed: [InstalledPlu
     missing
 }
 
-/// Resolves the first level of required plugin dependencies into download
-/// plans. Already-installed dependencies are skipped; every remaining plan is
-/// returned for the caller's single `apply_batch`. All resolution happens
-/// before any commit, so an unresolvable dependency fails the whole install.
-priv fn resolve_dependency_plans(
+/// Counts optional dependency entries so the preview can mention them without
+/// offering to install them automatically.
+pub fn optional_dependency_count(all: [DependencyRef]) -> u64 {
+    let count: u64 = 0
+    for dependency in all {
+        if lower(dependency.dependency_type) == "optional" { count += 1 }
+    }
+    count
+}
+
+/// Converts resolved missing needs into the display list of the preview.
+pub fn dependency_previews(needs: Vec<DependencyNeed>) -> Vec<DependencyPreview> {
+    let previews: Vec<DependencyPreview> = []
+    for need in needs {
+        previews.push(DependencyPreview {
+            project_id: need.project_id.clone(),
+            slug: need.slug.clone(),
+            title: need.title.clone(),
+        })
+    }
+    previews
+}
+
+priv struct ResolvedDependency {
+    pub need: DependencyNeed
+    pub candidate: VersionCandidate
+}
+
+/// Resolves a single dependency reference to a Modrinth project id; a
+/// version-only reference is looked up through `/version/{id}`.
+priv fn dependency_project_id(dependency: DependencyRef, cancel: std.sync.Atomic<bool>) -> Option<str> needs { std.sys.Process } fails { Fail } {
+    ensure_not_cancelled(cancel)?
+    let project_id: str = dependency.project_id.clone() ?? ""
+    if !project_id.is_empty() { return .Some(project_id) }
+    let version: str = dependency.version_id.clone() ?? ""
+    if version.is_empty() { return .None }
+    let version_json = try {
+        modrinth_json("$MODRINTH_API/version/$version", "Could not resolve a dependency version")?
+    } catch { Fail { msg } =>
+        fail failure("A required dependency version ($version) could not be resolved: $msg")
+    }
+    let resolved_project: str = json_str(version_json, "project_id") ?? ""
+    if resolved_project.is_empty() {
+        fail failure("A required dependency version ($version) does not identify a Modrinth project.")
+    }
+    .Some(resolved_project)
+}
+
+/// Resolves all missing required dependencies transitively into metadata-only
+/// candidates (IMP-17). Already installed projects/JARs are skipped, cycles and
+/// duplicates terminate through the seen-project list, and the total stays
+/// capped at `MAX_DEPENDENCY_PLANS`. Nothing is downloaded here.
+priv fn resolve_dependency_candidates(
     root: str,
+    root_project_id: str,
     refs: Vec<DependencyRef>,
-    mut batch: Vec<DownloadPlan>,
     installed: [InstalledPlugin],
-    records: [ContentRecord],
     minecraft_version: Option<str>,
     loader: Option<str>,
     cancel: std.sync.Atomic<bool>,
-) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
-    let needs: Vec<DependencyNeed> = []
+) -> Vec<ResolvedDependency> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let resolved: Vec<ResolvedDependency> = []
+    let queue: Vec<DependencyRef> = []
     for dependency in refs {
+        queue.push(dependency.clone())
+    }
+    let seen: Vec<str> = []
+    if !root_project_id.is_empty() { seen.push(root_project_id.clone()) }
+    let head: u64 = 0
+    while head < queue.len() {
+        if resolved.len() >= MAX_DEPENDENCY_PLANS { break }
         ensure_not_cancelled(cancel)?
-        let project_id: str = dependency.project_id.clone() ?? ""
-        // A version-only reference is resolved to its project via /version/{id}.
-        if project_id.is_empty() {
-            let version: str = dependency.version_id.clone() ?? ""
-            if version.is_empty() { continue }
-            let version_json = try {
-                modrinth_json("$MODRINTH_API/version/$version", "Could not resolve a dependency version")?
-            } catch { Fail { msg } =>
-                fail failure("A required dependency version ($version) could not be resolved: $msg")
-            }
-            let resolved_project: str = json_str(version_json, "project_id") ?? ""
-            if resolved_project.is_empty() {
-                fail failure("A required dependency version ($version) does not identify a Modrinth project.")
-            }
-            project_id = resolved_project
-        }
+        let dependency = queue[head].clone()
+        head += 1
+        let found_project = dependency_project_id(dependency.clone(), cancel)?
+        let .Some(project_id) = found_project else { continue }
         if !is_alphanumeric(project_id) {
             fail failure("A required dependency has an invalid Modrinth project ID.")
         }
-        // Managed records are the reliable, network-free skip signal; name/JAR
-        // matching happens in select_missing_needs once the slug is known.
+        if seen.contains(project_id.clone()) { continue }
+        seen.push(project_id.clone())
         if project_id_installed(project_id.clone(), installed) { continue }
         let project_json = try {
             modrinth_json("$MODRINTH_API/project/$project_id", "Could not load a required dependency project")?
@@ -205,46 +248,60 @@ priv fn resolve_dependency_plans(
         }
         let slug: str = json_str(project_json, "slug") ?? project_id.clone()
         let title: str = json_str(project_json, "title") ?? slug.clone()
-        needs.push(DependencyNeed { project_id, slug, title })
-    }
-
-    let missing = select_missing_needs(needs, installed, MAX_DEPENDENCY_PLANS)
-    let names: Vec<str> = []
-    for need in missing {
-        ensure_not_cancelled(cancel)?
-        let existing_dependency: Option<ContentRecord> = .None
-        for record in records {
-            let same_project = match record.project_id.clone() {
-                .Some(id) => id == need.project_id,
-                .None => false,
-            }
-            if record.managed && record.kind == "plugin" && same_project {
-                existing_dependency = .Some(record.clone())
-                break
-            }
-        }
-        let display = need.title.clone()
-        let resolved = try {
-            resolve_download(
+        let need = DependencyNeed { project_id: project_id.clone(), slug: slug.clone(), title: title.clone() }
+        if dependency_covered(need.clone(), installed) { continue }
+        let display = title.clone()
+        let resolved_candidate = try {
+            resolve_candidate_from_project(
                 root,
-                need.project_id.clone(),
+                project_json,
+                project_id.clone(),
                 .Plugin,
                 minecraft_version.clone(),
                 loader.clone(),
                 .None,
-                existing_dependency,
+                .None,
                 cancel,
             )?
         } catch { Fail { msg } =>
+            fail failure("Required dependency '$display' could not be resolved: $msg")
+        }
+        let .Some(candidate) = resolved_candidate else {
+            fail failure("Required dependency '$display' has no installable compatible version.")
+        }
+        for child in required_dependency_refs(candidate.dependency_refs.clone()) {
+            queue.push(child.clone())
+        }
+        resolved.push(ResolvedDependency { need, candidate })
+    }
+    resolved
+}
+
+/// Downloads every resolved missing dependency and appends its plan to the
+/// caller's single transaction batch. Resolution already succeeded, so a
+/// failure here is a download/hash failure reported before any commit.
+priv fn resolve_dependency_plans(
+    root: str,
+    root_project_id: str,
+    refs: Vec<DependencyRef>,
+    mut batch: Vec<DownloadPlan>,
+    installed: [InstalledPlugin],
+    minecraft_version: Option<str>,
+    loader: Option<str>,
+    cancel: std.sync.Atomic<bool>,
+) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    let resolved = resolve_dependency_candidates(root, root_project_id, refs, installed, minecraft_version, loader, cancel)?
+    let names: Vec<str> = []
+    for entry in resolved {
+        ensure_not_cancelled(cancel)?
+        let display = entry.need.title.clone()
+        let plan = try {
+            download_candidate(root, entry.candidate, cancel)?
+        } catch { Fail { msg } =>
             fail failure("Required dependency '$display' could not be downloaded: $msg")
         }
-        match resolved {
-            .None => continue,
-            .Some(found) => {
-                names.push(found.plan.project_title.clone())
-                batch.push(found.plan)
-            }
-        }
+        names.push(plan.project_title.clone())
+        batch.push(plan)
     }
     names
 }

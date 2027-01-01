@@ -34,6 +34,7 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
             s.installed = []
             s.selected_ids = []
             s.content_compat_warning = ""
+            s.content_install_preview = .None
             s.content_worlds = []
             s.content_level_name = ""
             s.world_menu_open = false
@@ -42,6 +43,41 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
             return .Some(.ListWorlds { directory })
         }
         .ConfirmContentStop => s.content_confirmed_stopped = !s.content_confirmed_stopped
+        .CancelInstall => {
+            if s.content_loading || s.content_install_preview.is_none() { return .None }
+            s.content_install_preview = .None
+            s.content_confirmed_stopped = false
+            s.content_compat_warning = ""
+            s.content_message = "Installation cancelled. No files were downloaded."
+        }
+        .ConfirmInstall => {
+            if s.content_loading { return .None }
+            let .Some(preview) = s.content_install_preview.clone() else {
+                s.content_message = "Request a new install preview before confirming."
+                return .None
+            }
+            if !s.content_confirmed_stopped {
+                s.content_message = "Confirm that the Minecraft server is fully stopped before installing content."
+                return .None
+            }
+            let directory = s.content_directory.clone()
+            if directory.is_empty() {
+                s.content_install_preview = .None
+                s.content_message = "Select a server before installing content."
+                return .None
+            }
+            s.content_install_preview = .None
+            s.content_loading = true
+            s.content_confirmed_stopped = false
+            s.content_compat_warning = ""
+            s.content_message = "Downloading and verifying the confirmed content and required dependencies..."
+            return .Some(.Install {
+                directory,
+                project_id: preview.project_id,
+                kind: preview.kind,
+                world: preview.world,
+            })
+        }
         .Scan => {
             if s.content_loading { return .None }
             let directory = content_target(s)
@@ -74,10 +110,10 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
                 return .None
             }
             s.content_loading = true
-            s.content_confirmed_stopped = false
+            s.content_install_preview = .None
             s.content_compat_warning = ""
-            s.content_message = "Resolving a compatible version and verifying its SHA-512 hash..."
-            return .Some(.Install { directory, project_id, kind, world: s.world.trim().clone() })
+            s.content_message = "Fetching compatible version and dependency details for the install preview..."
+            return .Some(.PreviewContent { directory, project_id, kind, world: s.world.trim().clone() })
         }
         .ToggleSelect { id } => {
             let updatable = false
@@ -178,6 +214,33 @@ priv fn apply_content(mut s: State, move done: Done) {
                 s.results = projects
             } else {
                 s.content_message = "Modrinth search failed: $error"
+            }
+        }
+        .ContentPreview { directory, preview, error } => {
+            s.content_loading = false
+            if directory != s.content_directory {
+                s.content_install_preview = .None
+                s.content_confirmed_stopped = false
+                s.content_message = "The install preview finished for another server."
+                return
+            }
+            if !error.is_empty() {
+                s.content_install_preview = .None
+                s.content_confirmed_stopped = false
+                s.content_compat_warning = ""
+                s.content_message = "Install preview failed: $error"
+                return
+            }
+            match preview {
+                .Some(details) => {
+                    s.content_install_preview = .Some(details)
+                    s.content_message = "Review the install details below. Nothing has been downloaded yet."
+                }
+                .None => {
+                    s.content_install_preview = .None
+                    s.content_confirmed_stopped = false
+                    s.content_message = "Install preview failed: Modrinth returned no version details."
+                }
             }
         }
         .Installed { directory, items, dependency_count, dependency_names, warning, error } => {

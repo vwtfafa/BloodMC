@@ -88,6 +88,62 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
                 100,
             )
         }
+        if s.content_install_preview is .Some(preview) {
+            let preview_style = v.style(ui.Style {
+                bg: .Some(rgb(C_WARN_SOFT)),
+                border: .Some(rgb(C_WARN_BORDER)),
+                border_w: 1.0,
+                radius: 12.0,
+                pad: ui.Insets.all(18.0),
+            })
+            v.col("install-preview", ui.Box { style: preview_style, gap: 10.0 }) { mut v =>
+                label_semi(mut v, "preview-title", "Review install before downloading", C_WARN, 15.0)
+                label(mut v, "project", preview.title, C_TEXT, 13.0)
+                label(
+                    mut v,
+                    "version",
+                    "Compatible version: ${preview.version_number}",
+                    C_TEXT_SOFT,
+                    12.5,
+                )
+                label(mut v, "filename", "File: ${preview.filename}", C_MUTED, 12.0)
+                if preview.dependencies.is_empty() {
+                    label(mut v, "dependencies", "Missing required dependencies: none", C_TEXT_SOFT, 12.0)
+                } else {
+                    label(
+                        mut v,
+                        "dependencies-title",
+                        "Missing required dependencies (${preview.dependencies.len()}):",
+                        C_TEXT_SOFT,
+                        12.0,
+                    )
+                    v.col("dependencies", ui.Box { gap: 3.0 }) { mut v =>
+                        for i in 0..preview.dependencies.len() {
+                            v.row_ix(i, ui.Box {}) { mut v =>
+                                label(mut v, "dependency", "• ${preview.dependencies[i].title}", C_MUTED, 12.0)
+                            }
+                        }
+                    }
+                }
+                let optional_noun = if preview.optional_count == 1 { "dependency" } else { "dependencies" }
+                label(
+                    mut v,
+                    "optional",
+                    "${preview.optional_count} optional $optional_noun (not installed automatically)",
+                    C_MUTED,
+                    12.0,
+                )
+                if !preview.compat_warning.is_empty() {
+                    para(mut v, "compat-warning", preview.compat_warning, C_WARN, 12.0, 100)
+                }
+                v.row("preview-actions", ui.Box { gap: 8.0 }) { mut v =>
+                    let confirm_style = btn_primary(mut v)
+                    v.button_styled("confirm-install", "Install & verify", confirm_style, Msg.ConfirmInstall)
+                    let cancel_style = btn_secondary(mut v)
+                    v.button_styled("cancel-install", "Cancel", cancel_style, Msg.CancelInstall)
+                }
+            }
+        }
     }
 
     v.col("installed-card", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>

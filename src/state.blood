@@ -101,6 +101,7 @@ pub enum Job {
     Search { query: str, kind: ContentKind },
     ListWorlds { directory: str },
     OpenConsoleFolder { directory: str, logs: bool },
+    PreviewContent { directory: str, project_id: str, kind: ContentKind, world: str },
     Install { directory: str, project_id: str, kind: ContentKind, world: str },
     CheckUpdates { directory: str },
     UpdateContent { directory: str, ids: Vec<str> },
@@ -156,6 +157,7 @@ pub enum Done {
     Eula { error: str },
     Worlds { directory: str, level_name: str, worlds: Vec<str>, error: str },
     ConsoleFolderOpened { logs: bool, error: str },
+    ContentPreview { directory: str, preview: Option<InstallPreview>, error: str },
     Scanned { directory: str, items: Vec<InstalledContent>, error: str },
     Searched { projects: Vec<ModrinthProject>, error: str },
     Installed { directory: str, items: Vec<InstalledContent>, dependency_count: u64, dependency_names: Vec<str>, warning: str, error: str },
@@ -248,6 +250,8 @@ pub enum Msg {
     ConsoleQuick { command: str },
     OpenConsoleFolder { logs: bool },
     ConfirmContentStop,
+    ConfirmInstall,
+    CancelInstall,
     Scan,
     Kind { kind: ContentKind },
     Search,
@@ -388,6 +392,7 @@ pub struct State {
     pub content_loading: bool = false
     pub content_confirmed_stopped: bool = false
     pub content_compat_warning: str = ""
+    pub content_install_preview: Option<InstallPreview> = .None
     pub app_loading: bool = false
     pub app_message: str = "Check GitHub for the newest BloodMC build."
     pub update: Option<UpdateInfo> = .None
