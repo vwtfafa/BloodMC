@@ -177,8 +177,31 @@ pub fn check_download(build: PaperBuild) fails { Fail } {
 }
 
 /// Downloads into a temporary file and checks size and SHA-256. Any failure removes the file.
-priv fn download_verified(build: PaperBuild, temp: str) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
-    http_download(build.url, temp, 512 * 1024 * 1024)?
+priv fn download_verified(
+    build: PaperBuild,
+    temp: str,
+    cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    report: |bool, u64, u64| -> (),
+) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+    if cancelled(cancel) || cancelled(download_cancel) { fail failure("Operation cancelled.") }
+    let total = match build.size.clone() {
+        .Some(size) => size,
+        .None => 0,
+    }
+    http_download_with_progress(
+        build.url,
+        temp,
+        512 * 1024 * 1024,
+        total,
+        cancel,
+        download_cancel,
+        report,
+    )?
+    if cancelled(cancel) || cancelled(download_cancel) {
+        discard_file(temp)
+        fail failure("Operation cancelled.")
+    }
     let size = try { std.sys.Fs.stat(temp)?.len } catch { e => {
         discard_file(temp)
         fail failure("could not inspect downloaded file: $e")
@@ -215,7 +238,14 @@ fn restore_jar_backup(backup: str, target: str) -> str needs { std.sys.Fs } {
 }
 
 /// Downloads a freshly resolved build into an empty directory and writes an unaccepted EULA.
-pub fn create_server_files(version: str, build_id: u64, directory: str) -> PaperBuild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+pub fn create_server_files(
+    version: str,
+    build_id: u64,
+    directory: str,
+    cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    report: |bool, u64, u64| -> (),
+) -> PaperBuild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     let build = resolve_build(version, build_id)?
     check_download(build)?
 
@@ -229,7 +259,7 @@ pub fn create_server_files(version: str, build_id: u64, directory: str) -> Paper
     let suffix = unix_nanos()
     let jar_path = std.path.join(directory, build.name)
     let temp = std.path.join(directory, ".${build.name}.$suffix.bloodmc-download")
-    try { download_verified(build, temp)? } catch { Fail { msg } => fail failure("Paper download failed: $msg") }
+    try { download_verified(build.clone(), temp, cancel, download_cancel, report)? } catch { Fail { msg } => fail failure("Paper download failed: $msg") }
     try { move_file(temp, jar_path, "Could not install verified Paper JAR")? } catch { Fail { msg } => {
         discard_file(temp)
         fail failure(msg)
@@ -246,7 +276,15 @@ pub fn create_server_files(version: str, build_id: u64, directory: str) -> Paper
 }
 
 /// Installs the newest stable build for the same Minecraft version. The previous JAR is kept.
-pub fn update_server_jar(version: str, installed_build: u64, jar_name: str, directory: str) -> PaperBuild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+pub fn update_server_jar(
+    version: str,
+    installed_build: u64,
+    jar_name: str,
+    directory: str,
+    cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    report: |bool, u64, u64| -> (),
+) -> PaperBuild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     if !safe_jar_name(jar_name) { fail failure("The installed server JAR name is invalid.") }
     let builds = paper_builds(version)?
     let latest: u64 = 0
@@ -266,7 +304,7 @@ pub fn update_server_jar(version: str, installed_build: u64, jar_name: str, dire
     let suffix = unix_nanos()
     let temp = std.path.join(directory, ".$jar_name.$suffix.bloodmc-update")
     let backup = std.path.join(directory, "$jar_name.build-$installed_build.bloodmc-backup-$suffix")
-    try { download_verified(fresh, temp)? } catch { Fail { msg } => fail failure("Paper update download failed: $msg") }
+    try { download_verified(fresh.clone(), temp, cancel, download_cancel, report)? } catch { Fail { msg } => fail failure("Paper update download failed: $msg") }
 
     try { move_file(target, backup, "Could not back up current JAR")? } catch { Fail { msg } => {
         discard_file(temp)

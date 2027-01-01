@@ -367,7 +367,14 @@ pub fn run_job(
         } catch { Fail { msg } => .Builds { builds: [], error: msg } }
         .Create { name, directory, version, build } => {
             let failed = try {
-                let _ = create_server_files(version, build, directory)?
+                let _ = create_server_files(version, build, directory, cancel, download_cancel) { active, received, total =>
+                    let _ = results.try_send(.DownloadProgress {
+                        active,
+                        label: "Paper server download",
+                        received,
+                        total,
+                    })
+                }?
                 invalidate_meta_cache(dir, directory)
                 ""
             } catch { Fail { msg } => "$msg" }
@@ -460,7 +467,14 @@ pub fn run_job(
         } catch { Fail { msg } => .ServerScanned { directory: directory.clone(), metadata: .None, hints: [], error: msg } }
         .UpdatePaper { directory, version, build, jar } => try {
             ensure_server_not_live(mut manager, directory)?
-            let updated = update_server_jar(version, build, jar, directory)?
+            let updated = update_server_jar(version, build, jar, directory, cancel, download_cancel) { active, received, total =>
+                let _ = results.try_send(.DownloadProgress {
+                    active,
+                    label: "Paper server update",
+                    received,
+                    total,
+                })
+            }?
             let metadata = try { Option<ServerMetadata>.Some(scan_server_cached(directory, dir, true)?) } catch { Fail { .. } => Option<ServerMetadata>.None }
             if metadata.is_none() { invalidate_meta_cache(dir, directory) }
             .PaperUpdated { build: updated.id, metadata, error: "" }
@@ -574,7 +588,14 @@ pub fn run_job(
             .AppChecked { update: check_latest()?, error: "" }
         } catch { Fail { msg } => .AppChecked { update: .None, error: msg } }
         .InstallApp { update } => try {
-            download_and_launch(update, temp)?
+            download_and_launch(update, temp, cancel, download_cancel) { active, received, total =>
+                let _ = results.try_send(.DownloadProgress {
+                    active,
+                    label: "BloodMC application update",
+                    received,
+                    total,
+                })
+            }?
             .AppLaunched { error: "" }
         } catch { Fail { msg } => .AppLaunched { error: msg } }
         .DetectJava => {

@@ -339,7 +339,13 @@ priv fn can_stage_update(staged_path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Downloads, verifies and stages the update, then starts the swap helper.
-pub fn download_and_launch(update: UpdateInfo, temp: str) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+pub fn download_and_launch(
+    update: UpdateInfo,
+    temp: str,
+    cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    report: |bool, u64, u64| -> (),
+) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
     if !(std.os.target() is .Windows) { fail failure("Self-updating is only supported on Windows.") }
     let executable = current_exe()?
     let candidates = staged_update_candidates(executable.clone(), temp.clone())
@@ -359,7 +365,22 @@ pub fn download_and_launch(update: UpdateInfo, temp: str) needs { std.sys.Proces
     if staged.is_empty() {
         fail failure("No writable folder was found to stage the update (tried: $tried). Choose a writable BloodMC location or check folder permissions.")
     }
-    try { http_download(update.download_url, staged, MAX_UPDATE_BYTES)? } catch { Fail { msg } => fail failure("Download failed: $msg") }
+    if cancelled(cancel) || cancelled(download_cancel) { fail failure("Operation cancelled.") }
+    try {
+        http_download_with_progress(
+            update.download_url,
+            staged,
+            MAX_UPDATE_BYTES,
+            update.size,
+            cancel,
+            download_cancel,
+            report,
+        )?
+    } catch { Fail { msg } => fail failure("Download failed: $msg") }
+    if cancelled(cancel) || cancelled(download_cancel) {
+        discard_file(staged)
+        fail failure("Operation cancelled.")
+    }
     let size = try { std.sys.Fs.stat(staged.clone())?.len } catch { e => {
         discard_file(staged)
         fail failure("Could not inspect downloaded executable: $e")
