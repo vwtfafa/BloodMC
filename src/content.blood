@@ -118,6 +118,7 @@ pub struct VersionCandidate {
     pub dependencies: Vec<str>
     pub dependency_refs: Vec<DependencyRef>
     pub url: str
+    pub file_size: u64
     pub sha512: str
     pub compat_warning: str
     pub record_id: str

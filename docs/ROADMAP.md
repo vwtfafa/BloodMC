@@ -49,8 +49,8 @@ Windows native tests (IMP-35), UI refresh/theme tokens (IMP-37 core), and the Wi
 
 Open items, roughly in priority order (see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) for details):
 
-1. **Download progress/cancel (IMP-14 rest):** live progress and cancellation during curl downloads.
-2. **Optional dependency resolution (IMP-17 rest):** optionally resolve and install transitive dependencies; required dependencies are now previewed before install.
+1. **Download progress/cancel (IMP-14 rest):** content installs and updates now show live byte progress and can stop curl; extend this to Paper downloads and the self-updater.
+2. **Optional dependency resolution (IMP-17 rest):** optionally resolve and install transitive dependencies; required dependencies are previewed before install.
 3. **MCP depth:** action tools with confirmation gates and runtime lock (IMP-33), loopback Streamable HTTP (IMP-34).
 4. **UX/IA:** a11y/focus/narrow-window pass (IMP-37 rest).
 5. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, Modrinth icon cache (IMP-38), i18n preparation (IMP-39).

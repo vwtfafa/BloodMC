@@ -462,6 +462,38 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     100,
                 )
             }
+            if s.download_active {
+                let download_style = v.style(ui.Style {
+                    bg: .Some(rgb(C_WARN_SOFT)),
+                    border: .Some(rgb(C_WARN_BORDER)),
+                    border_w: 1.0,
+                    radius: 10.0,
+                    pad: ui.Insets.xy(14.0, 10.0),
+                })
+                v.row("download-progress", ui.Box {
+                    style: download_style,
+                    justify: .SpaceBetween,
+                    align: .Center,
+                    gap: 12.0,
+                }) { mut v =>
+                    v.col("download-details", ui.Box { gap: 3.0 }) { mut v =>
+                        label_med(mut v, "download-label", s.download_label, C_WARN, 12.5)
+                        label(
+                            mut v,
+                            "download-size",
+                            download_progress_text(s.download_received, s.download_total),
+                            C_TEXT_SOFT,
+                            12.0,
+                        )
+                    }
+                    if s.download_cancel_requested {
+                        label(mut v, "download-cancelling", "Stopping download…", C_MUTED, 12.0)
+                    } else {
+                        let cancel_style = btn_secondary(mut v)
+                        v.button_styled("cancel-download", "Cancel download", cancel_style, Msg.CancelDownload)
+                    }
+                }
+            }
             v.stack("page-stack", ui.Box { h: .Fill }) { mut v =>
                 v.scroll("page", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
                     match s.page {

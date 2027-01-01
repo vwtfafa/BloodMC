@@ -289,6 +289,8 @@ priv fn resolve_dependency_plans(
     minecraft_version: Option<str>,
     loader: Option<str>,
     cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    report: |bool, u64, u64| -> (),
 ) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     let resolved = resolve_dependency_candidates(root, root_project_id, refs, installed, minecraft_version, loader, cancel)?
     let names: Vec<str> = []
@@ -296,7 +298,7 @@ priv fn resolve_dependency_plans(
         ensure_not_cancelled(cancel)?
         let display = entry.need.title.clone()
         let plan = try {
-            download_candidate(root, entry.candidate, cancel)?
+            download_candidate(root, entry.candidate, cancel, download_cancel, report)?
         } catch { Fail { msg } =>
             fail failure("Required dependency '$display' could not be downloaded: $msg")
         }

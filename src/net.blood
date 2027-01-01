@@ -125,3 +125,92 @@ pub fn http_download(url: str, target: str, max_bytes: u64) needs { std.sys.Proc
         }
     }
 }
+
+/// Downloads to a file while sampling its size and allowing the caller to stop curl.
+pub fn http_download_with_progress(
+    url: str,
+    target: str,
+    max_bytes: u64,
+    total_bytes: u64,
+    cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    report: |bool, u64, u64| -> (),
+) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+    let cmd = curl_command(600)
+    cmd.args.push("--max-filesize")
+    cmd.args.push("$max_bytes")
+    cmd.args.push("--output")
+    cmd.args.push(target.clone())
+    cmd.args.push(url.clone())
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Capture,
+        stderr: .Capture,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch {
+        e => fail failure("Could not start curl: $e")
+    }
+    let received: u64 = 0
+    report(true, received, total_bytes)
+    defer { report(false, received, total_bytes) }
+    let output = loop {
+        if cancelled(cancel) || cancelled(download_cancel) {
+            std.sys.IoChild.abort(move child)
+            discard_file(target.clone())
+            fail failure("Operation cancelled.")
+        }
+        let exit = try {
+            std.sys.IoChild.wait_within(mut child, 100_000_000)?
+        } catch {
+            e => {
+                std.sys.IoChild.abort(move child)
+                discard_file(target.clone())
+                fail failure("curl download failed: $e")
+            }
+        }
+        received = if path_exists(target) {
+            try { std.sys.Fs.stat(target.clone())?.len } catch {
+                e => {
+                    std.sys.IoChild.abort(move child)
+                    discard_file(target.clone())
+                    fail failure("Could not inspect download progress: $e")
+                }
+            }
+        } else {
+            0
+        }
+        report(true, received, total_bytes)
+        if received > max_bytes {
+            std.sys.IoChild.abort(move child)
+            discard_file(target.clone())
+            fail failure("Download exceeds the $max_bytes-byte safety limit.")
+        }
+        match exit {
+            .Some(_) => {
+                let output = try { std.sys.IoChild.close(move child)? } catch {
+                    e => {
+                        discard_file(target.clone())
+                        fail failure("Could not finish curl download: $e")
+                    }
+                }
+                break output
+            }
+            .None => {}
+        }
+    }
+    match output.status {
+        .Code { code } => {
+            if code != 0 {
+                discard_file(target.clone())
+                fail failure(curl_failure_message(code.to_u64(), output.stderr))
+            }
+        }
+        _ => {
+            discard_file(target.clone())
+            fail failure(curl_failure_message(0, output.stderr))
+        }
+    }
+}

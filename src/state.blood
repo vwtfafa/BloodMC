@@ -153,6 +153,7 @@ pub enum Done {
     ProcessStats { directory: str, managed: bool, pid: u32, ram_kb: u64, started_ns: u64, now_ns: u64, error: str },
     ServerPing { directory: str, online: bool, version_name: str, players_online: u64, players_max: u64, description: str, error: str },
     ConsoleCopied { lines: u64, error: str },
+    DownloadProgress { active: bool, label: str, received: u64, total: u64 },
     PaperUpdated { build: u64, metadata: Option<ServerMetadata>, error: str },
     Eula { error: str },
     Worlds { directory: str, level_name: str, worlds: Vec<str>, error: str },
@@ -252,6 +253,7 @@ pub enum Msg {
     ConfirmContentStop,
     ConfirmInstall,
     CancelInstall,
+    CancelDownload,
     Scan,
     Kind { kind: ContentKind },
     Search,
@@ -393,6 +395,11 @@ pub struct State {
     pub content_confirmed_stopped: bool = false
     pub content_compat_warning: str = ""
     pub content_install_preview: Option<InstallPreview> = .None
+    pub download_active: bool = false
+    pub download_label: str = ""
+    pub download_received: u64 = 0
+    pub download_total: u64 = 0
+    pub download_cancel_requested: bool = false
     pub app_loading: bool = false
     pub app_message: str = "Check GitHub for the newest BloodMC build."
     pub update: Option<UpdateInfo> = .None
@@ -546,6 +553,7 @@ pub fn done_is_auxiliary(done: Done) -> bool {
         .ConsoleLines { .. } => true,
         .ProcessStats { .. } => true,
         .ServerPing { .. } => true,
+        .DownloadProgress { .. } => true,
         _ => false,
     }
 }

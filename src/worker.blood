@@ -240,6 +240,8 @@ pub fn run_job(
     mut manager: ServerManager,
     move job: Job,
     cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    results: std.sync.Channel<Done>,
 ) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
     match move job {
         .ProcessStats { directory } => {
@@ -503,7 +505,24 @@ pub fn run_job(
             ensure_server_not_live(mut manager, directory)?
             let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.", dir)?
             let target: Option<str> = if kind == .Datapack { .Some(world.clone()) } else { .None }
-            let report = install_content(directory, project_id, kind, metadata.minecraft_version.clone(), loader_for(metadata.server_type), target, true, cancel)?
+            let report = install_content(
+                directory,
+                project_id,
+                kind,
+                metadata.minecraft_version.clone(),
+                loader_for(metadata.server_type),
+                target,
+                true,
+                cancel,
+                download_cancel,
+            ) { active, received, total =>
+                let _ = results.try_send(.DownloadProgress {
+                    active,
+                    label: "Plugin/datapack content",
+                    received,
+                    total,
+                })
+            }?
             // Installed plugins change the plugin count; drop the metadata cache entry.
             invalidate_meta_cache(dir, directory)
             .Installed {
@@ -531,7 +550,21 @@ pub fn run_job(
         .UpdateContent { directory, ids } => try {
             ensure_server_not_live(mut manager, directory)?
             let metadata = server_target(directory, "Identify it before updating.", dir)?
-            let count = update_many(directory, ids.view_of(), metadata.minecraft_version.clone(), loader_for(metadata.server_type), cancel)?
+            let count = update_many(
+                directory,
+                ids.view_of(),
+                metadata.minecraft_version.clone(),
+                loader_for(metadata.server_type),
+                cancel,
+                download_cancel,
+            ) { active, received, total =>
+                let _ = results.try_send(.DownloadProgress {
+                    active,
+                    label: "Plugin/datapack updates",
+                    received,
+                    total,
+                })
+            }?
             // Replaced plugin JARs change the plugin fingerprint; drop the entry explicitly.
             invalidate_meta_cache(dir, directory)
             .ContentUpdated { directory: directory.clone(), count, items: inventory(directory)?, error: "" }
@@ -828,11 +861,13 @@ pub fn work(
     jobs: std.sync.Channel<Job>,
     results: std.sync.Channel<Done>,
     cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
     let manager = manager_new()
     while !cancelled(cancel) {
         let job = try { jobs.recv()? } catch { _e => break }
-        let done = run_job(dir, temp, java_env.clone(), mut manager, move job, cancel)
+        download_cancel.store(false, std.sync.Ordering.Release)
+        let done = run_job(dir, temp, java_env.clone(), mut manager, move job, cancel, download_cancel, results)
         let _ = results.try_send(done)
     }
     shutdown_all(move manager)

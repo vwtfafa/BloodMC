@@ -25,8 +25,8 @@ Dieser Abschnitt ergänzt das historische Audit vom 2026-12-30 (HEAD `14727dc`).
 
 ### Teilweise umgesetzt
 
-- **IMP-14:** Streaming-Dateihashes in 1-MiB-Chunks (`hash_file_sha256`/`hash_file_sha512`) und dateibasierte `DownloadPlan.staged_download`-Pläne sind vorhanden; Live-Downloadfortschritt und Abbruch während eines laufenden curl-Downloads im UI fehlen weiterhin.
-- **IMP-17:** Required-Dependencies werden (nur erste Ebene, max. 8) aufgelöst, gegen installierte Plugins/JARs geprüft und transaktional im selben Batch installiert; eine Install-Vorschau mit Checkbox/Bestätigung und transitive Auflösung fehlen.
+- **IMP-14:** Streaming-Dateihashes in 1-MiB-Chunks (`hash_file_sha256`/`hash_file_sha512`) und dateibasierte `DownloadPlan.staged_download`-Pläne sind vorhanden. Content-Installationen/-Updates zeigen jetzt Live-Bytefortschritt und können den curl-Prozess abbrechen; Paper- und Self-Updater-Downloads bleiben noch blockierend.
+- **IMP-17:** Required-Dependencies werden (nur erste Ebene, max. 8) aufgelöst, vor dem Download in einer Install-Vorschau angezeigt und nach Bestätigung transaktional im selben Batch installiert; optionale transitive Auflösung bleibt offen.
 
 ### Weiterhin offen
 
@@ -37,8 +37,8 @@ Dieser Abschnitt ergänzt das historische Audit vom 2026-12-30 (HEAD `14727dc`).
 1. **Backups streamen statt im RAM bauen:** `create_backup` liest jede Datei komplett (`Fs.read`), baut das gesamte `zip.Archive` im Speicher und schreibt erst am Ende `to_bytes` (`backups.blood:453-473`). Für große Server (>1 GB) ist das die größte verbleibende Speicher-/Stabilitätslast.
 2. **JAR-Metadaten begrenzt lesen:** `detect_jar_contents` (`metadata.blood:219-227`) liest das komplette Server-JAR und `zip_text` (`content.blood:327-329`) jedes Plugin-JAR vollständig, nur um Manifest/`plugin.yml` zu lesen. Bounded Reads bzw. ein Inventar-Cache würden Scan und Start deutlich entlasten.
 3. **Update-Vertrauenskette (IMP-31):** Ed25519-Signatur des Manifests plus Anti-Rollback/Sequenzprüfung in CI und Updater sowie ein `%TEMP%`-Staging-Fallback, wenn der EXE-Ordner nicht beschreibbar ist (`updater.blood:195-217` staged weiterhin neben der EXE).
-4. **Download-Fortschritt und Abbruch (IMP-14-Rest):** curl läuft blockierend über `Process.run` mit 600-s-Timeout; Fortschritt aus der Temp-Datei und ein Abbruch, der den laufenden Download beendet, fehlen.
-5. **Content-Vorschau (IMP-17-Rest):** Required-Dependencies vor der Installation mit Namen anzeigen und bestätigen lassen; optional transitive Auflösung.
+4. **Download-Fortschritt und Abbruch (IMP-14-Rest):** Paper- und Self-Updater-Downloads laufen weiterhin blockierend über `Process.run`; die Content-Downloads haben Fortschritt und Prozessabbruch.
+5. **Optionale transitive Abhängigkeiten (IMP-17-Rest):** optionale Dependencies gezielt auswählen und transitive Auflösung anbieten.
 6. **Produktlücken:** Onboarding/`start.bat`-Import (IMP-22), Spieler-Verwaltung (IMP-21), Home-Dashboard (IMP-23), Server-Detailansicht (IMP-25), Befehlspalette (IMP-26), Backup-Zeitpläne (IMP-19), Hinweise (IMP-29), Diagnose-Paket (IMP-30), MCP-Aktionen/HTTP (IMP-33/34), Icon-Cache (IMP-38), i18n (IMP-39).
 7. **Modularisierung:** `view.blood` (~101 KB), `update.blood` (~74 KB), `content.blood` (~66 KB) und `worker.blood` (~31 KB) sind die Hotfiles mit den meisten Merge-Konflikten; eine Aufteilung (z. B. Seiten-Views, Content-Core/Dependencies/Updates, Update-Handler) würde parallele Arbeit erleichtern.
 8. **Tests/Barrierefreiheit:** Render-Tests pro Seite mit realistisch gefülltem State (IMP-36) und A11y-/Schmal-Fenster-Pass (IMP-37) ergänzen.

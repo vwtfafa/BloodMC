@@ -5,14 +5,22 @@ namespace bloodmc
 /// Downloads into the server's own staging folder and returns the path of the
 /// temporary file, so that nothing is replaced before the hash is checked.
 /// The caller verifies it and `apply_batch` removes it after the transaction.
-priv fn fetch_staged(root: str, url: str, cancel: std.sync.Atomic<bool>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
-    ensure_not_cancelled(cancel)?
+priv fn fetch_staged(
+    root: str,
+    url: str,
+    total_bytes: u64,
+    cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    report: |bool, u64, u64| -> (),
+) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    if download_cancelled(cancel, download_cancel) { fail failure("Operation cancelled.") }
     let folder = std.path.join(root, ".bloodmc")
     try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail failure("$e") }
     let temp = std.path.join(folder, "download-${unix_nanos()}.tmp")
-    try { http_download(url, temp.clone(), MAX_DOWNLOAD_BYTES)? } catch { Fail { msg } => fail failure("Download failed: $msg") }
-    // Cancellation requested while curl was running: remove the temp download.
-    if cancelled(cancel) {
+    try {
+        http_download_with_progress(url, temp.clone(), MAX_DOWNLOAD_BYTES, total_bytes, cancel, download_cancel, report)?
+    } catch { Fail { msg } => fail failure("Download failed: $msg") }
+    if download_cancelled(cancel, download_cancel) {
         discard_file(temp)
         fail failure("Operation cancelled.")
     }
@@ -25,6 +33,10 @@ priv fn fetch_staged(root: str, url: str, cancel: std.sync.Atomic<bool>) -> str 
         fail failure("Download exceeds the 256 MiB safety limit.")
     }
     temp
+}
+
+priv fn download_cancelled(cancel: std.sync.Atomic<bool>, download_cancel: std.sync.Atomic<bool>) -> bool {
+    cancelled(cancel) || cancelled(download_cancel)
 }
 
 /// Removes the temporary files of plans that were never handed to `apply_batch`.
@@ -76,6 +88,7 @@ priv fn resolve_candidate_from_project(
     let .Some(file_index) = choose_version_file(files, kind) else { fail failure("Version has no installable file.") }
     let .Some(file) = files.at_view(file_index) else { fail failure("Version has no files.") }
     let .Some(filename) = json_str(file, "filename") else { fail failure("Version file has no filename.") }
+    let file_size = json_u64(file, "size") ?? 0
     if !safe_content_name(filename) { fail failure("Modrinth returned an unsafe content filename.") }
     if kind == .Plugin && !lower(filename).ends_with(".jar") { fail failure("Modrinth returned a non-JAR file for a plugin install.") }
     if kind == .Datapack && !lower(filename).ends_with(".zip") { fail failure("Modrinth returned a non-datapack archive for a datapack install.") }
@@ -144,6 +157,7 @@ priv fn resolve_candidate_from_project(
         dependencies,
         dependency_refs,
         url,
+        file_size,
         sha512: expected,
         compat_warning: if fallback_used { compat_warning_text(minecraft_version) } else { "" },
         record_id,
@@ -180,7 +194,14 @@ priv fn resolve_version_candidate(
 }
 
 /// Downloads and hash-verifies one resolved candidate into a `DownloadPlan`.
-priv fn download_candidate(root: str, candidate: VersionCandidate, cancel: std.sync.Atomic<bool>) -> DownloadPlan needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+priv fn download_candidate(
+    root: str,
+    candidate: VersionCandidate,
+    cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    report: |bool, u64, u64| -> (),
+) -> DownloadPlan needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    if download_cancelled(cancel, download_cancel) { fail failure("Operation cancelled.") }
     let parent = try { std.path.parent(candidate.target)? } catch { _e => fail failure("Install target has no parent directory.") }
     try { std.sys.Fs.make_dir_all(parent)? } catch { e => fail failure("Could not create install directory: $e") }
     let real = try { std.path.resolve(parent)? } catch { e => fail failure("$e") }
@@ -190,7 +211,11 @@ priv fn download_candidate(root: str, candidate: VersionCandidate, cancel: std.s
     }
     // The target is validated before downloading, so a bad path leaves no
     // temporary download behind.
-    let staged = fetch_staged(root, candidate.url.clone(), cancel)?
+    let staged = fetch_staged(root, candidate.url.clone(), candidate.file_size, cancel, download_cancel, report)?
+    if download_cancelled(cancel, download_cancel) {
+        discard_file(staged)
+        fail failure("Operation cancelled.")
+    }
     let actual = try { hash_file_sha512(staged.clone())? } catch { Fail { msg } => {
         discard_file(staged)
         fail failure(msg)
@@ -230,11 +255,13 @@ priv fn resolve_download(
     world: Option<str>,
     existing: Option<ContentRecord>,
     cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    report: |bool, u64, u64| -> (),
 ) -> Option<ResolvedVersion> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     let resolved = resolve_version_candidate(root, project_id, kind, minecraft_version, loader, world, existing, cancel)?
     let .Some(candidate) = resolved else { return .None }
     let dependencies = candidate.dependency_refs.clone()
-    let plan = download_candidate(root, candidate, cancel)?
+    let plan = download_candidate(root, candidate, cancel, download_cancel, report)?
     .Some(ResolvedVersion { plan, dependencies })
 }
 
@@ -522,6 +549,8 @@ pub fn install_content(
     world: Option<str>,
     include_dependencies: bool,
     cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    report: |bool, u64, u64| -> (),
 ) -> InstallReport needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     ensure_not_cancelled(cancel)?
     let root = open_root(server)?
@@ -546,7 +575,7 @@ pub fn install_content(
     // transaction batch. All resolution/download happens before apply_batch,
     // so a failure leaves the plugins folder and registry untouched.
     let batch: Vec<DownloadPlan> = []
-    let main_plan = download_candidate(root, main_candidate, cancel)?
+    let main_plan = download_candidate(root, main_candidate, cancel, download_cancel, report)?
     batch.push(main_plan)
     let dependency_names = if kind == .Plugin && include_dependencies {
         let required = required_dependency_refs(main_dependencies)
@@ -563,6 +592,8 @@ pub fn install_content(
                     minecraft_version,
                     loader,
                     cancel,
+                    download_cancel,
+                    report,
                 )?
             } catch { Fail { msg } => {
                 discard_plan_downloads(batch.view_of())
@@ -583,6 +614,10 @@ pub fn install_content(
     if batch_bytes > MAX_BATCH_BYTES {
         discard_plan_downloads(batch.view_of())
         fail failure("The plugin plus its required dependencies exceed the 1 GiB download safety limit; install them separately.")
+    }
+    if download_cancelled(cancel, download_cancel) {
+        discard_plan_downloads(batch.view_of())
+        fail failure("Operation cancelled.")
     }
     apply_batch(root, batch.view_of(), cancel)?
     InstallReport { dependency_count: dependency_names.len(), dependency_names, warning }
@@ -655,7 +690,15 @@ pub fn check_updates(server: str, minecraft_version: Option<str>, loader: Option
 }
 
 /// Downloads and verifies every selected update before the first file is replaced.
-pub fn update_many(server: str, record_ids: [str], minecraft_version: Option<str>, loader: Option<str>, cancel: std.sync.Atomic<bool>) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+pub fn update_many(
+    server: str,
+    record_ids: [str],
+    minecraft_version: Option<str>,
+    loader: Option<str>,
+    cancel: std.sync.Atomic<bool>,
+    download_cancel: std.sync.Atomic<bool>,
+    report: |bool, u64, u64| -> (),
+) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     ensure_not_cancelled(cancel)?
     if record_ids.len() == 0 { fail failure("Select at least one managed plugin or datapack to update.") }
     let root = open_root(server)?
@@ -672,7 +715,18 @@ pub fn update_many(server: str, record_ids: [str], minecraft_version: Option<str
                 if !record.managed { fail failure("'${record.project_title}' is not managed by BloodMC and cannot be updated automatically.") }
                 let .Some(project_id) = record.project_id.clone() else { fail failure("'${record.project_title}' has no Modrinth project ID.") }
                 let kind: ContentKind = if record.kind == "plugin" { .Plugin } else { .Datapack }
-                let resolved = resolve_download(root, project_id, kind, minecraft_version, loader, world_from_path(record.install_path), .Some(record.clone()), cancel)?
+                let resolved = resolve_download(
+                    root,
+                    project_id,
+                    kind,
+                    minecraft_version,
+                    loader,
+                    world_from_path(record.install_path),
+                    .Some(record.clone()),
+                    cancel,
+                    download_cancel,
+                    report,
+                )?
                 if resolved is .Some(next) {
                     let size = try { std.sys.Fs.stat(next.plan.staged_download.clone())?.len } catch { e => {
                         discard_file(next.plan.staged_download.clone())
@@ -694,6 +748,10 @@ pub fn update_many(server: str, record_ids: [str], minecraft_version: Option<str
         } }
     }
     if plans.is_empty() { return 0 }
+    if download_cancelled(cancel, download_cancel) {
+        discard_plan_downloads(plans.view_of())
+        fail failure("Operation cancelled.")
+    }
     apply_batch(root, plans.view_of(), cancel)?
     plans.len()
 }

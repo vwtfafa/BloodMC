@@ -312,3 +312,26 @@ test "IMP-17 only explicit preview confirmation starts the install job" {
     assert !s.content_confirmed_stopped
     assert s.content_message.contains("confirmed")
 }
+
+test "IMP-14 download progress is visible and cancel requests are stateful" {
+    let s = State {}
+    apply(mut s, Done.DownloadProgress {
+        active: true,
+        label: "Plugin/datapack content",
+        received: 1_048_576,
+        total: 2_097_152,
+    })
+    assert s.download_active
+    assert s.download_received == 1_048_576
+    assert s.download_total == 2_097_152
+    assert handle(mut s, Msg.CancelDownload).is_none()
+    assert s.download_cancel_requested
+    apply(mut s, Done.DownloadProgress {
+        active: false,
+        label: "",
+        received: 2_097_152,
+        total: 2_097_152,
+    })
+    assert !s.download_active
+    assert !s.download_cancel_requested
+}

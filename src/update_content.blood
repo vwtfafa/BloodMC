@@ -50,6 +50,11 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
             s.content_compat_warning = ""
             s.content_message = "Installation cancelled. No files were downloaded."
         }
+        .CancelDownload => {
+            if !s.download_active || s.download_cancel_requested { return .None }
+            s.download_cancel_requested = true
+            s.download_label = "Cancelling ${s.download_label}..."
+        }
         .ConfirmInstall => {
             if s.content_loading { return .None }
             let .Some(preview) = s.content_install_preview.clone() else {
@@ -243,8 +248,17 @@ priv fn apply_content(mut s: State, move done: Done) {
                 }
             }
         }
+        .DownloadProgress { active, label, received, total } => {
+            s.download_active = active
+            s.download_label = if active { label } else { "" }
+            s.download_received = received
+            s.download_total = total
+            if !active { s.download_cancel_requested = false }
+        }
         .Installed { directory, items, dependency_count, dependency_names, warning, error } => {
             s.content_loading = false
+            s.download_active = false
+            s.download_cancel_requested = false
             if directory != s.content_directory {
                 s.content_message = "The install finished for another server."
                 return
@@ -261,7 +275,11 @@ priv fn apply_content(mut s: State, move done: Done) {
                 }
             } else {
                 s.content_compat_warning = ""
-                s.content_message = "Installation failed: $error"
+                s.content_message = if error.contains("Operation cancelled.") {
+                    "Download cancelled. No files were changed."
+                } else {
+                    "Installation failed: $error"
+                }
             }
         }
         .Checked { directory, items, error } => {
@@ -289,6 +307,8 @@ priv fn apply_content(mut s: State, move done: Done) {
         }
         .ContentUpdated { directory, count, items, error } => {
             s.content_loading = false
+            s.download_active = false
+            s.download_cancel_requested = false
             if directory != s.content_directory {
                 s.content_message = "The update finished for another server."
                 return
@@ -297,7 +317,11 @@ priv fn apply_content(mut s: State, move done: Done) {
                 set_installed(mut s, move items)
                 s.content_message = "$count update(s) installed successfully; previous files are backed up."
             } else {
-                s.content_message = "Batch update cancelled or rolled back: $error"
+                s.content_message = if error.contains("Operation cancelled.") {
+                    "Download cancelled. No files were changed."
+                } else {
+                    "Batch update cancelled or rolled back: $error"
+                }
             }
         }
         other => return apply_settings(mut s, other),
