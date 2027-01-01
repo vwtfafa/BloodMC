@@ -35,6 +35,17 @@ priv fn collect(
             .Err(_) => break
         }
     }
+    // IMP-22: after the Paper version list arrives, automatically queue builds
+    // for the preselected newest version.
+    if !s.quitting {
+        match s.pending_build_version.clone() {
+            .Some(version) => {
+                s.pending_build_version = .None
+                submit(mut s, Job.Builds { version }, jobs, mut cmds)
+            }
+            .None => {}
+        }
+    }
     // While the Console page is open, keep tailing the log even with no request job pending.
     let console_active = s.page == Page.Console && !s.console_directory.is_empty() && !s.console_paused
     if console_active && !s.console_poll_inflight && !s.quitting {

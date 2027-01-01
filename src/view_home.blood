@@ -90,6 +90,82 @@ priv fn dashboard_panel(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// IMP-22: three-step first-run guide. Shown only while no server is
+/// registered, on both Home and Servers, so fresh installs see Java status,
+/// the setup choice and the EULA/start expectation without hunting pages.
+priv fn onboarding_card(s: State, mut v: ui.View<Msg>) {
+    let panel = panel_style(mut v)
+    let item = item_style(mut v)
+    v.col("onboarding", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+            label_semi(mut v, "title", "First-time setup", C_TEXT, 18.0)
+            label(
+                mut v,
+                "intro",
+                "Three short steps: check Java, add a server, then accept the EULA and start it.",
+                C_MUTED,
+                12.5,
+            )
+        }
+        v.row("step-java", ui.Box { style: item, justify: .SpaceBetween, align: .Center, gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            v.col("body", ui.Box { gap: 4.0 }) { mut v =>
+                eyebrow(mut v, "label", "STEP 1 · JAVA RUNTIME")
+                if s.java_checking {
+                    label(mut v, "state", "Checking Java runtimes...", C_WARN, 13.0)
+                } else if !s.java_path.is_empty() {
+                    label(mut v, "state", "Java ${s.java_major} detected via ${s.java_source}", C_SUCCESS, 13.0)
+                    label(mut v, "detail", s.java_path, C_MUTED, 12.0)
+                } else if !s.java_problem.is_empty() {
+                    label(mut v, "state", "No usable Java runtime found", C_DANGER, 13.0)
+                    para(mut v, "problem", s.java_problem, C_TEXT_SOFT, 12.0, 85)
+                } else {
+                    label(mut v, "state", "Not checked yet", C_MUTED, 13.0)
+                    label(mut v, "detail", "Paper 1.21+ needs a modern Java runtime.", C_MUTED, 12.0)
+                }
+            }
+            let secondary = btn_secondary(mut v)
+            v.button_styled(
+                "check-java",
+                if s.java_checking { "Checking..." } else { "Check Java" },
+                secondary,
+                Msg.DetectJava,
+            )
+        }
+        v.row("step-add", ui.Box { style: item, justify: .SpaceBetween, align: .Center, gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+            v.col("body", ui.Box { gap: 4.0 }) { mut v =>
+                eyebrow(mut v, "label", "STEP 2 · ADD A SERVER")
+                label(mut v, "state", "Create a Paper server or import an existing folder", C_TEXT, 13.0)
+                label(
+                    mut v,
+                    "detail",
+                    "Paper versions load automatically; imported start scripts suggest memory and Java settings.",
+                    C_MUTED,
+                    12.0,
+                )
+            }
+            if s.page == Page.Servers {
+                badge(mut v, "where", "Forms below", C_ACCENT_TEXT, C_ACCENT_SOFT, C_ACCENT_BORDER)
+            } else {
+                let primary = btn_primary(mut v)
+                v.button_styled("open-setup", "Open server setup", primary, Msg.Nav { page: .Servers })
+            }
+        }
+        v.row("step-start", ui.Box { style: item, gap: 12.0, align: .Center, pad: ui.Insets.all(14.0) }) { mut v =>
+            v.col("body", ui.Box { gap: 4.0 }) { mut v =>
+                eyebrow(mut v, "label", "STEP 3 · EULA AND START")
+                label(mut v, "state", "Accept the Minecraft EULA, then start from Console", C_TEXT, 13.0)
+                label(
+                    mut v,
+                    "detail",
+                    "New Paper servers are created with eula=false. BloodMC shows the EULA prompt on Servers once the folder exists.",
+                    C_MUTED,
+                    12.0,
+                )
+            }
+        }
+    }
+}
+
 priv fn home_page(s: State, mut v: ui.View<Msg>) {
     let panel = panel_style(mut v)
     let item = item_style(mut v)
@@ -139,7 +215,11 @@ priv fn home_page(s: State, mut v: ui.View<Msg>) {
             if s.online { "Local worker is ready" } else { "Check the connection details below" },
         )
     }
-    dashboard_panel(s, mut v)
+    if s.servers.is_empty() {
+        onboarding_card(s, mut v)
+    } else {
+        dashboard_panel(s, mut v)
+    }
     v.col("setup", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
         v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
             v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
@@ -166,27 +246,11 @@ priv fn home_page(s: State, mut v: ui.View<Msg>) {
             v.button_styled("manage", "Manage servers", primary, Msg.Nav { page: .Servers })
         }
     }
-    v.row("list-head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-        label_semi(mut v, "title", "Your servers", C_TEXT, 17.0)
-        badge(mut v, "count", "${s.servers.len()} registered", C_MUTED, C_CARD_HEAD, C_BORDER)
-    }
-    if s.servers.is_empty() {
-        let empty_st = v.style(ui.Style {
-            bg: .Some(rgb(C_CARD_HEAD)),
-            border: .Some(rgb(C_BORDER)),
-            border_w: 1.0,
-            radius: 12.0,
-            pad: ui.Insets.all(22.0),
-        })
-        v.col("empty", ui.Box { style: empty_st, gap: 8.0 }) { mut v =>
-            label_semi(mut v, "title", "No servers added yet", C_TEXT, 15.0)
-            label(mut v, "text", "Create a new Paper server or import an existing folder to get started.", C_MUTED, 13.0)
-            v.row("action", ui.Box {}) { mut v =>
-                let primary = btn_primary(mut v)
-                v.button_styled("add-first", "Add your first server", primary, Msg.Nav { page: .Servers })
-            }
+    if !s.servers.is_empty() {
+        v.row("list-head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
+            label_semi(mut v, "title", "Your servers", C_TEXT, 17.0)
+            badge(mut v, "count", "${s.servers.len()} registered", C_MUTED, C_CARD_HEAD, C_BORDER)
         }
-    } else {
         v.col("servers", ui.Box { gap: 8.0 }) { mut v =>
             for i in 0..s.servers.len() {
                 v.col_ix(i, ui.Box { style: item, gap: 4.0, pad: ui.Insets.all(14.0) }) { mut v =>

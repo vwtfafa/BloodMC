@@ -1,0 +1,195 @@
+namespace bloodmc
+
+// IMP-22 onboarding, automatic Paper version loading and start-script suggestions.
+
+priv fn imp22_metadata() -> ServerMetadata {
+    ServerMetadata {
+        server_type: "Paper",
+        minecraft_version: .Some("1.21.4"),
+        jar_name: .Some("paper-1.21.4-232.jar"),
+        paper_build: .Some(232),
+        plugin_count: 2,
+        has_server_properties: true,
+        eula_accepted: false,
+        worlds: ["world"],
+    }
+}
+
+test "IMP-22 navigating to server setup auto-loads Paper versions once" {
+    let s = State {}
+    let first = handle(mut s, Msg.Nav { page: Page.Servers })
+    match first {
+        .Some(.Versions) => {}
+        _ => assert false,
+    }
+    assert s.page == Page.Servers
+    assert s.versions_auto_loaded
+    assert s.paper_loading
+    assert s.paper_message.contains("Loading Paper versions")
+
+    s.paper_loading = false
+    let second = handle(mut s, Msg.Nav { page: Page.Servers })
+    assert second.is_none()
+}
+
+test "IMP-22 switching back to create tab auto-loads versions once" {
+    let s = State {}
+    s.page = Page.Servers
+    s.setup_tab = .Import
+    let job = handle(mut s, Msg.SetupTab { tab: .Create })
+    match job {
+        .Some(.Versions) => {}
+        _ => assert false,
+    }
+    assert s.setup_tab == .Create
+    assert s.versions_auto_loaded
+    assert s.paper_loading
+    s.paper_loading = false
+    let again = handle(mut s, Msg.SetupTab { tab: .Create })
+    assert again.is_none()
+}
+
+test "IMP-22 versions preselect newest and queue builds; stable build preferred" {
+    let s = State {}
+    apply(mut s, Done.Versions {
+        versions: ["1.21.4", "1.21.3", "1.20.6"],
+        error: "",
+    })
+    match s.selected_version.clone() {
+        .Some(version) => assert version == "1.21.4"
+        .None => assert false,
+    }
+    assert s.selected_build.is_none()
+    assert s.paper_loading
+    match s.pending_build_version.clone() {
+        .Some(version) => assert version == "1.21.4"
+        .None => assert false,
+    }
+
+    let builds: Vec<PaperBuild> = []
+    builds.push(PaperBuild {
+        id: 300,
+        channel: "BETA",
+        name: "300",
+        url: "https://example.test/300",
+        sha256: "aaa",
+        size: .None,
+    })
+    builds.push(PaperBuild {
+        id: 299,
+        channel: "STABLE",
+        name: "299",
+        url: "https://example.test/299",
+        sha256: "bbb",
+        size: .None,
+    })
+    apply(mut s, Done.Builds { builds, error: "" })
+    assert !s.paper_loading
+    match s.selected_build {
+        .Some(build) => assert build == 299
+        .None => assert false,
+    }
+    assert s.paper_message.contains("Preselected build 299")
+}
+
+test "IMP-22 importing a server parses start script suggestions into state" {
+    let s = State {}
+    let script = ParsedStartScript {
+        java_exe: .Some("C:\\Program Files\\Java\\jdk-21\\bin\\java.exe"),
+        xms_mb: .Some(1024),
+        xmx_mb: .Some(3072),
+        jar_name: .Some("server.jar"),
+        extra_jvm_args: ["-Duser.language=en", "-XX:+UseG1GC"],
+        nogui: true,
+    }
+    apply(mut s, Done.Imported {
+        directory: "G:/srv/survival",
+        metadata: .Some(imp22_metadata()),
+        hints: [],
+        start_script_name: "start.bat",
+        start_script: .Some(script),
+        servers: [],
+        error: "",
+    })
+    assert s.start_script_available
+    assert !s.start_script_applied
+    assert s.start_script_name == "start.bat"
+    assert s.start_script_xms_mb == 1024
+    assert s.start_script_xmx_mb == 3072
+    assert s.start_script_jar == "server.jar"
+    assert s.start_script_java == "C:\\Program Files\\Java\\jdk-21\\bin\\java.exe"
+    assert s.start_script_extra_args == "-Duser.language=en -XX:+UseG1GC"
+    assert s.start_script_summary.contains("3072 MB")
+    assert s.paper_message.contains("start.bat")
+}
+
+test "IMP-22 applying start script updates runtime settings and dismiss resets" {
+    let s = State {}
+    s.settings.memory_mb = 2048
+    s.memory_input = "2048"
+    s.start_script_name = "start.bat"
+    s.start_script_available = true
+    s.start_script_summary = "Detected start.bat: memory 3072 MB."
+    s.start_script_java = "C:\\Program Files\\Java\\jdk-21\\bin\\java.exe"
+    s.start_script_xms_mb = 1024
+    s.start_script_xmx_mb = 3072
+    s.start_script_jar = "server.jar"
+    s.start_script_extra_args = "-Duser.language=en -XX:+UseG1GC"
+
+    let job = handle(mut s, Msg.ApplyStartScript)
+    match job {
+        .Some(.SaveSettings { settings }) => {
+            assert settings.memory_mb == 3072
+            match settings.java_exe_override.clone() {
+                .Some(path) => assert path == "C:\\Program Files\\Java\\jdk-21\\bin\\java.exe"
+                .None => assert false,
+            }
+            assert settings.extra_jvm_args == "-Duser.language=en -XX:+UseG1GC"
+        }
+        _ => assert false,
+    }
+    assert s.start_script_applied
+    assert s.memory_input == "3072"
+    assert s.java_override_input == "C:\\Program Files\\Java\\jdk-21\\bin\\java.exe"
+    let again = handle(mut s, Msg.ApplyStartScript)
+    assert again.is_none()
+
+    let dismissed = handle(mut s, Msg.DismissStartScript)
+    assert dismissed.is_none()
+    assert !s.start_script_available
+    assert !s.start_script_applied
+    assert s.start_script_name.is_empty()
+    assert s.start_script_java.is_empty()
+    assert s.start_script_extra_args.is_empty()
+}
+
+test "IMP-22 invalid script memory is not applied" {
+    let s = State {}
+    s.settings.memory_mb = 2048
+    s.start_script_available = true
+    s.start_script_name = "start.bat"
+    s.start_script_xmx_mb = 256
+    let job = handle(mut s, Msg.ApplyStartScript)
+    match job {
+        .Some(.SaveSettings { settings }) => assert settings.memory_mb == 2048
+        _ => assert false,
+    }
+    assert s.settings.memory_mb == 2048
+    assert s.start_script_applied
+}
+
+test "IMP-22 first-run wizard state stays safe for empty server list" {
+    let s = State {}
+    assert s.servers.is_empty()
+    assert s.page == .Home
+    // Java status fields default cleanly before any check.
+    assert !s.java_checked
+    assert s.java_path.is_empty()
+    assert s.java_problem.is_empty()
+    let job = handle(mut s, Msg.DetectJava)
+    match job {
+        .Some(.DetectJava) => {}
+        _ => assert false,
+    }
+    assert s.java_checking
+}

@@ -112,12 +112,63 @@ priv fn jar_leaf(path: str) -> Option<str> {
     if safe_jar_name(leaf.clone()) { .Some(leaf) } else { .None }
 }
 
+/// Reads `set "NAME=value"` / `set NAME=value` assignments, including
+/// conditional batch defaults like `if not exist ... set JAVA_EXE=...`.
+priv fn batch_set_assignment(tokens: [str]) -> Option<(str, str)> {
+    let set_index: Option<u64> = .None
+    for i in 0..tokens.len() {
+        if lower(tokens[i].clone()) == "set" {
+            set_index = .Some(i)
+            break
+        }
+    }
+    let .Some(index) = set_index else { return Option<(str, str)>.None }
+    if index + 1 >= tokens.len() { return Option<(str, str)>.None }
+    let assignment = tokens[index + 1].clone()
+    let eq = try { Option<u64>.Some(assignment.find("=")?) } catch { std.NotFound { .. } => Option<u64>.None }
+    let .Some(at) = eq else { return Option<(str, str)>.None }
+    let name = assignment[0..at].trim()
+    let value = assignment[(at + 1)..assignment.len()].trim()
+    if name.is_empty() || value.is_empty() { return Option<(str, str)>.None }
+    Option<(str, str)>.Some((name.clone(), value.clone()))
+}
+
 priv fn is_comment(line: str) -> bool {
     let trimmed = line.trim()
     let normalized = lower(trimmed.clone())
     normalized.starts_with("#") || normalized.starts_with("::")
         || normalized == "rem" || normalized.starts_with("rem ")
         || normalized.starts_with("rem\t") || normalized.starts_with("@echo off")
+}
+
+/// Joins parsed JVM arguments into the single settings string.
+pub fn format_extra_args(args: [str]) -> str {
+    let out = ""
+    for i in 0..args.len() {
+        if !out.is_empty() { out = "${out} " }
+        out = "${out}${args[i]}"
+    }
+    out
+}
+
+/// Human-readable summary shown after importing a folder with a start script.
+pub fn start_script_summary(name: str, script: ParsedStartScript) -> str {
+    let parts: Vec<str> = []
+    if script.xmx_mb is .Some(mb) { parts.push("memory ${mb} MB") }
+    if script.xms_mb is .Some(mb) { parts.push("initial ${mb} MB") }
+    if script.java_exe is .Some(path) { parts.push("Java ${path}") }
+    if script.jar_name is .Some(jar) { parts.push("JAR ${jar}") }
+    if script.extra_jvm_args.len() > 0 { parts.push("${script.extra_jvm_args.len()} JVM arg(s)") }
+    let detail = ""
+    for part in parts {
+        if !detail.is_empty() { detail = "${detail}, " }
+        detail = "${detail}${part}"
+    }
+    if detail.is_empty() {
+        "No JVM or JAR settings found in $name."
+    } else {
+        "Detected $name: $detail."
+    }
 }
 
 /// Parses a Java `-jar` launch command from batch or shell script text.
@@ -131,9 +182,26 @@ pub fn parse_start_script(text: str) -> ParsedStartScript {
         nogui: false,
     }
 
+    let var_names: Vec<str> = []
+    let var_values: Vec<str> = []
     for raw_line in text.split("\n") {
         if is_comment(raw_line.clone()) { continue }
         let tokens = tokenize_command_line(raw_line.clone())
+        if batch_set_assignment(tokens.view_of()) is .Some(pair) {
+            let (name, value) = pair
+            let key = lower(name.clone())
+            let existing: Option<u64> = .None
+            for i in 0..var_names.len() {
+                if var_names[i] == key { existing = .Some(i) }
+            }
+            match existing {
+                .Some(i) => var_values[i] = value.clone(),
+                .None => {
+                    var_names.push(key)
+                    var_values.push(value.clone())
+                }
+            }
+        }
         let java_index: Option<u64> = .None
         let java_token = ""
         for i in 0..tokens.len() {
@@ -143,9 +211,23 @@ pub fn parse_start_script(text: str) -> ParsedStartScript {
             } else {
                 candidate.clone()
             }
-            if is_java_command(normalized.clone()) {
+            let resolved = if normalized.starts_with("%") && normalized.ends_with("%")
+                && normalized.len() > 2 {
+                let key = lower("${normalized[1..(normalized.len() - 1)]}")
+                let value: Option<str> = .None
+                for j in 0..var_names.len() {
+                    if var_names[j] == key { value = .Some(var_values[j].clone()) }
+                }
+                match value {
+                    .Some(found) => found,
+                    .None => normalized.clone(),
+                }
+            } else {
+                normalized.clone()
+            }
+            if is_java_command(resolved.clone()) {
                 java_index = .Some(i)
-                java_token = normalized
+                java_token = resolved
                 break
             }
         }

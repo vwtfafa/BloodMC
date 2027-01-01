@@ -122,7 +122,7 @@ pub enum Done {
     Versions { versions: Vec<str>, error: str },
     Builds { builds: Vec<PaperBuild>, error: str },
     Created { directory: str, version: str, build: u64, servers: Vec<ServerProfile>, installed: bool, error: str },
-    Imported { directory: str, metadata: Option<ServerMetadata>, hints: Vec<ServerHint>, servers: Vec<ServerProfile>, error: str },
+    Imported { directory: str, metadata: Option<ServerMetadata>, hints: Vec<ServerHint>, start_script_name: str, start_script: Option<ParsedStartScript>, servers: Vec<ServerProfile>, error: str },
     Registered { servers: Vec<ServerProfile>, error: str },
     ServerRenamed { servers: Vec<ServerProfile>, error: str },
     ServerDuplicated { servers: Vec<ServerProfile>, error: str },
@@ -280,6 +280,8 @@ pub enum Msg {
     AddPlayerEntry,
     RemovePlayerEntry { selector: str },
     RefreshDashboard,
+    ApplyStartScript,
+    DismissStartScript,
     SelectDiagnosticsServer { server_id: u64, name: str, directory: str },
     BuildDiagnostics,
     RevealDiagnostics,
@@ -313,6 +315,18 @@ pub struct State {
     pub selected_version: Option<str> = .None
     pub selected_build: Option<u64> = .None
     pub version_menu_open: bool = false
+    /// IMP-22: automatic Paper version/build loading and start-script suggestions.
+    pub versions_auto_loaded: bool = false
+    pub pending_build_version: Option<str> = .None
+    pub start_script_name: str = ""
+    pub start_script_available: bool = false
+    pub start_script_applied: bool = false
+    pub start_script_summary: str = ""
+    pub start_script_java: str = ""
+    pub start_script_xms_mb: u64 = 0
+    pub start_script_xmx_mb: u64 = 0
+    pub start_script_jar: str = ""
+    pub start_script_extra_args: str = ""
     pub created_directory: Option<str> = .None
     pub paper_loading: bool = false
     pub paper_message: str = ""

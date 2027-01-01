@@ -146,6 +146,36 @@ pub fn server_hints(directory: str, metadata: ServerMetadata) -> Vec<ServerHint>
     analyze_server_hints(props, plugin_names.view_of(), metadata.eula_accepted)
 }
 
+priv struct LoadedStartScript {
+    pub name: str
+    pub script: ParsedStartScript
+}
+
+/// IMP-22: finds a launcher script in an imported server folder and parses its
+/// memory, Java and JAR hints. An unavailable fixed Java path is dropped so it
+/// is never suggested as a broken override.
+priv fn load_start_script(directory: str) -> Option<LoadedStartScript> needs { std.sys.Fs } {
+    let candidates = ["start.bat", "start.cmd", "start.sh"]
+    for candidate in candidates {
+        if read_optional(std.path.join(directory, candidate)) is .Some(text) {
+            let script = parse_start_script(text)
+            let useful = script.xmx_mb.is_some() || script.xms_mb.is_some()
+                || script.java_exe.is_some() || script.jar_name.is_some()
+                || script.extra_jvm_args.len() > 0
+            if useful {
+                if script.java_exe is .Some(path) {
+                    if !path_exists(path) { script.java_exe = .None }
+                }
+                return Option<LoadedStartScript>.Some(LoadedStartScript {
+                    name: candidate.clone(),
+                    script,
+                })
+            }
+        }
+    }
+    Option<LoadedStartScript>.None
+}
+
 priv fn loader_for(server_type: str) -> Option<str> {
     if server_type == "Paper" { .Some("paper") }
     else if server_type == "Purpur" { .Some("purpur") }
@@ -351,9 +381,36 @@ pub fn run_job(
             invalidate_meta_cache(dir, directory)
             let metadata = scan_server_cached(directory, dir, false)?
             let hints = server_hints(directory, metadata.clone())
+            let script_name = ""
+            let start_script: Option<ParsedStartScript> = .None
+            match load_start_script(directory) {
+                .Some(found) => {
+                    script_name = found.name.clone()
+                    start_script = .Some(found.script)
+                }
+                .None => {}
+            }
             let (servers, error) = register_in(dir, name, directory)
-            .Imported { directory: directory.clone(), metadata: .Some(metadata), hints, servers, error }
-        } catch { Fail { msg } => .Imported { directory: directory.clone(), metadata: .None, hints: [], servers: [], error: msg } }
+            .Imported {
+                directory: directory.clone(),
+                metadata: .Some(metadata),
+                hints,
+                start_script_name: script_name,
+                start_script,
+                servers,
+                error,
+            }
+        } catch {
+            Fail { msg } => .Imported {
+                directory: directory.clone(),
+                metadata: .None,
+                hints: [],
+                start_script_name: "",
+                start_script: .None,
+                servers: [],
+                error: msg,
+            }
+        }
         .Register { name, directory } => {
             let (servers, error) = register_in(dir, name, directory)
             .Registered { servers, error }

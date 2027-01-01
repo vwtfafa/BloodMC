@@ -93,6 +93,14 @@ priv fn populated_test_state() -> State {
         diagnostics_path: "C:\\BloodMC\\diagnostics\\diagnostics-1-1735689600.zip",
         diagnostics_size: 48_211,
         diagnostics_message: "Support bundle created (47 KB). Passwords and tokens are redacted.",
+        start_script_name: "start.bat",
+        start_script_available: true,
+        start_script_summary: "Detected start.bat: memory 3072 MB, Java C:\\Program Files\\Java\\jdk-21\\bin\\java.exe, JAR server.jar.",
+        start_script_java: "C:\\Program Files\\Java\\jdk-21\\bin\\java.exe",
+        start_script_xms_mb: 1024,
+        start_script_xmx_mb: 3072,
+        start_script_jar: "server.jar",
+        start_script_extra_args: "-Duser.language=en -XX:+UseG1GC",
     }
 
     s.servers.push(ServerProfile { id: 1, name: "Survival", directory: "G:\\Minecraft\\Survival" })
@@ -231,6 +239,27 @@ test "populated state renders each page" {
     assert s.java_major == 21
     assert s.dashboard is .Some(summary) && summary.items.len() == 4
     assert !s.diagnostics_path.is_empty()
+    assert s.start_script_available
+}
+
+test "IMP-22 empty state renders the onboarding guide on home and servers" {
+    let window = ui.Scene.open<Msg>(64, 1120.0, 720.0)
+    defer window.close()
+    let shell = ui.FakeShell {}
+    let s = State {}
+    for page in [Page.Home, Page.Servers] {
+        s.page = page
+        window.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert s.page == page
+        assert s.servers.is_empty()
+    }
+    s.java_checked = true
+    s.java_major = 21
+    s.java_source = "PATH"
+    s.java_path = "C:\\Java\\bin\\java.exe"
+    s.page = Page.Home
+    window.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert s.java_major == 21
 }
 
 test "IMP-21 players page renders all three access lists" {

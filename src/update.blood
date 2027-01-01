@@ -32,7 +32,15 @@ pub fn apply_folder(mut s: State, create: bool, path: str) {
 /// Handles a user message. Returns the work for the background thread, if any.
 pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
     match move msg {
-        .SetupTab { tab } => s.setup_tab = tab
+        .SetupTab { tab } => {
+            s.setup_tab = tab
+            if tab == .Create && s.page == Page.Servers && !s.versions_auto_loaded && !s.paper_loading {
+                s.versions_auto_loaded = true
+                s.paper_loading = true
+                s.paper_message = "Loading Paper versions from the official API..."
+                return .Some(.Versions)
+            }
+        }
         .Nav { page } => {
             s.page = page
             s.version_menu_open = false
@@ -68,6 +76,13 @@ pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
                         directory: first.directory.clone(),
                     })
                 }
+            }
+            if page == Page.Servers && s.setup_tab == .Create
+                && !s.versions_auto_loaded && !s.paper_loading {
+                s.versions_auto_loaded = true
+                s.paper_loading = true
+                s.paper_message = "Loading Paper versions from the official API..."
+                return .Some(.Versions)
             }
             if page == Page.Settings {
                 if s.diagnostics_server_id is .None && s.servers.len() > 0 {

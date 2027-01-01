@@ -59,6 +59,8 @@ test "IMP-29 failed scan clears stale hints and imported server carries hints" {
         directory: "G:/srv/imported",
         metadata: .Some(hints_test_metadata()),
         hints,
+        start_script_name: "",
+        start_script: .None,
         servers: [],
         error: "",
     })

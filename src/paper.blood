@@ -14,6 +14,18 @@ pub struct PaperBuild {
 
 pub fn is_stable(build: PaperBuild) -> bool { lower(build.channel) == "stable" }
 
+/// Prefers the newest stable build when the list has one, otherwise the first
+/// available build. The user can still pick another entry afterwards.
+pub fn preferred_build(builds: [PaperBuild]) -> Option<u64> {
+    for build in builds {
+        if is_stable(build) { return .Some(build.id) }
+    }
+    if builds.len() > 0 {
+        return .Some(builds[0].id)
+    }
+    Option<u64>.None
+}
+
 pub fn validate_version(version: str) fails { Fail } {
     let (base, suffix) = split_version(version)
     if base.is_empty() || !only_digits_and_dots(base) { fail failure("Invalid Minecraft version.") }

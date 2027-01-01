@@ -1,9 +1,22 @@
 namespace bloodmc
 
+priv fn reset_start_script(mut s: State) {
+    s.start_script_name = ""
+    s.start_script_available = false
+    s.start_script_applied = false
+    s.start_script_summary = ""
+    s.start_script_java = ""
+    s.start_script_xms_mb = 0
+    s.start_script_xmx_mb = 0
+    s.start_script_jar = ""
+    s.start_script_extra_args = ""
+}
+
 priv fn handle_paper(mut s: State, move msg: Msg) -> Option<Job> {
     match move msg {
         .LoadVersions => {
             if s.paper_loading { return .None }
+            s.versions_auto_loaded = true
             s.paper_loading = true
             s.paper_message = "Loading Paper versions from the official API..."
             return .Some(.Versions)
@@ -51,9 +64,39 @@ priv fn handle_paper(mut s: State, move msg: Msg) -> Option<Job> {
                 s.paper_message = "Enter a server name and an existing server directory."
                 return .None
             }
+            reset_start_script(mut s)
             s.paper_loading = true
             s.paper_message = "Scanning server directory..."
             return .Some(.Import { name, directory })
+        }
+        .ApplyStartScript => {
+            if s.start_script_applied || !s.start_script_available {
+                return .None
+            }
+            let next = s.settings.clone()
+            let detail = ""
+            if s.start_script_xmx_mb > 0 && valid_memory_mb(s.start_script_xmx_mb) {
+                next.memory_mb = s.start_script_xmx_mb
+                s.memory_input = "${s.start_script_xmx_mb}"
+                detail = "${detail} memory ${s.start_script_xmx_mb} MB"
+            }
+            if !s.start_script_java.is_empty() {
+                next.java_exe_override = .Some(s.start_script_java.clone())
+                s.java_override_input = s.start_script_java.clone()
+                detail = "${detail} Java ${s.start_script_java}"
+            }
+            if !s.start_script_extra_args.is_empty() {
+                next.extra_jvm_args = s.start_script_extra_args.clone()
+                detail = "${detail} extra JVM args"
+            }
+            s.settings = next.clone()
+            s.start_script_applied = true
+            s.paper_message = "Applied ${s.start_script_name} suggestions:${detail}. Saving settings..."
+            return .Some(.SaveSettings { settings: next })
+        }
+        .DismissStartScript => {
+            reset_start_script(mut s)
+            s.paper_message = "Start script suggestions dismissed."
         }
         .Register => {
             let name: str = s.import_name.trim().clone()
@@ -138,9 +181,20 @@ priv fn apply_paper(mut s: State, move done: Done) {
     match move done {
         .Versions { versions, error } => {
             s.paper_loading = false
+            s.pending_build_version = .None
             if error.is_empty() {
-                s.paper_message = "Loaded ${versions.len()} Paper versions."
-                s.versions = versions
+                s.versions = versions.clone()
+                if versions.len() > 0 {
+                    let latest = versions[0].clone()
+                    s.selected_version = .Some(latest.clone())
+                    s.selected_build = .None
+                    s.builds = []
+                    s.pending_build_version = .Some(latest.clone())
+                    s.paper_loading = true
+                    s.paper_message = "Loaded ${versions.len()} Paper versions. Loading builds for $latest..."
+                } else {
+                    s.paper_message = "No Paper versions are currently available."
+                }
             } else {
                 s.paper_message = "Paper API error: $error"
             }
@@ -149,7 +203,13 @@ priv fn apply_paper(mut s: State, move done: Done) {
             s.paper_loading = false
             if error.is_empty() {
                 let version: str = s.selected_version.clone() ?? "Paper"
-                s.paper_message = "Loaded ${builds.len()} builds for $version."
+                let preferred = preferred_build(builds.view_of())
+                s.selected_build = preferred
+                let note = match preferred {
+                    .Some(id) => " Preselected build $id."
+                    .None => ""
+                }
+                s.paper_message = "Loaded ${builds.len()} builds for $version.$note"
                 s.builds = builds
             } else {
                 s.paper_message = "Paper API error: $error"
@@ -171,7 +231,7 @@ priv fn apply_paper(mut s: State, move done: Done) {
                 s.paper_message = "Paper files installed, but profile registration failed: $error"
             }
         }
-        .Imported { directory, metadata, hints, servers, error } => {
+        .Imported { directory, metadata, hints, start_script_name, start_script, servers, error } => {
             s.paper_loading = false
             // A freshly scanned server invalidates any earlier "server stopped" confirmation.
             s.update_confirmed_stopped = false
@@ -180,6 +240,7 @@ priv fn apply_paper(mut s: State, move done: Done) {
                 s.metadata_directory = .None
                 s.hints_directory = .None
                 s.hints = []
+                reset_start_script(mut s)
                 s.paper_message = "Could not scan server directory: $error"
                 return
             }
@@ -189,9 +250,30 @@ priv fn apply_paper(mut s: State, move done: Done) {
             s.metadata_directory = .Some(directory.clone())
             s.hints_directory = .Some(directory)
             s.hints = hints
+            reset_start_script(mut s)
+            if start_script is .Some(script) {
+                s.start_script_name = start_script_name.clone()
+                s.start_script_available = true
+                s.start_script_summary = start_script_summary(start_script_name, script)
+                s.start_script_java = match script.java_exe.clone() {
+                    .Some(path) => path
+                    .None => ""
+                }
+                s.start_script_xms_mb = script.xms_mb ?? 0
+                s.start_script_xmx_mb = script.xmx_mb ?? 0
+                s.start_script_jar = match script.jar_name.clone() {
+                    .Some(jar) => jar
+                    .None => ""
+                }
+                s.start_script_extra_args = format_extra_args(script.extra_jvm_args.view_of())
+            }
             if error.is_empty() {
                 set_servers(mut s, servers.view_of())
-                s.paper_message = "Existing server imported. $summary"
+                s.paper_message = if s.start_script_available {
+                    "Existing server imported. $summary ${s.start_script_summary}"
+                } else {
+                    "Existing server imported. $summary"
+                }
             } else {
                 s.paper_message = "Scan complete ($summary), but import failed: $error"
             }

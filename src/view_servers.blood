@@ -232,6 +232,58 @@ priv fn hints_panel(s: State, directory: str, mut v: ui.View<Msg>) {
     }
 }
 
+/// IMP-22: start script hints found during import. Applying them fills the
+/// runtime/memory settings; server files are never modified.
+priv fn start_script_panel(s: State, directory: str, mut v: ui.View<Msg>) {
+    if !s.start_script_available { return }
+    let matches: bool = match s.metadata_directory {
+        .Some(selected) => selected == directory,
+        .None => false,
+    }
+    if !matches { return }
+    let box_st = v.style(ui.Style {
+        bg: .Some(rgb(C_WARN_SOFT)),
+        border: .Some(rgb(C_WARN_BORDER)),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: ui.Insets.all(14.0),
+    })
+    v.col("start-script", ui.Box { style: box_st, gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+            label_semi(mut v, "title", "Start script suggestions", C_TEXT, 15.0)
+            if s.start_script_applied {
+                badge(mut v, "state", "Applied", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
+            } else {
+                badge(mut v, "state", s.start_script_name, C_WARN, C_INSET, C_WARN_BORDER)
+            }
+        }
+        para(mut v, "summary", s.start_script_summary, C_TEXT_SOFT, 12.5, 100)
+        if !s.start_script_jar.is_empty() {
+            label(mut v, "jar", "Launch JAR: ${s.start_script_jar}", C_MUTED, 12.0)
+        }
+        if !s.start_script_java.is_empty() {
+            label(mut v, "java", "Java path: ${s.start_script_java}", C_MUTED, 12.0)
+        }
+        if s.start_script_xms_mb > 0 || s.start_script_xmx_mb > 0 {
+            let xms = if s.start_script_xms_mb > 0 { "${s.start_script_xms_mb} MB" } else { "unset" }
+            let xmx = if s.start_script_xmx_mb > 0 { "${s.start_script_xmx_mb} MB" } else { "unset" }
+            label(mut v, "memory", "Heap flags: -Xms $xms · -Xmx $xmx", C_MUTED, 12.0)
+        }
+        if !s.start_script_extra_args.is_empty() {
+            label(mut v, "args", "Extra JVM arguments: ${s.start_script_extra_args}", C_MUTED, 12.0)
+        }
+        if !s.start_script_applied {
+            v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let primary = btn_primary(mut v)
+                v.button_styled("apply", "Use these settings", primary, Msg.ApplyStartScript)
+                let secondary = btn_secondary(mut v)
+                v.button_styled("dismiss", "Dismiss", secondary, Msg.DismissStartScript)
+            }
+            label(mut v, "note", "This only updates BloodMC settings; server files stay untouched.", C_MUTED, 11.5)
+        }
+    }
+}
+
 /// Detected metadata plus Paper update actions for the currently inspected server.
 priv fn metadata_panel(mut v: ui.View<Msg>, found: ServerMetadata, loading: bool, confirmed: bool) {
     let version: str = found.minecraft_version.clone() ?? "unknown"
@@ -384,6 +436,9 @@ priv fn servers_page(s: State, mut v: ui.View<Msg>) {
         v.col("head", ui.Box { gap: 4.0 }) { mut v =>
             label_semi(mut v, "title", "Set up a server", C_TEXT, 18.0)
             label(mut v, "intro", "Start a new Paper server or bring in an existing folder.", C_MUTED, 13.0)
+        }
+        if s.servers.is_empty() {
+            onboarding_card(s, mut v)
         }
         v.row("tabs", ui.Box { gap: 6.0 }) { mut v =>
             let create_style = if s.setup_tab == .Create { chip_selected(mut v) } else { chip_idle(mut v) }
@@ -591,6 +646,7 @@ priv fn servers_page(s: State, mut v: ui.View<Msg>) {
                     }
                     if details_for_this {
                         hints_panel(s, s.servers[i].directory.clone(), mut v)
+                        start_script_panel(s, s.servers[i].directory.clone(), mut v)
                     }
                     let properties_for_this: bool = s.properties_open && s.properties_directory == s.servers[i].directory
                     if properties_for_this {

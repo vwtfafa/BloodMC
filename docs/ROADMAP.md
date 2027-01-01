@@ -6,7 +6,7 @@ BloodMC is a local-first Paper server manager. Since **0.2** the whole applicati
 
 ### Already working (code + CI + local E2E check)
 
-- Six-page Blood UI (Home, Servers, Content, Console, Backups, Settings) with a shared theme token/card system.
+- Seven-page Blood UI (Home, Servers, Content, Console, Backups, Players, Settings) with a shared theme token/card system.
 - Local server registry in `servers.json` with atomic writes; loaded before the first window frame; writable-folder probe, per-user data folder fallback and legacy notice.
 - Paper version/build loading from the Fill v3 API; server creation with SHA-256 + size verification, temp-file + atomic move, `eula=false`, and explicit EULA acceptance.
 - Existing-server import and metadata scan: JAR name, JAR manifest/Paperclip classes, `version_history.json`, the `logs/latest.log` Paper banner, the `server.jar.version` marker (`<mc>:<build>`), `server.properties` `level-name`, plugin count, worlds and EULA state; fingerprinted `meta-cache.json` avoids rescanning unchanged servers and is invalidated by mutations/restores.
@@ -41,17 +41,18 @@ Done since the 0.2 rewrite: lifecycle/console (BMC-004), backups/restore with pr
 monitoring RAM/uptime + SLP (IMP-28 A+B), backup schedules with per-server settings and retention (IMP-19),
 player/ops/whitelist/ban access lists (IMP-21), Home dashboard with attention items (IMP-23), server
 configuration/network hints on scanned servers (IMP-29), a redacted diagnostics/support bundle (IMP-30),
-CI Windows native tests (IMP-35), UI refresh/theme tokens (IMP-37 core), and the Windows updater path fix.
+first-run onboarding with `start.bat`/`start.sh` import suggestions and automatic Paper version/build loading
+(IMP-22), CI Windows native tests (IMP-35), UI refresh/theme tokens (IMP-37 core), and the Windows updater
+path fix.
 
 Open items, roughly in priority order (see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) for details):
 
 1. **Download progress/cancel (IMP-14 rest):** live progress and cancellation during curl downloads.
 2. **Dependency preview (IMP-17 rest):** show/confirm required dependencies before install; optional transitive resolution.
-3. **Onboarding (IMP-22):** first-run wizard, `start.bat` import, automatic Paper version loading.
-4. **MCP depth:** action tools with confirmation gates and runtime lock (IMP-33), loopback Streamable HTTP (IMP-34).
-5. **UX/IA:** server detail view (IMP-25), command palette (IMP-26), a11y/focus/narrow-window pass (IMP-37 rest).
-6. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, Modrinth icon cache (IMP-38), i18n preparation (IMP-39).
-7. **Tests/maintenance:** filled-state render tests per page (IMP-36 rest), split the large hot files (`view.blood`, `update.blood`, `content.blood`).
+3. **MCP depth:** action tools with confirmation gates and runtime lock (IMP-33), loopback Streamable HTTP (IMP-34).
+4. **UX/IA:** server detail view (IMP-25), command palette (IMP-26), a11y/focus/narrow-window pass (IMP-37 rest).
+5. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, Modrinth icon cache (IMP-38), i18n preparation (IMP-39).
+6. **Tests/maintenance:** filled-state render tests per page (IMP-36 rest), split the large hot files (`view.blood`, `update.blood`, `content.blood`).
 
 The engineering requirements at the bottom of this document (responsive UI, bounded concurrency/cancellation, cache freshness, path containment, no silent EULA/JAR/process actions, stdout reserved for protocol data) still apply.
 ---

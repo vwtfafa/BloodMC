@@ -60,6 +60,73 @@ test "start script parser ignores scripts without a Java jar launch" {
     assert !parsed.nogui
 }
 
+test "start script parser resolves batch JAVA_EXE assignments and fallbacks" {
+    let script = "@echo off\r\nset \"JAVA_EXE=C:\\Program Files\\Java\\jdk-25\\bin\\java.exe\"\r\nif not exist \"%JAVA_EXE%\" set \"JAVA_EXE=C:\\Program Files\\Java\\jdk-21\\bin\\java.exe\"\r\n\"%JAVA_EXE%\" -Xms1G -Xmx3G -Duser.language=en -jar \"server.jar\" nogui\r\n"
+    let parsed = parse_start_script(script)
+    assert parsed.java_exe == .Some("C:\\Program Files\\Java\\jdk-21\\bin\\java.exe")
+    assert parsed.xms_mb == .Some(1024u64)
+    assert parsed.xmx_mb == .Some(3072u64)
+    assert parsed.jar_name == .Some("server.jar")
+    assert parsed.nogui
+}
+
+test "start script summary and argument formatting are stable" {
+    let parsed = ParsedStartScript {
+        java_exe: .Some("C:\\Java\\bin\\java.exe"),
+        xms_mb: .Some(1024),
+        xmx_mb: .Some(3072),
+        jar_name: .Some("server.jar"),
+        extra_jvm_args: ["-Duser.language=en", "-XX:+UseG1GC"],
+        nogui: true,
+    }
+    assert format_extra_args(parsed.extra_jvm_args.view_of()) == "-Duser.language=en -XX:+UseG1GC"
+    let summary = start_script_summary("start.bat", parsed)
+    assert summary.contains("start.bat")
+    assert summary.contains("3072 MB")
+    assert summary.contains("Java C:\\Java\\bin\\java.exe")
+    assert summary.contains("JAR server.jar")
+    assert summary.contains("2 JVM arg(s)")
+}
+
+test "preferred Paper build picks the first stable build" {
+    let stable_late = PaperBuild {
+        id: 42,
+        channel: "STABLE",
+        name: "42",
+        url: "https://example.test/42",
+        sha256: "abc",
+        size: .None,
+    }
+    let beta_first = PaperBuild {
+        id: 43,
+        channel: "BETA",
+        name: "43",
+        url: "https://example.test/43",
+        sha256: "def",
+        size: .None,
+    }
+    let stable_first = PaperBuild {
+        id: 44,
+        channel: "stable",
+        name: "44",
+        url: "https://example.test/44",
+        sha256: "ghi",
+        size: .None,
+    }
+    let builds: Vec<PaperBuild> = []
+    builds.push(beta_first.clone())
+    builds.push(stable_late)
+    builds.push(stable_first)
+    assert preferred_build(builds.view_of()) == .Some(42u64)
+
+    let only_beta: Vec<PaperBuild> = []
+    only_beta.push(beta_first)
+    assert preferred_build(only_beta.view_of()) == .Some(43u64)
+
+    let none: Vec<PaperBuild> = []
+    assert preferred_build(none.view_of()) == .None
+}
+
 test "start script parser accepts Java environment-variable launchers" {
     let parsed = parse_start_script("%JAVA% -Xmx2G -jar \"server folder/server.jar\"")
     assert parsed.java_exe == .None
