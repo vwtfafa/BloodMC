@@ -606,6 +606,7 @@ pub fn verify_backup(backup_path: str) -> BackupVerify needs { std.sys.Fs } fail
     let entries = parsed.entries()
     let uncompressed: u64 = 0
     for i in 0..entries.len() {
+        let _rel = safe_entry_rel(entries[i].path.clone())?
         let data = try {
             zip.Archive.bytes_at(parsed, i, options)?
         } catch {
@@ -685,6 +686,9 @@ priv fn relaxed_zip_options() -> zip.Options {
         max_entry_bytes: ZIP_BYTE_LIMIT,
         max_inflated_bytes: ZIP_BYTE_LIMIT,
         max_inflate_bytes: ZIP_BYTE_LIMIT,
+        // 0.0.30 validates entry paths while parsing; we keep parsing raw so
+        // verify/restore can run safe_entry_rel and report the exact reason.
+        validate_paths: false,
     }
 }
 
