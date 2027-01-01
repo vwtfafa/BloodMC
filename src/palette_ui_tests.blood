@@ -1,0 +1,157 @@
+namespace bloodmc
+
+// IMP-26 command palette handler, keyboard and render tests.
+
+priv fn palette_test_state() -> State {
+    let s = State {}
+    s.servers.push(ServerProfile { id: 7, name: "Survival", directory: "G:/srv/survival" })
+    s
+}
+
+test "IMP-26 palette opens closes and resets query selection" {
+    let s = State {}
+    assert handle(mut s, Msg.TogglePalette).is_none()
+    assert s.palette_open
+    assert s.palette_query.is_empty()
+    assert s.palette_index == 0
+
+    assert handle(mut s, Msg.PaletteQuery { value: "con" }).is_none()
+    assert s.palette_query == "con"
+    assert handle(mut s, Msg.PaletteDown).is_none()
+    assert s.palette_index == 1
+    assert handle(mut s, Msg.PaletteUp).is_none()
+    assert s.palette_index == 0
+    assert handle(mut s, Msg.PaletteUp).is_none()
+    assert s.palette_index == 0
+
+    assert handle(mut s, Msg.PaletteQuery { value: "zzq-no-command" }).is_none()
+    assert handle(mut s, Msg.PaletteDown).is_none()
+    assert s.palette_index == 0
+
+    assert handle(mut s, Msg.ClosePalette).is_none()
+    assert !s.palette_open
+    assert s.palette_query.is_empty()
+    assert s.palette_index == 0
+
+    assert handle(mut s, Msg.TogglePalette).is_none()
+    assert handle(mut s, Msg.TogglePalette).is_none()
+    assert !s.palette_open
+}
+
+test "IMP-26 palette ignores query and selection changes while closed" {
+    let s = State {}
+    assert handle(mut s, Msg.PaletteQuery { value: "console" }).is_none()
+    assert s.palette_query.is_empty()
+    assert handle(mut s, Msg.PaletteDown).is_none()
+    assert s.palette_index == 0
+    assert handle(mut s, Msg.PaletteRunSelected).is_none()
+    assert s.page == .Home
+}
+
+test "IMP-26 palette enter navigates and closes the overlay" {
+    let s = State { page: .Servers }
+    assert handle(mut s, Msg.TogglePalette).is_none()
+    assert handle(mut s, Msg.PaletteQuery { value: "go to console" }).is_none()
+    assert handle(mut s, Msg.PaletteRunSelected).is_none()
+    assert s.page == .Console
+    assert !s.palette_open
+    assert s.palette_query.is_empty()
+}
+
+test "IMP-26 palette selected server actions reuse console backup and content paths" {
+    let s = palette_test_state()
+    assert handle(mut s, Msg.TogglePalette).is_none()
+    let start = handle(mut s, Msg.PaletteRun { id: .StartServer })
+    let started = match start {
+        .Some(.StartServer { directory }) => directory == "G:/srv/survival",
+        _ => false,
+    }
+    assert started
+    assert s.console_directory == "G:/srv/survival"
+    assert !s.palette_open
+    assert s.console_busy
+    s.console_busy = false
+
+    let backup = handle(mut s, Msg.PaletteRun { id: .CreateBackup })
+    let created = match backup {
+        .Some(.CreateBackup { server_id, directory, .. }) => server_id == 7 && directory == "G:/srv/survival",
+        _ => false,
+    }
+    assert created
+    assert s.backups_server_id == .Some(7)
+    assert s.backups_loading
+    s.backups_loading = false
+
+    let content = handle(mut s, Msg.PaletteRun { id: .CheckContentUpdates })
+    let checked = match content {
+        .Some(.CheckUpdates { directory }) => directory == "G:/srv/survival",
+        _ => false,
+    }
+    assert checked
+    assert s.content_directory == "G:/srv/survival"
+    assert s.content_loading
+}
+
+test "IMP-26 palette server action without a registered server reports and stops" {
+    let s = State {}
+    let start = handle(mut s, Msg.PaletteRun { id: .StartServer })
+    assert start.is_none()
+    assert s.console_directory.is_empty()
+    assert s.console_message == "Select a server first."
+
+    let backup = handle(mut s, Msg.PaletteRun { id: .CreateBackup })
+    assert backup.is_none()
+    assert s.backups_message == "Select a server before creating a backup."
+}
+
+test "IMP-26 palette shortcut opens overlay and escape closes it" {
+    let w = ui.Scene.open<Msg>(64, 1120.0, 720.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let s = State {}
+    let key_k: u32 = 'k'
+    let ctrl = ui.Mods { ctrl: true }
+    w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Char { ch: key_k }, mods: ctrl }, draw, { mut s, move msg, move cmds =>
+        let _ = handle(mut s, move msg)
+        cmds
+    })
+    assert s.palette_open
+    w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, { mut s, move msg, move cmds =>
+        let _ = handle(mut s, move msg)
+        cmds
+    })
+    assert !s.palette_open
+}
+
+test "IMP-26 palette page shortcut navigates without opening the overlay" {
+    let w = ui.Scene.open<Msg>(64, 1120.0, 720.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let s = State {}
+    let key_2: u32 = '2'
+    w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Char { ch: key_2 }, mods: ui.Mods { ctrl: true } }, draw, { mut s, move msg, move cmds =>
+        let _ = handle(mut s, move msg)
+        cmds
+    })
+    assert s.page == .Servers
+    assert !s.palette_open
+}
+
+test "IMP-26 palette overlay renders on every page with filter results and empty query" {
+    let w = ui.Scene.open<Msg>(64, 1120.0, 720.0)
+    defer w.close()
+    let sh = ui.FakeShell {}
+    let s = palette_test_state()
+    s.palette_open = true
+    s.palette_query = "backup"
+    s.palette_index = 0
+    for page in [Page.Home, Page.Servers, Page.Content, Page.Console, Page.Backups, Page.Players, Page.Settings] {
+        s.page = page
+        w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    s.palette_query = "zzq-no-command"
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}

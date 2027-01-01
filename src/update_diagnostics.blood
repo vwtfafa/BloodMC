@@ -45,7 +45,7 @@ priv fn handle_diagnostics(mut s: State, move msg: Msg) -> Option<Job> {
             }
             return .Some(.RevealDiagnostics { path: s.diagnostics_path.clone() })
         }
-        _ => return .None,
+        other => return handle_palette(mut s, other),
     }
     .None
 }

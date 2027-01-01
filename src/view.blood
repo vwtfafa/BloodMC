@@ -394,6 +394,37 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
 
 /// The whole window.
 pub fn draw(s: State, mut v: ui.View<Msg>) {
+    // IMP-26: window-wide keyboard shortcuts (exact modifiers; plain typing in
+    // a focused field never matches these chords).
+    let ctrl = ui.Mods { ctrl: true }
+    let cmd = ui.Mods { cmd: true }
+    let key_k: u32 = 'k'
+    let key_1: u32 = '1'
+    let key_2: u32 = '2'
+    let key_3: u32 = '3'
+    let key_4: u32 = '4'
+    let key_5: u32 = '5'
+    let key_6: u32 = '6'
+    v.key(.Char { ch: key_k }, ctrl, Msg.TogglePalette)
+    v.key(.Char { ch: key_k }, cmd, Msg.TogglePalette)
+    v.key(.Char { ch: key_1 }, ctrl, Msg.Nav { page: .Home })
+    v.key(.Char { ch: key_2 }, ctrl, Msg.Nav { page: .Servers })
+    v.key(.Char { ch: key_3 }, ctrl, Msg.Nav { page: .Content })
+    v.key(.Char { ch: key_4 }, ctrl, Msg.Nav { page: .Console })
+    v.key(.Char { ch: key_5 }, ctrl, Msg.Nav { page: .Backups })
+    v.key(.Char { ch: key_6 }, ctrl, Msg.Nav { page: .Settings })
+    v.key(.Char { ch: key_1 }, cmd, Msg.Nav { page: .Home })
+    v.key(.Char { ch: key_2 }, cmd, Msg.Nav { page: .Servers })
+    v.key(.Char { ch: key_3 }, cmd, Msg.Nav { page: .Content })
+    v.key(.Char { ch: key_4 }, cmd, Msg.Nav { page: .Console })
+    v.key(.Char { ch: key_5 }, cmd, Msg.Nav { page: .Backups })
+    v.key(.Char { ch: key_6 }, cmd, Msg.Nav { page: .Settings })
+    if s.palette_open {
+        v.key(.Escape, ui.Mods {}, Msg.ClosePalette)
+        v.key(.Enter, ui.Mods {}, Msg.PaletteRunSelected)
+        v.key(.Up, ui.Mods {}, Msg.PaletteUp)
+        v.key(.Down, ui.Mods {}, Msg.PaletteDown)
+    }
     let window = v.style(ui.Style { bg: .Some(rgb(C_BG)), color: .Some(rgb(C_TEXT)) })
     v.row("window", ui.Box { style: window, h: .Fill }) { mut v =>
         sidebar(s, mut v)
@@ -431,15 +462,20 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     100,
                 )
             }
-            v.scroll("page", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
-                match s.page {
-                    .Home => home_page(s, mut v)
-                    .Servers => servers_page(s, mut v)
-                    .Content => content_page(s, mut v)
-                    .Console => console_page(s, mut v)
-                    .Backups => backups_page(s, mut v)
-                    .Players => players_page(s, mut v)
-                    .Settings => settings_page(s, mut v)
+            v.stack("page-stack", ui.Box { h: .Fill }) { mut v =>
+                v.scroll("page", ui.Box { h: .Fill, gap: 16.0 }) { mut v =>
+                    match s.page {
+                        .Home => home_page(s, mut v)
+                        .Servers => servers_page(s, mut v)
+                        .Content => content_page(s, mut v)
+                        .Console => console_page(s, mut v)
+                        .Backups => backups_page(s, mut v)
+                        .Players => players_page(s, mut v)
+                        .Settings => settings_page(s, mut v)
+                    }
+                }
+                if s.palette_open {
+                    palette_overlay(s, mut v)
                 }
             }
         }

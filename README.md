@@ -18,7 +18,8 @@ A local-first Minecraft Paper server manager written 100% in **Blood** (0.0.30).
 - **Backups** – create, list, verify, delete, and restore per-server backups with slim/full profiles, automatic rotation, and a safety copy before restoring; restoring is gated on a stopped server and explicit confirmation.
 - **Settings** – persistent Java runtime detection and compatibility check, memory/JVM flags (including Aikar flags and validated extra args), stop timeout, and backup retention.
 - **MCP server (stdio)** – `BloodMC.exe mcp` exposes a fixed tool set over stdin/stdout (`server.list`, `server.scan`, `server.register`, `paper.versions`, `paper.builds`, `content.search`, `content.inventory`, plus snake_case aliases). stdout is reserved for JSON-RPC; diagnostics go to stderr.
-- **Self-update** – updates from GitHub releases on Windows with manifest, SHA-256, and size verification.
+- **Self-update** - updates from GitHub releases on Windows with manifest, SHA-256, and size verification.
+- **Command palette** - press `Ctrl+K` (or `Cmd+K`) to search pages and server actions; `Ctrl+1`..`Ctrl+6` jump between the main pages.
 
 Server profiles are stored in `servers.json` in `.bloodmc` next to the executable when that folder is writable; otherwise BloodMC falls back to the per-user data folder (`%LOCALAPPDATA%\BloodMC` on Windows). `BLOODMC_DATA_DIR` overrides the location. Settings and the metadata cache live in `settings.json` and `meta-cache.json` in the same data folder.
 `curl` must be installed (part of Windows 10 and later). A Java runtime is required to start Paper servers; BloodMC detects installed runtimes and can use an override from Settings.

@@ -224,7 +224,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
                                     s.schedule_armed = true
                                     cmds.after(std.time.millis(2000), Msg.ScheduleTick)
                                 }
+                                let palette_was_open = s.palette_open
                                 let next_job = handle(mut s, move other)
+                                // IMP-26: focus the palette search field as soon as the overlay opens.
+                                if !palette_was_open && s.palette_open {
+                                    cmds.focus(palette_input_id())
+                                }
                                 match next_job {
                                     .Some(job) => submit(mut s, move job, jobs, mut cmds),
                                     .None => {

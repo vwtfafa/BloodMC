@@ -152,6 +152,40 @@ pub fn palette_page_for(id: PaletteActionId) -> Option<Page> {
     }
 }
 
+/// Clamps a palette selection index to an existing row (or 0 for an empty list).
+pub fn palette_clamp_index(index: u64, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    if index >= count { return count - 1 }
+    index
+}
+
+/// Moves the palette selection by `delta` rows with clamping at both ends.
+pub fn palette_move_index(index: u64, delta: i64, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    let max_index = count - 1
+    let start = palette_clamp_index(index, count)
+    if delta > 0i64 {
+        let step = delta.to_u64()
+        let room = max_index - start
+        if step >= room { return max_index }
+        return start + step
+    }
+    if delta < 0i64 {
+        let step = (0i64 - delta).to_u64()
+        if step > start { return 0 }
+        return start - step
+    }
+    start
+}
+
+/// Returns the action highlighted by the current query and selection.
+pub fn palette_selected_action(commands: [PaletteCommand], query: str, index: u64) -> Option<PaletteActionId> {
+    let filtered = filter_palette_commands(commands, query)
+    if filtered.is_empty() { return .None }
+    let selected = palette_clamp_index(index, filtered.len())
+    .Some(filtered[selected].id)
+}
+
 pub fn default_palette_commands() -> Vec<PaletteCommand> {
     [
         PaletteCommand { id: .NavHome, category: .Navigation, label: "Go to Home", keywords: "overview dashboard", shortcut: "Ctrl+1" },

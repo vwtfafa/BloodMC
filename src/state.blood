@@ -285,6 +285,14 @@ pub enum Msg {
     SelectDiagnosticsServer { server_id: u64, name: str, directory: str },
     BuildDiagnostics,
     RevealDiagnostics,
+    /// IMP-26: command palette overlay and keyboard shortcuts.
+    TogglePalette,
+    ClosePalette,
+    PaletteQuery { value: str },
+    PaletteUp,
+    PaletteDown,
+    PaletteRun { id: PaletteActionId },
+    PaletteRunSelected,
     Poll,
     /// Fires after the shutdown notice frame rendered; the UI loop then ends.
     QuitNow,
@@ -446,6 +454,10 @@ pub struct State {
     pub diagnostics_message: str = "Select a server, then create a redacted support bundle."
     pub diagnostics_path: str = ""
     pub diagnostics_size: u64 = 0
+    /// IMP-26: command palette overlay (Ctrl/Cmd+K) and its filtered selection.
+    pub palette_open: bool = false
+    pub palette_query: str = ""
+    pub palette_index: u64 = 0
     /// IMP-18: default is the slim profile (regenerable Paper folders skipped).
     pub backup_slim: bool = true
     pub backup_estimate_bytes: u64 = 0

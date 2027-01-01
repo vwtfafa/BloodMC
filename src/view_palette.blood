@@ -1,0 +1,92 @@
+namespace bloodmc
+
+// ---- Command palette (IMP-26) ---------------------------------------------
+
+/// Stable id of the palette search field, used to move focus when it opens.
+pub fn palette_input_id() -> ui.Id {
+    ui.key("window")
+        .child("main")
+        .child("page-stack")
+        .child("palette-scrim")
+        .child("palette-panel")
+        .child("palette-input")
+}
+
+priv fn palette_overlay(s: State, mut v: ui.View<Msg>) {
+    let scrim = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x05040a, 0.62)),
+        overlay: true,
+    })
+    v.col("palette-scrim", ui.Box {
+        style: scrim,
+        w: .Fill,
+        h: .Fill,
+        align: .Center,
+        justify: .Start,
+        pad: ui.Insets.all(42.0),
+    }) { mut v =>
+        let card = v.style(ui.Style {
+            bg: .Some(rgb(C_CARD)),
+            border: .Some(rgb(C_BORDER_STRONG)),
+            border_w: 1.0,
+            radius: 12.0,
+            pad: ui.Insets.all(18.0),
+            overlay: true,
+        })
+        v.col("palette-panel", ui.Box {
+            style: card,
+            w: .Fixed { pt: 640.0 },
+            h: .Hug,
+            gap: 12.0,
+        }) { mut v =>
+            v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+                v.col("titles", ui.Box { gap: 3.0, w: .Hug }) { mut v =>
+                    label_semi(mut v, "title", "Command palette", C_TEXT, 17.0)
+                    label(mut v, "sub", "Jump to a page or run a server action.", C_MUTED, 12.0)
+                }
+                badge(mut v, "keys", "Ctrl+K", C_ACCENT_TEXT, C_ACCENT_SOFT, C_ACCENT_BORDER)
+            }
+            input(
+                mut v,
+                "palette-input",
+                "Type a command (for example console, backup, java).",
+                s.palette_query,
+                { move value => Msg.PaletteQuery { value } },
+            )
+            let results = filter_palette_commands(default_palette_commands(), s.palette_query.clone())
+            let selected = palette_clamp_index(s.palette_index, results.len())
+            let empty_style = inset_style(mut v)
+            v.scroll("palette-results", ui.Box { h: .Fixed { pt: 300.0 }, gap: 4.0 }) { mut v =>
+                if results.is_empty() {
+                    v.col("empty", ui.Box { style: empty_style, pad: ui.Insets.all(14.0) }) { mut v =>
+                        label(mut v, "text", "No commands match \"${s.palette_query}\".", C_MUTED, 12.5)
+                    }
+                }
+                for i in 0..results.len() {
+                    let cmd = results[i].clone()
+                    let style = if i == selected { chip_selected(mut v) } else { item_button_idle(mut v) }
+                    let shortcut_text = if cmd.shortcut.is_empty() { "" } else { "  -  ${cmd.shortcut}" }
+                    let marker = if i == selected { "> " } else { "  " }
+                    let row_text = "${marker}${cmd.label}${shortcut_text}"
+                    v.row_ix(i, ui.Box {}) { mut v =>
+                        v.button_box(
+                            "run",
+                            row_text,
+                            .Fill,
+                            .Hug,
+                            style,
+                            Msg.PaletteRun { id: cmd.id },
+                        )
+                    }
+                }
+            }
+            label(
+                mut v,
+                "hint",
+                "Up/Down selects, Enter runs, Esc closes. Use Ctrl+1..6 to jump straight to a page.",
+                C_FAINT,
+                11.5,
+            )
+        }
+    }
+}

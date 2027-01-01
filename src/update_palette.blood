@@ -1,0 +1,158 @@
+namespace bloodmc
+
+// IMP-26: command palette state and action dispatch. The pure registry and
+// search/ranking live in palette.blood; this handler wires the overlay to the
+// existing Msg/Job paths so palette actions reuse the normal confirmations,
+// preflight checks and busy guards.
+
+priv fn palette_close(mut s: State) {
+    s.palette_open = false
+    s.palette_query = ""
+    s.palette_index = 0
+}
+
+priv fn palette_open_state(mut s: State) {
+    s.palette_open = true
+    s.palette_query = ""
+    s.palette_index = 0
+}
+
+/// Prefers the server already selected in the console, otherwise the first
+/// registered profile. Never changes selections that are already populated.
+priv fn palette_default_server(s: State) -> Option<ServerProfile> {
+    let preferred = s.console_directory.clone()
+    if !preferred.is_empty() {
+        for profile in s.servers {
+            if profile.directory == preferred {
+                return .Some(profile.clone())
+            }
+        }
+    }
+    if s.servers.len() > 0 {
+        return .Some(s.servers[0].clone())
+    }
+    Option<ServerProfile>.None
+}
+
+priv fn palette_prepare_console(mut s: State) -> bool {
+    if !s.console_directory.is_empty() { return true }
+    match palette_default_server(s) {
+        .Some(profile) => {
+            s.console_directory = profile.directory.clone()
+            s.console_lines = []
+            s.console_shown_lines = []
+            s.console_paused = false
+            s.console_history_pos = .None
+            s.console_running = false
+            s.console_exit_code = 0
+            s.console_message = "Selected ${profile.name} from the command palette."
+            true
+        }
+        .None => {
+            s.console_message = "Select a server first."
+            false
+        }
+    }
+}
+
+priv fn palette_prepare_backup(mut s: State) {
+    if s.backups_server_id is .Some(_) { return }
+    match palette_default_server(s) {
+        .Some(profile) => {
+            s.backups_server_id = .Some(profile.id)
+            s.backups_server_name = profile.name.clone()
+            s.backups_directory = profile.directory.clone()
+            s.backups_message = "Selected ${profile.name} from the command palette."
+        }
+        .None => {}
+    }
+}
+
+priv fn palette_prepare_content(mut s: State) {
+    if !s.content_directory.is_empty() { return }
+    match palette_default_server(s) {
+        .Some(profile) => s.content_directory = profile.directory.clone()
+        .None => {}
+    }
+}
+
+priv fn palette_run_action(mut s: State, id: PaletteActionId) -> Option<Job> {
+    match id {
+        .NavHome => return handle(mut s, Msg.Nav { page: .Home })
+        .NavServers => return handle(mut s, Msg.Nav { page: .Servers })
+        .NavContent => return handle(mut s, Msg.Nav { page: .Content })
+        .NavConsole => return handle(mut s, Msg.Nav { page: .Console })
+        .NavBackups => return handle(mut s, Msg.Nav { page: .Backups })
+        .NavSettings => return handle(mut s, Msg.Nav { page: .Settings })
+        .StartServer => {
+            if !palette_prepare_console(mut s) { return .None }
+            return handle(mut s, Msg.ConsoleStart)
+        }
+        .StopServer => {
+            if !palette_prepare_console(mut s) { return .None }
+            return handle(mut s, Msg.ConsoleStop { force: false })
+        }
+        .RestartServer => {
+            if !palette_prepare_console(mut s) { return .None }
+            return handle(mut s, Msg.ConsoleRestart)
+        }
+        .CreateBackup => {
+            palette_prepare_backup(mut s)
+            return handle(mut s, Msg.CreateBackup)
+        }
+        .RefreshServers => return handle(mut s, Msg.Refresh)
+        .CheckAppUpdate => return handle(mut s, Msg.CheckApp)
+        .DetectJava => return handle(mut s, Msg.DetectJava)
+        .CheckContentUpdates => {
+            palette_prepare_content(mut s)
+            return handle(mut s, Msg.CheckUpdates)
+        }
+    }
+    .None
+}
+
+priv fn handle_palette(mut s: State, move msg: Msg) -> Option<Job> {
+    match move msg {
+        .TogglePalette => {
+            if s.quitting { return .None }
+            if s.palette_open {
+                palette_close(mut s)
+            } else {
+                palette_open_state(mut s)
+            }
+        }
+        .ClosePalette => palette_close(mut s)
+        .PaletteQuery { value } => {
+            if !s.palette_open { return .None }
+            s.palette_query = value
+            s.palette_index = 0
+        }
+        .PaletteUp => {
+            if !s.palette_open { return .None }
+            let count = filter_palette_commands(default_palette_commands(), s.palette_query.clone()).len()
+            s.palette_index = palette_move_index(s.palette_index, -1i64, count)
+        }
+        .PaletteDown => {
+            if !s.palette_open { return .None }
+            let count = filter_palette_commands(default_palette_commands(), s.palette_query.clone()).len()
+            s.palette_index = palette_move_index(s.palette_index, 1i64, count)
+        }
+        .PaletteRun { id } => {
+            palette_close(mut s)
+            return palette_run_action(mut s, id)
+        }
+        .PaletteRunSelected => {
+            if !s.palette_open { return .None }
+            let action = palette_selected_action(
+                default_palette_commands(),
+                s.palette_query.clone(),
+                s.palette_index,
+            )
+            let .Some(id) = action else { return .None }
+            palette_close(mut s)
+            return palette_run_action(mut s, id)
+        }
+        _ => {}
+    }
+    .None
+}
