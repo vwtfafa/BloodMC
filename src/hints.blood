@@ -162,3 +162,13 @@ pub fn count_hints_by_severity(hints: [ServerHint], severity: HintSeverity) -> u
     }
     count
 }
+
+/// Returns the hints without the entry whose id matches (used after the
+/// underlying setting, such as EULA acceptance, changed).
+pub fn remove_server_hint(hints: [ServerHint], id: str) -> Vec<ServerHint> {
+    let out: Vec<ServerHint> = []
+    for hint in hints {
+        if hint.id != id { out.push(hint.clone()) }
+    }
+    out
+}

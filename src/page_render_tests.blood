@@ -24,6 +24,7 @@ priv fn populated_test_state() -> State {
         connection: "Connected · ready",
         detail: "Two Paper servers are registered and ready to manage.",
         metadata_directory: .Some("G:\\Minecraft\\Survival"),
+        hints_directory: .Some("G:\\Minecraft\\Survival"),
         metadata: .Some(ServerMetadata {
             server_type: "Paper",
             minecraft_version: .Some("1.21.4"),
@@ -90,6 +91,18 @@ priv fn populated_test_state() -> State {
 
     s.servers.push(ServerProfile { id: 1, name: "Survival", directory: "G:\\Minecraft\\Survival" })
     s.servers.push(ServerProfile { id: 2, name: "Creative", directory: "G:\\Minecraft\\Creative" })
+    s.hints.push(ServerHint {
+        id: "server-port-firewall",
+        severity: .Info,
+        title: "Check firewall and port forwarding for 25565",
+        detail: "Minecraft Java connections use TCP port 25565.",
+    })
+    s.hints.push(ServerHint {
+        id: "online-mode-disabled",
+        severity: .Warning,
+        title: "Online authentication is disabled",
+        detail: "Offline mode allows unauthenticated players to impersonate names.",
+    })
     s.players_ops.push(OpEntry {
         uuid: "069a79f4-44e9-4726-a5be-fca90c029aa1",
         name: "Notch",

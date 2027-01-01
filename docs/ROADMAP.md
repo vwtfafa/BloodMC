@@ -39,8 +39,9 @@ Done since the 0.2 rewrite: lifecycle/console (BMC-004), backups/restore with pr
 (IMP-14 core), content update hardening (IMP-15), world picker (IMP-16), required first-level dependencies
 (IMP-17 core), `server.properties` editor (IMP-20), metadata cache (IMP-24), log viewer (IMP-27),
 monitoring RAM/uptime + SLP (IMP-28 A+B), backup schedules with per-server settings and retention (IMP-19),
-player/ops/whitelist/ban access lists (IMP-21), Home dashboard with attention items (IMP-23), CI Windows native
-tests (IMP-35), UI refresh/theme tokens (IMP-37 core), and the Windows updater path fix.
+player/ops/whitelist/ban access lists (IMP-21), Home dashboard with attention items (IMP-23), server
+configuration/network hints on scanned servers (IMP-29), CI Windows native tests (IMP-35), UI refresh/theme
+tokens (IMP-37 core), and the Windows updater path fix.
 
 Open items, roughly in priority order (see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) for details):
 
@@ -49,7 +50,7 @@ Open items, roughly in priority order (see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLA
 3. **Onboarding (IMP-22):** first-run wizard, `start.bat` import, automatic Paper version loading.
 4. **MCP depth:** action tools with confirmation gates and runtime lock (IMP-33), loopback Streamable HTTP (IMP-34).
 5. **UX/IA:** server detail view (IMP-25), command palette (IMP-26), a11y/focus/narrow-window pass (IMP-37 rest).
-6. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, diagnostics bundle (IMP-30), Modrinth icon cache (IMP-38), i18n preparation (IMP-39), server hints (IMP-29).
+6. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, diagnostics bundle (IMP-30), Modrinth icon cache (IMP-38), i18n preparation (IMP-39).
 7. **Tests/maintenance:** filled-state render tests per page (IMP-36 rest), split the large hot files (`view.blood`, `update.blood`, `content.blood`).
 
 The engineering requirements at the bottom of this document (responsive UI, bounded concurrency/cancellation, cache freshness, path containment, no silent EULA/JAR/process actions, stdout reserved for protocol data) still apply.

@@ -119,12 +119,12 @@ pub enum Done {
     Versions { versions: Vec<str>, error: str },
     Builds { builds: Vec<PaperBuild>, error: str },
     Created { directory: str, version: str, build: u64, servers: Vec<ServerProfile>, installed: bool, error: str },
-    Imported { directory: str, metadata: Option<ServerMetadata>, servers: Vec<ServerProfile>, error: str },
+    Imported { directory: str, metadata: Option<ServerMetadata>, hints: Vec<ServerHint>, servers: Vec<ServerProfile>, error: str },
     Registered { servers: Vec<ServerProfile>, error: str },
     ServerRenamed { servers: Vec<ServerProfile>, error: str },
     ServerDuplicated { servers: Vec<ServerProfile>, error: str },
     ServerRemoved { id: u64, directory: str, delete_files: bool, servers: Vec<ServerProfile>, error: str },
-    ServerScanned { directory: str, metadata: Option<ServerMetadata>, error: str },
+    ServerScanned { directory: str, metadata: Option<ServerMetadata>, hints: Vec<ServerHint>, error: str },
     ServerStarted { directory: str, pid: u32, started_ns: u64, warning: str, error: str },
     ServerStopped { directory: str, error: str },
     ConsoleCommandSent { directory: str, error: str },
@@ -310,6 +310,9 @@ pub struct State {
     pub paper_message: str = ""
     pub metadata: Option<ServerMetadata> = .None
     pub metadata_directory: Option<str> = .None
+    /// IMP-29: configuration/network hints for the inspected server folder.
+    pub hints_directory: Option<str> = .None
+    pub hints: Vec<ServerHint> = []
     pub update_confirmed_stopped: bool = false
     pub query: str = ""
     pub world: str = "world"

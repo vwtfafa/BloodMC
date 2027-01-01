@@ -274,6 +274,15 @@ priv fn apply_settings(mut s: State, move done: Done) {
                 s.properties_exists = true
                 s.properties_fields = mark_fields_saved(s.properties_fields.view_of())
                 s.properties_error = ""
+                // IMP-29: hints were derived from the old properties text; re-scan to refresh.
+                let hints_stale: bool = match s.hints_directory {
+                    .Some(selected) => selected == directory,
+                    .None => false,
+                }
+                if hints_stale {
+                    s.hints = []
+                    s.hints_directory = .None
+                }
                 s.properties_message = if backup_path.is_empty() {
                     "Saved server.properties atomically. Restart the server for changes to apply."
                 } else {

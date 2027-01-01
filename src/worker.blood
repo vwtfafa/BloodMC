@@ -125,6 +125,27 @@ priv fn register_in(dir: str, name: str, directory: str) -> (Vec<ServerProfile>,
     } catch { Fail { msg } => (Vec<ServerProfile>.new(), "$msg") }
 }
 
+/// IMP-29: reads server.properties and plugin JAR names from a server folder
+/// and derives the pure configuration/network hints for the scanned metadata.
+pub fn server_hints(directory: str, metadata: ServerMetadata) -> Vec<ServerHint> needs { std.sys.Fs } {
+    let props = read_optional(std.path.join(directory.clone(), "server.properties")) ?? ""
+    let plugin_names: Vec<str> = []
+    let plugins = std.path.join(directory, "plugins")
+    if is_dir(plugins) {
+        let entries = try {
+            std.sys.Fs.list(plugins)?
+        } catch {
+            _e => return analyze_server_hints(props, plugin_names.view_of(), metadata.eula_accepted)
+        }
+        for entry in entries {
+            if entry.kind == .File && lower(entry.name).ends_with(".jar") {
+                plugin_names.push(entry.name.clone())
+            }
+        }
+    }
+    analyze_server_hints(props, plugin_names.view_of(), metadata.eula_accepted)
+}
+
 priv fn loader_for(server_type: str) -> Option<str> {
     if server_type == "Paper" { .Some("paper") }
     else if server_type == "Purpur" { .Some("purpur") }
@@ -329,9 +350,10 @@ pub fn run_job(
             // Import is an explicit onboarding action: drop stale metadata and rescan.
             invalidate_meta_cache(dir, directory)
             let metadata = scan_server_cached(directory, dir, false)?
+            let hints = server_hints(directory, metadata.clone())
             let (servers, error) = register_in(dir, name, directory)
-            .Imported { directory: directory.clone(), metadata: .Some(metadata), servers, error }
-        } catch { Fail { msg } => .Imported { directory: directory.clone(), metadata: .None, servers: [], error: msg } }
+            .Imported { directory: directory.clone(), metadata: .Some(metadata), hints, servers, error }
+        } catch { Fail { msg } => .Imported { directory: directory.clone(), metadata: .None, hints: [], servers: [], error: msg } }
         .Register { name, directory } => {
             let (servers, error) = register_in(dir, name, directory)
             .Registered { servers, error }
@@ -373,9 +395,10 @@ pub fn run_job(
             }
         } catch { Fail { msg } => .ServerRemoved { id, directory: "", delete_files, servers: [], error: msg } }
         .ScanServer { directory, force } => try {
-            let metadata = scan_server_cached(directory, dir, force)?
-            .ServerScanned { directory: directory.clone(), metadata: .Some(metadata), error: "" }
-        } catch { Fail { msg } => .ServerScanned { directory: directory.clone(), metadata: .None, error: msg } }
+            let metadata = scan_server_cached(directory.clone(), dir, force)?
+            let hints = server_hints(directory.clone(), metadata.clone())
+            .ServerScanned { directory: directory.clone(), metadata: .Some(metadata), hints, error: "" }
+        } catch { Fail { msg } => .ServerScanned { directory: directory.clone(), metadata: .None, hints: [], error: msg } }
         .UpdatePaper { directory, version, build, jar } => try {
             ensure_server_not_live(mut manager, directory)?
             let updated = update_server_jar(version, build, jar, directory)?

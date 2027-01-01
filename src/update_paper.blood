@@ -171,20 +171,24 @@ priv fn apply_paper(mut s: State, move done: Done) {
                 s.paper_message = "Paper files installed, but profile registration failed: $error"
             }
         }
-        .Imported { directory, metadata, servers, error } => {
+        .Imported { directory, metadata, hints, servers, error } => {
             s.paper_loading = false
             // A freshly scanned server invalidates any earlier "server stopped" confirmation.
             s.update_confirmed_stopped = false
             let .Some(found) = move metadata else {
                 s.metadata = .None
                 s.metadata_directory = .None
+                s.hints_directory = .None
+                s.hints = []
                 s.paper_message = "Could not scan server directory: $error"
                 return
             }
             let summary = metadata_summary(found)
             s.created_directory = .None
             s.metadata = .Some(found)
-            s.metadata_directory = .Some(directory)
+            s.metadata_directory = .Some(directory.clone())
+            s.hints_directory = .Some(directory)
+            s.hints = hints
             if error.is_empty() {
                 set_servers(mut s, servers.view_of())
                 s.paper_message = "Existing server imported. $summary"
@@ -204,19 +208,23 @@ priv fn apply_paper(mut s: State, move done: Done) {
                 s.detail = error
             }
         }
-        .ServerScanned { directory, metadata, error } => {
+        .ServerScanned { directory, metadata, hints, error } => {
             s.paper_loading = false
             s.update_confirmed_stopped = false
             let .Some(found) = move metadata else {
                 s.metadata = .None
                 s.metadata_directory = .None
+                s.hints_directory = .None
+                s.hints = []
                 s.paper_message = "Could not scan server: $error"
                 return
             }
             let summary = metadata_summary(found)
             s.created_directory = .None
             s.metadata = .Some(found)
-            s.metadata_directory = .Some(directory)
+            s.metadata_directory = .Some(directory.clone())
+            s.hints_directory = .Some(directory)
+            s.hints = hints
             s.paper_message = "Scan complete. $summary"
         }
         .PaperUpdated { build, metadata, error } => {
@@ -235,6 +243,8 @@ priv fn apply_paper(mut s: State, move done: Done) {
                     next.eula_accepted = true
                     s.metadata = .Some(next)
                 }
+                // Drop the EULA hint immediately; a rescan refreshes any other hints.
+                s.hints = remove_server_hint(s.hints.clone(), "eula-not-accepted")
                 s.created_directory = .None
                 s.paper_message = "EULA acceptance saved. You confirmed that you agree to the Minecraft EULA."
             } else {

@@ -1,0 +1,103 @@
+namespace bloodmc
+
+// IMP-29 server hints handler tests. Effect-free for `blood test --engine vm`.
+
+priv fn hints_test_metadata() -> ServerMetadata {
+    ServerMetadata {
+        server_type: "Paper",
+        minecraft_version: .Some("1.21.4"),
+        jar_name: .Some("paper-1.21.4-232.jar"),
+        paper_build: .Some(232),
+        plugin_count: 0,
+        has_server_properties: true,
+        eula_accepted: false,
+        worlds: [],
+    }
+}
+
+test "IMP-29 scanned server stores hints and accepting the EULA drops the EULA hint" {
+    let s = State {}
+    let hints: Vec<ServerHint> = []
+    hints.push(ServerHint {
+        id: "eula-not-accepted",
+        severity: .Critical,
+        title: "Accept the Minecraft EULA",
+        detail: "The server will not start until you review and accept the Minecraft EULA.",
+    })
+    hints.push(ServerHint {
+        id: "server-port-firewall",
+        severity: .Info,
+        title: "Check firewall and port forwarding for 25565",
+        detail: "Minecraft Java connections use TCP port 25565.",
+    })
+    apply(mut s, Done.ServerScanned {
+        directory: "G:/srv/survival",
+        metadata: .Some(hints_test_metadata()),
+        hints,
+        error: "",
+    })
+    assert s.metadata_directory is .Some(dir) && dir == "G:/srv/survival"
+    assert s.hints_directory is .Some(dir) && dir == "G:/srv/survival"
+    assert s.hints.len() == 2
+
+    apply(mut s, Done.Eula { error: "" })
+    assert s.metadata is .Some(meta) && meta.eula_accepted
+    assert s.hints.len() == 1
+    assert s.hints[0].id == "server-port-firewall"
+}
+
+test "IMP-29 failed scan clears stale hints and imported server carries hints" {
+    let s = State {}
+    let hints: Vec<ServerHint> = []
+    hints.push(ServerHint {
+        id: "online-mode-disabled",
+        severity: .Warning,
+        title: "Online authentication is disabled",
+        detail: "Offline mode allows unauthenticated players to impersonate names.",
+    })
+    apply(mut s, Done.Imported {
+        directory: "G:/srv/imported",
+        metadata: .Some(hints_test_metadata()),
+        hints,
+        servers: [],
+        error: "",
+    })
+    assert s.hints_directory is .Some(dir) && dir == "G:/srv/imported"
+    assert s.hints.len() == 1
+
+    apply(mut s, Done.ServerScanned {
+        directory: "G:/srv/imported",
+        metadata: .None,
+        hints: [],
+        error: "missing directory",
+    })
+    assert s.hints.is_empty()
+    assert s.hints_directory.is_none()
+}
+
+test "IMP-29 remove_server_hint keeps unrelated hints in order" {
+    let hints: Vec<ServerHint> = []
+    hints.push(ServerHint {
+        id: "a",
+        severity: .Critical,
+        title: "A",
+        detail: "first",
+    })
+    hints.push(ServerHint {
+        id: "b",
+        severity: .Warning,
+        title: "B",
+        detail: "second",
+    })
+    hints.push(ServerHint {
+        id: "c",
+        severity: .Info,
+        title: "C",
+        detail: "third",
+    })
+    let kept = remove_server_hint(hints.clone(), "b")
+    assert kept.len() == 2
+    assert kept[0].id == "a"
+    assert kept[1].id == "c"
+    assert remove_server_hint(hints, "missing").len() == 3
+}

@@ -164,6 +164,14 @@ priv fn clear_removed_selections(mut s: State, id: u64, directory: str, remainin
         s.metadata = .None
         s.metadata_directory = .None
     }
+    let hints_match: bool = match s.hints_directory {
+        .Some(selected) => selected == directory && !dir_still,
+        .None => false,
+    }
+    if hints_match {
+        s.hints = []
+        s.hints_directory = .None
+    }
     let players_match: bool = match s.players_server_id {
         .Some(server_id) => server_id == id,
         .None => !dir_still && s.players_directory == directory,

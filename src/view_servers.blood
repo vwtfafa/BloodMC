@@ -163,6 +163,75 @@ priv fn import_form(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn hint_colors(severity: HintSeverity) -> (u32, u32, u32) {
+    match severity {
+        .Critical => (C_DANGER, C_DANGER_SOFT, C_DANGER_BORDER)
+        .Warning => (C_WARN, C_WARN_SOFT, C_WARN_BORDER)
+        .Info => (C_ACCENT_TEXT, C_ACCENT_SOFT, C_ACCENT_BORDER)
+    }
+}
+
+priv fn hint_severity_label(severity: HintSeverity) -> str {
+    match severity {
+        .Critical => "Critical"
+        .Warning => "Warning"
+        .Info => "Info"
+    }
+}
+
+/// IMP-29: configuration/network hints derived from server.properties, plugin
+/// JAR names and EULA state after a scan.
+priv fn hints_panel(s: State, directory: str, mut v: ui.View<Msg>) {
+    let hints_match: bool = match s.hints_directory {
+        .Some(selected) => selected == directory,
+        .None => false,
+    }
+    if !hints_match { return }
+    let box_st = v.style(ui.Style {
+        bg: .Some(rgb(C_CARD_HEAD)),
+        border: .Some(rgb(C_BORDER)),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: ui.Insets.all(14.0),
+    })
+    let critical = count_hints_by_severity(s.hints.view_of(), .Critical)
+    let warning = count_hints_by_severity(s.hints.view_of(), .Warning)
+    let info = count_hints_by_severity(s.hints.view_of(), .Info)
+    v.col("hints", ui.Box { style: box_st, gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+            label_semi(mut v, "title", "Server hints", C_TEXT, 15.0)
+            v.row("counts", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                if critical > 0 { badge(mut v, "critical", "$critical critical", C_DANGER, C_DANGER_SOFT, C_DANGER_BORDER) }
+                if warning > 0 { badge(mut v, "warning", "$warning warning", C_WARN, C_WARN_SOFT, C_WARN_BORDER) }
+                if info > 0 { badge(mut v, "info", "$info info", C_ACCENT_TEXT, C_ACCENT_SOFT, C_ACCENT_BORDER) }
+            }
+        }
+        if s.hints.is_empty() {
+            label(
+                mut v,
+                "empty",
+                "No configuration or network hints for this server.",
+                C_MUTED,
+                12.5,
+            )
+        } else {
+            v.col("items", ui.Box { gap: 6.0 }) { mut v =>
+                for i in 0..s.hints.len() {
+                    let hint = s.hints[i].clone()
+                    let (fg, bg, border) = hint_colors(hint.severity)
+                    v.col_ix(i, ui.Box { gap: 3.0 }) { mut v =>
+                        v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            badge(mut v, "sev", hint_severity_label(hint.severity), fg, bg, border)
+                            label_med(mut v, "title", hint.title.clone(), C_TEXT, 13.5)
+                        }
+                        para(mut v, "detail", hint.detail.clone(), C_TEXT_SOFT, 12.0, 100)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Detected metadata plus Paper update actions for the currently inspected server.
 priv fn metadata_panel(mut v: ui.View<Msg>, found: ServerMetadata, loading: bool, confirmed: bool) {
     let version: str = found.minecraft_version.clone() ?? "unknown"
@@ -519,6 +588,9 @@ priv fn servers_page(s: State, mut v: ui.View<Msg>) {
                         if s.metadata is .Some(found) {
                             metadata_panel(mut v, found.clone(), s.paper_loading, s.update_confirmed_stopped)
                         }
+                    }
+                    if details_for_this {
+                        hints_panel(s, s.servers[i].directory.clone(), mut v)
                     }
                     let properties_for_this: bool = s.properties_open && s.properties_directory == s.servers[i].directory
                     if properties_for_this {
