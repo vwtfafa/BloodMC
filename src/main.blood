@@ -90,6 +90,22 @@ priv fn collect(
     }
 }
 
+/// IMP-19: picks the first registered server whose automatic backup schedule is due.
+priv fn schedule_due_job(s: State) -> Option<Job> needs { std.sys.Clock } {
+    let now_unix = unix_nanos() / 1_000_000_000
+    for profile in s.servers {
+        let setting = backup_schedule_for(s.settings.clone(), profile.id)
+        if is_backup_due(schedule_from_setting(setting), now_unix) {
+            return .Some(.RunScheduledBackup {
+                server_id: profile.id,
+                server_name: profile.name.clone(),
+                directory: profile.directory.clone(),
+            })
+        }
+    }
+    Option<Job>.None
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Net } {
     // `BloodMC.exe mcp` runs the fixed-tool MCP server over stdio (BMC-008) instead of the window.
     if mcp_stdio_requested() {
@@ -173,9 +189,30 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.
                         .Poll => collect(mut s, jobs, results, mut cmds),
                         // The delayed quit after the notice frame has been rendered.
                         .QuitNow => cmds.quit(),
+                        .ScheduleTick => {
+                            // IMP-19: drain finished jobs, start one due scheduled backup, then re-arm.
+                            s.schedule_armed = true
+                            collect(mut s, jobs, results, mut cmds)
+                            if !s.quitting {
+                                if !s.schedule_job_inflight {
+                                    match schedule_due_job(s) {
+                                        .Some(job) => {
+                                            s.schedule_job_inflight = true
+                                            submit(mut s, move job, jobs, mut cmds)
+                                        }
+                                        .None => {}
+                                    }
+                                }
+                                cmds.after(std.time.millis(30000), Msg.ScheduleTick)
+                            }
+                        }
                         other => {
                             // Ignore further input once shutdown is underway.
                             if !s.quitting {
+                                if !s.schedule_armed {
+                                    s.schedule_armed = true
+                                    cmds.after(std.time.millis(2000), Msg.ScheduleTick)
+                                }
                                 let next_job = handle(mut s, move other)
                                 match next_job {
                                     .Some(job) => submit(mut s, move job, jobs, mut cmds),

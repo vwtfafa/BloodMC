@@ -215,3 +215,33 @@ test "IMP-19 retention treats future and invalid timestamps safely" {
     assert deleted.contains("/b/invalid-b.zip")
     assert !deleted.contains("/b/future.zip")
 }
+
+test "IMP-19 persisted schedule setting maps to scheduler state" {
+    let setting = BackupScheduleSetting {
+        server_id: 7,
+        enabled: true,
+        interval: "every_6_hours",
+        keep_last: 5,
+        last_run_unix: 100,
+        skip_when_running: false,
+        last_error: "",
+    }
+    let schedule = schedule_from_setting(setting)
+    assert schedule.enabled
+    assert schedule.interval == .Every6Hours
+    assert schedule.keep_last == 5
+    assert schedule.last_run_unix == 100
+    assert !schedule.skip_when_running
+
+    let off = schedule_from_setting(BackupScheduleSetting {
+        server_id: 8,
+        enabled: false,
+        interval: "disabled",
+        keep_last: 10,
+        last_run_unix: 0,
+        skip_when_running: true,
+        last_error: "",
+    })
+    assert !off.enabled
+    assert off.interval == .Disabled
+}

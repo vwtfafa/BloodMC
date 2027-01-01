@@ -155,6 +155,76 @@ priv fn handle_backups(mut s: State, move msg: Msg) -> Option<Job> {
                 server_name: s.backups_server_name.clone(),
             })
         }
+        .SetBackupScheduleInterval { interval } => {
+            if s.backups_loading { return .None }
+            let .Some(server_id) = s.backups_server_id else {
+                s.backup_schedule_message = "Select a server before configuring its backup schedule."
+                return .None
+            }
+            let current = backup_schedule_for(s.settings.clone(), server_id)
+            let normalized = schedule_interval_name(parse_schedule_interval(interval))
+            let next = BackupScheduleSetting {
+                server_id,
+                enabled: normalized != "disabled",
+                interval: normalized,
+                keep_last: current.keep_last,
+                last_run_unix: current.last_run_unix,
+                skip_when_running: current.skip_when_running,
+                last_error: current.last_error.clone(),
+            }
+            replace_schedule_in_state(mut s, next.clone())
+            s.backup_schedule_message = if next.enabled {
+                "Saving automatic backup schedule (${schedule_interval_label(next.interval.clone())})..."
+            } else {
+                "Disabling automatic backups for this server..."
+            }
+            return .Some(.SaveBackupSchedule { schedule: next })
+        }
+        .SetBackupScheduleKeep { keep } => {
+            if s.backups_loading { return .None }
+            let .Some(server_id) = s.backups_server_id else {
+                s.backup_schedule_message = "Select a server before configuring its backup schedule."
+                return .None
+            }
+            let current = backup_schedule_for(s.settings.clone(), server_id)
+            let safe = if keep < 1 { 1 } else if keep > 1000 { 1000 } else { keep }
+            let next = BackupScheduleSetting {
+                server_id,
+                enabled: current.enabled,
+                interval: current.interval.clone(),
+                keep_last: safe,
+                last_run_unix: current.last_run_unix,
+                skip_when_running: current.skip_when_running,
+                last_error: current.last_error.clone(),
+            }
+            replace_schedule_in_state(mut s, next.clone())
+            s.backup_schedule_message = "Saving automatic backup retention (keep last ${safe})..."
+            return .Some(.SaveBackupSchedule { schedule: next })
+        }
+        .ToggleBackupScheduleSkip => {
+            if s.backups_loading { return .None }
+            let .Some(server_id) = s.backups_server_id else {
+                s.backup_schedule_message = "Select a server before configuring its backup schedule."
+                return .None
+            }
+            let current = backup_schedule_for(s.settings.clone(), server_id)
+            let next = BackupScheduleSetting {
+                server_id,
+                enabled: current.enabled,
+                interval: current.interval.clone(),
+                keep_last: current.keep_last,
+                last_run_unix: current.last_run_unix,
+                skip_when_running: !current.skip_when_running,
+                last_error: current.last_error.clone(),
+            }
+            replace_schedule_in_state(mut s, next.clone())
+            s.backup_schedule_message = if next.skip_when_running {
+                "Saving: scheduled backups skip a running server..."
+            } else {
+                "Saving: scheduled backups also run while the server is running..."
+            }
+            return .Some(.SaveBackupSchedule { schedule: next })
+        }
         .AskRestore { path, file_name } => {
             if s.backups_loading { return .None }
             s.restore_path = path
@@ -203,6 +273,22 @@ priv fn handle_backups(mut s: State, move msg: Msg) -> Option<Job> {
         _ => return .None,
     }
     .None
+}
+
+priv fn schedule_interval_label(interval: str) -> str {
+    match parse_schedule_interval(interval) {
+        .Disabled => "Off"
+        .Hourly => "Hourly"
+        .Every6Hours => "Every 6 hours"
+        .Every12Hours => "Every 12 hours"
+        .Daily => "Daily"
+        .Weekly => "Weekly"
+    }
+}
+
+priv fn replace_schedule_in_state(mut s: State, schedule: BackupScheduleSetting) {
+    let base = s.settings.clone()
+    s.settings = upsert_backup_schedule(move base, schedule)
 }
 
 priv fn apply_backups(mut s: State, move done: Done) {
@@ -279,6 +365,37 @@ priv fn apply_backups(mut s: State, move done: Done) {
                 s.backups_message = "Opened the backup folder in the file manager."
             } else {
                 s.backups_message = "Could not open the backup folder: $error"
+            }
+        }
+        .BackupScheduleSaved { server_id, schedule, error } => {
+            if error.is_empty() {
+                replace_schedule_in_state(mut s, schedule.clone())
+                let state_text = if schedule.enabled {
+                    "automatic backups ${schedule_interval_label(schedule.interval.clone())}, keep last ${schedule.keep_last}"
+                } else {
+                    "automatic backups off"
+                }
+                s.backup_schedule_message = "Saved schedule: $state_text."
+            } else {
+                s.backup_schedule_message = "Could not save the backup schedule: $error"
+            }
+        }
+        .ScheduledBackupFinished { server_id, schedule, ran, backups, backup_path, rotated, error } => {
+            s.schedule_job_inflight = false
+            replace_schedule_in_state(mut s, schedule.clone())
+            let current_id = s.backups_server_id ?? 0
+            if server_id != current_id { return }
+            if ran {
+                s.backups = backups
+                let rotate_note = if rotated > 0 { " Rotation removed $rotated old snapshot(s)." } else { "" }
+                s.backups_message = "Scheduled backup created at $backup_path.$rotate_note"
+                s.backup_schedule_message = "Last scheduled backup: $backup_path."
+            } else if !error.is_empty() {
+                s.backups_message = "Scheduled backup failed: $error"
+                s.backup_schedule_message = "Scheduled backup failed: $error"
+            } else if !schedule.last_error.is_empty() {
+                s.backups_message = schedule.last_error.clone()
+                s.backup_schedule_message = schedule.last_error.clone()
             }
         }
         .BackupRestored { server_id, backups, error } => {

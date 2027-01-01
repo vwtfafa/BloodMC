@@ -83,6 +83,8 @@ pub enum Job {
     ListBackups { server_id: u64, server_name: str, directory: str, slim: bool },
     EstimateBackup { server_id: u64, server_name: str, directory: str, slim: bool },
     CreateBackup { server_id: u64, server_name: str, directory: str, label: str, slim: bool },
+    SaveBackupSchedule { schedule: BackupScheduleSetting },
+    RunScheduledBackup { server_id: u64, server_name: str, directory: str },
     RestoreBackup { server_id: u64, server_name: str, directory: str, backup_path: str },
     DeleteBackup { server_id: u64, server_name: str, backup_path: str },
     VerifyBackup { server_id: u64, server_name: str, backup_path: str },
@@ -128,6 +130,8 @@ pub enum Done {
     BackupsListed { server_id: u64, folder: str, backups: Vec<BackupInfo>, estimate_bytes: u64, estimate_files: u64, error: str },
     BackupEstimated { server_id: u64, bytes: u64, files: u64, error: str },
     BackupCreated { server_id: u64, backups: Vec<BackupInfo>, backup_path: str, rotated: u64, error: str },
+    BackupScheduleSaved { server_id: u64, schedule: BackupScheduleSetting, error: str },
+    ScheduledBackupFinished { server_id: u64, schedule: BackupScheduleSetting, ran: bool, backups: Vec<BackupInfo>, backup_path: str, rotated: u64, error: str },
     BackupRestored { server_id: u64, backups: Vec<BackupInfo>, error: str },
     BackupDeleted { server_id: u64, backups: Vec<BackupInfo>, backup_path: str, error: str },
     BackupVerified { server_id: u64, backup_path: str, entries: u64, uncompressed: u64, error: str },
@@ -229,6 +233,10 @@ pub enum Msg {
     ConfirmDeleteBackup,
     VerifyBackup { path: str, file_name: str },
     OpenBackupFolder,
+    SetBackupScheduleInterval { interval: str },
+    SetBackupScheduleKeep { keep: u64 },
+    ToggleBackupScheduleSkip,
+    ScheduleTick,
     ToggleProperties { directory: str },
     PropertiesInput { key: str, value: str },
     SaveProperties,
@@ -349,6 +357,10 @@ pub struct State {
     pub backups_loading: bool = false
     pub backups_message: str = "Select a server to list its backups."
     pub backup_label: str = "manual"
+    /// IMP-19: per-server automatic backup schedule feedback and heartbeat.
+    pub backup_schedule_message: str = ""
+    pub schedule_armed: bool = false
+    pub schedule_job_inflight: bool = false
     /// IMP-18: default is the slim profile (regenerable Paper folders skipped).
     pub backup_slim: bool = true
     pub backup_estimate_bytes: u64 = 0

@@ -497,6 +497,78 @@ pub fn run_job(
                 .BackupCreated { server_id, backups: list_backups(folder), backup_path: "", rotated: 0, error: msg }
             }
         }
+        .SaveBackupSchedule { schedule } => {
+            let server_id = schedule.server_id
+            let (saved, error) = try {
+                save_backup_schedule(dir, schedule.clone())?
+                (backup_schedule_for(load_settings(dir), server_id), "")
+            } catch { Fail { msg } => (schedule.clone(), msg) }
+            .BackupScheduleSaved { server_id, schedule: saved, error }
+        }
+        .RunScheduledBackup { server_id, server_name, directory } => {
+            let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
+            let settings = load_settings(dir)
+            let setting = backup_schedule_for(settings.clone(), server_id)
+            let schedule = schedule_from_setting(setting.clone())
+            let now_unix = unix_nanos() / 1_000_000_000
+            if !is_backup_due(schedule, now_unix) {
+                .ScheduledBackupFinished {
+                    server_id,
+                    schedule: setting,
+                    ran: false,
+                    backups: list_backups(folder),
+                    backup_path: "",
+                    rotated: 0,
+                    error: "",
+                }
+            } else if schedule.skip_when_running && managed_process(mut manager, directory.clone()).is_some() {
+                let note = "Skipped: the server is running."
+                let updated = try {
+                    update_backup_schedule_runtime(dir, server_id, setting.last_run_unix, note)?
+                    backup_schedule_for(load_settings(dir), server_id)
+                } catch { Fail { .. } => setting.clone() }
+                .ScheduledBackupFinished {
+                    server_id,
+                    schedule: updated,
+                    ran: false,
+                    backups: list_backups(folder),
+                    backup_path: "",
+                    rotated: 0,
+                    error: "",
+                }
+            } else {
+                let outcome = try {
+                    let info = create_backup(directory, folder.clone(), "scheduled", BackupProfile { slim: true }, cancel)?
+                    let removed = rotate_backups(folder.clone(), schedule.keep_last)
+                    update_backup_schedule_runtime(dir, server_id, now_unix, "")?
+                    let backups = list_backups(folder.clone())
+                    .ScheduledBackupFinished {
+                        server_id,
+                        schedule: backup_schedule_for(load_settings(dir), server_id),
+                        ran: true,
+                        backups,
+                        backup_path: info.path.clone(),
+                        rotated: removed.len(),
+                        error: "",
+                    }
+                } catch { Fail { msg } => {
+                    let updated = try {
+                        update_backup_schedule_runtime(dir, server_id, setting.last_run_unix, msg.clone())?
+                        backup_schedule_for(load_settings(dir), server_id)
+                    } catch { Fail { .. } => setting.clone() }
+                    .ScheduledBackupFinished {
+                        server_id,
+                        schedule: updated,
+                        ran: false,
+                        backups: list_backups(folder),
+                        backup_path: "",
+                        rotated: 0,
+                        error: msg,
+                    }
+                } }
+                outcome
+            }
+        }
         .DeleteBackup { server_id, server_name, backup_path } => {
             let folder = std.path.join(backups_root(dir), backup_folder_name(server_id, server_name))
             try {

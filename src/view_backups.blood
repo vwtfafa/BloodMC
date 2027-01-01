@@ -11,6 +11,88 @@ priv fn backup_time_text(seconds: i64) -> str {
     }
 }
 
+priv fn schedule_interval_chip(
+    mut v: ui.View<Msg>,
+    key: str,
+    interval: str,
+    text: str,
+    current: str,
+) {
+    let style = if current == interval { chip_selected(mut v) } else { chip_idle(mut v) }
+    v.button_styled(key, text, style, Msg.SetBackupScheduleInterval { interval: interval.clone() })
+}
+
+priv fn schedule_keep_chip(mut v: ui.View<Msg>, key: str, keep: u64, current: u64) {
+    let style = if current == keep { chip_selected(mut v) } else { chip_idle(mut v) }
+    v.button_styled(key, "Keep $keep", style, Msg.SetBackupScheduleKeep { keep })
+}
+
+priv fn backup_schedule_card(s: State, mut v: ui.View<Msg>, server_id: u64) {
+    let panel = panel_style(mut v)
+    let inset = inset_style(mut v)
+    let current = backup_schedule_for(s.settings.clone(), server_id)
+    let current_interval = schedule_interval_name(parse_schedule_interval(current.interval.clone()))
+    let schedule = schedule_from_setting(current.clone())
+    let last_text = if current.last_run_unix > 0 { backup_time_text(current.last_run_unix) } else { "never" }
+    let next_text = match next_backup_unix(schedule) {
+        .Some(stamp) => backup_time_text(stamp),
+        .None => if current.enabled { "due now" } else { "off" },
+    }
+    v.col("schedule-card", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            label_semi(mut v, "title", "Automatic backups", C_TEXT, 17.0)
+            if current.enabled {
+                badge(mut v, "state", "On · ${schedule_interval_label(current_interval.clone())}", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
+            } else {
+                badge(mut v, "state", "Off", C_MUTED, C_CARD_HEAD, C_BORDER)
+            }
+        }
+        label(
+            mut v,
+            "note",
+            "Runs while BloodMC is open and checks every 30 seconds. Scheduled backups use the Standard profile and keep the newest archives per server.",
+            C_MUTED,
+            12.5,
+        )
+        v.row("intervals", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            eyebrow(mut v, "label", "EVERY")
+            schedule_interval_chip(mut v, "int-off", "disabled", "Off", current_interval.clone())
+            schedule_interval_chip(mut v, "int-hourly", "hourly", "Hourly", current_interval.clone())
+            schedule_interval_chip(mut v, "int-6h", "every_6_hours", "6 h", current_interval.clone())
+            schedule_interval_chip(mut v, "int-12h", "every_12_hours", "12 h", current_interval.clone())
+            schedule_interval_chip(mut v, "int-daily", "daily", "Daily", current_interval.clone())
+            schedule_interval_chip(mut v, "int-weekly", "weekly", "Weekly", current_interval.clone())
+        }
+        v.row("retention", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            eyebrow(mut v, "label", "KEEP LAST")
+            schedule_keep_chip(mut v, "keep-3", 3, current.keep_last)
+            schedule_keep_chip(mut v, "keep-5", 5, current.keep_last)
+            schedule_keep_chip(mut v, "keep-10", 10, current.keep_last)
+            schedule_keep_chip(mut v, "keep-20", 20, current.keep_last)
+            schedule_keep_chip(mut v, "keep-50", 50, current.keep_last)
+        }
+        v.row("skip-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let skip_style = if current.skip_when_running { chip_selected(mut v) } else { chip_idle(mut v) }
+            v.button_styled(
+                "skip-running",
+                if current.skip_when_running { "✓ Skip while the server runs" } else { "Skip while the server runs" },
+                skip_style,
+                Msg.ToggleBackupScheduleSkip,
+            )
+            label(mut v, "skip-note", "Never archives a running world.", C_MUTED, 12.0)
+        }
+        v.col("status", ui.Box { style: inset, gap: 4.0, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+            label(mut v, "times", "Last run: $last_text · Next due: $next_text", C_TEXT_SOFT, 12.5)
+            if !current.last_error.is_empty() {
+                label(mut v, "last-error", "Last note: ${current.last_error}", C_WARN, 12.0)
+            }
+        }
+        if !s.backup_schedule_message.is_empty() {
+            label(mut v, "message", s.backup_schedule_message, C_TEXT_SOFT, 12.5)
+        }
+    }
+}
+
 priv fn backups_page(s: State, mut v: ui.View<Msg>) {
     let panel = panel_style(mut v)
     let item = item_style(mut v)
@@ -142,6 +224,10 @@ priv fn backups_page(s: State, mut v: ui.View<Msg>) {
             if !s.backups_message.is_empty() {
                 label(mut v, "message", s.backups_message, C_TEXT_SOFT, 12.5)
             }
+        }
+
+        if s.backups_server_id is .Some(schedule_server_id) {
+            backup_schedule_card(s, mut v, schedule_server_id)
         }
 
         if !s.delete_backup_path.is_empty() {
