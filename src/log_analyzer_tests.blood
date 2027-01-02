@@ -1,0 +1,67 @@
+namespace bloodmc
+
+test "log_analyzer parses severity and source formats" {
+    let lines: Vec<str> = [
+        "[12:34:56 INFO]: Server started"
+        "[12:34:57] [Server thread/WARN]: Can't keep up!"
+        "[12:34:58] [Worker-Main/ERROR]: Task failed"
+        "[12:34:59 FATAL]: Fatal shutdown"
+        "not a formatted log entry"
+    ]
+    let result = analyze_log_lines(lines.view_of())
+
+    assert result.info_count == 1
+    assert result.warn_count == 1
+    assert result.error_count == 1
+    assert result.fatal_count == 1
+    assert result.entries.len() == 4
+    assert result.entries[0].source == ""
+    assert result.entries[0].message == "Server started"
+    assert result.entries[1].source == "Server thread"
+    assert result.entries[1].level == LogLevel.Warn
+    assert result.entries[2].source == "Worker-Main"
+    assert !result.truncated
+}
+
+test "log_analyzer deduplicates issue kinds and counts matching lines" {
+    let lines: Vec<str> = [
+        "[12:00:00] [Server thread/ERROR]: java.lang.OutOfMemoryError: Java heap space"
+        "[12:00:01] [Server thread/ERROR]: java.lang.OutOfMemoryError: Java heap space"
+        "[12:00:02] [Server thread/ERROR]: Failed to bind to port 25565"
+        "[12:00:03] [Server thread/ERROR]: UnsupportedClassVersionError"
+        "[12:00:04] [Server thread/WARN]: Can't keep up! Is the server overloaded?"
+        "[12:00:05] [Server thread/ERROR]: You need to agree to the EULA"
+        "[12:00:06] [Server thread/ERROR]: Error occurred while enabling ExamplePlugin"
+        "[12:00:07] [Server thread/ERROR]: Failed to load ExamplePlugin"
+    ]
+    let result = analyze_log_lines(lines.view_of())
+
+    assert result.issues.len() == 6
+    assert result.issues[0].id == "out-of-memory"
+    assert result.issues[0].count == 2
+    assert result.issues[0].hint.len() > 0
+    assert result.issues[1].id == "port-bind-failure"
+    assert result.issues[1].count == 1
+    assert result.issues[2].id == "unsupported-java-class-version"
+    assert result.issues[3].id == "watchdog-or-lag"
+    assert result.issues[4].id == "eula-not-accepted"
+    assert result.issues[5].id == "plugin-load-enable-failure"
+    assert result.issues[5].count == 2
+}
+
+test "log_analyzer ignores unknown levels and reports input truncation" {
+    let unknown: Vec<str> = ["[12:00:00 DEBUG]: hidden from severity totals"]
+    let parsed = analyze_log_lines(unknown.view_of())
+    assert parsed.entries.len() == 0
+    assert parsed.info_count + parsed.warn_count + parsed.error_count + parsed.fatal_count == 0
+
+    let many: Vec<str> = []
+    let i: u64 = 0
+    while i <= LOG_ANALYZER_MAX_LINES {
+        many.push("[12:00:00 INFO]: repeated")
+        i += 1
+    }
+    let capped = analyze_log_lines(many.view_of())
+    assert capped.info_count == LOG_ANALYZER_MAX_LINES
+    assert capped.truncated
+}
