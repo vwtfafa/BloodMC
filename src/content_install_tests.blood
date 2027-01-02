@@ -22,7 +22,7 @@ priv fn test_download_plan(target: str, previous_target: Option<str>, filename: 
     }
 }
 
-test "content install filenames reject path syntax and ambiguous endings" {
+test "content_install filenames reject path syntax and ambiguous endings" {
     assert install_filename_valid("plugin.jar")
     assert install_filename_valid("datapack-1.2.zip")
     assert !install_filename_valid("")
@@ -40,7 +40,44 @@ test "content install filenames reject path syntax and ambiguous endings" {
     assert !install_filename_valid("bad\nname.jar")
 }
 
-test "content install containment requires a descendant without traversal" {
+test "content_install validates datapack metadata and archive entries" {
+    let metadata = validate_datapack_archive(
+        "{\"pack\":{\"pack_format\":15,\"description\":\"Test datapack\"}}",
+        ["pack.mcmeta", "data/example/functions/start.mcfunction"],
+    )?
+    assert metadata.pack_format == 15
+    assert metadata.description == "Test datapack"
+}
+
+test "content_install rejects invalid datapack metadata and archive paths" {
+    assert (try {
+        validate_datapack_archive("{\"pack\":{}}", ["pack.mcmeta"])?
+        false
+    } catch { _e => true })
+    assert (try {
+        validate_datapack_archive(
+            "{\"pack\":{\"pack_format\":15,\"description\":\"Test\"}}",
+            ["pack.mcmeta", "../outside.txt"],
+        )?
+        false
+    } catch { _e => true })
+    assert (try {
+        validate_datapack_archive(
+            "{\"pack\":{\"pack_format\":15,\"description\":\"Test\"}}",
+            ["pack.mcmeta", "PACK.MCMETA"],
+        )?
+        false
+    } catch { _e => true })
+    assert (try {
+        validate_datapack_archive(
+            "{\"pack\":{\"pack_format\":15,\"description\":\"Test\"}}",
+            ["data/example/functions/start.mcfunction"],
+        )?
+        false
+    } catch { _e => true })
+}
+
+test "content_install containment requires a descendant without traversal" {
     assert contained_relative("/srv/server", "/srv/server/plugins/plugin.jar") == .Some("plugins/plugin.jar")
     assert contained_relative("G:\\server", "G:\\server\\plugins\\plugin.jar") == .Some("plugins/plugin.jar")
     assert contained_relative("/srv/server", "/srv/server-old/plugins/plugin.jar").is_none()
@@ -49,7 +86,7 @@ test "content install containment requires a descendant without traversal" {
     assert contained_relative("/srv/server", "/srv/server").is_none()
 }
 
-test "content install batch checks reject unsafe and overlapping plans" {
+test "content_install batch checks reject unsafe and overlapping plans" {
     let valid: Vec<DownloadPlan> = []
     valid.push(test_download_plan("/srv/server/plugins/one.jar", .None, "one.jar"))
     valid.push(test_download_plan("/srv/server/plugins/two.jar", .None, "two.jar"))
@@ -74,7 +111,7 @@ test "content install batch checks reject unsafe and overlapping plans" {
     assert validate_plans("/srv/server", renamed.view_of()).is_some()
 }
 
-test "content rollback summary never reports success with restore failures" {
+test "content_install rollback summary never reports success with restore failures" {
     let no_failures: Vec<str> = []
     assert rollback_summary(no_failures.view_of(), 0) == "No replaced files needed restoration."
     assert rollback_summary(no_failures.view_of(), 2).starts_with("All replaced files were restored")

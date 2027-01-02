@@ -46,6 +46,44 @@ priv fn install_filename_valid(filename: str) -> bool {
     true
 }
 
+priv fn validate_datapack_archive(pack_mcmeta_text: str, archive_paths: Vec<str>) -> PackMetadata fails { Fail } {
+    let metadata = parse_pack_mcmeta(pack_mcmeta_text)?
+    let entries = validate_archive_entries(archive_paths)?
+    if !entries.contains("pack.mcmeta") {
+        fail failure("Datapack archive is missing root pack.mcmeta.")
+    }
+    metadata
+}
+
+priv fn validate_datapack_download(path: str) needs { std.sys.Fs } fails { Fail } {
+    let data = try { std.sys.Fs.read_regular_bounded(path, MAX_DOWNLOAD_BYTES)? } catch {
+        e => fail failure("Could not read downloaded datapack archive: $e")
+    }
+    let archive = try {
+        zip.Archive.from_bytes_with(data.view_of(), metadata_archive_zip_options(MAX_DOWNLOAD_BYTES))?
+    } catch {
+        e => fail failure("Downloaded datapack is not a valid archive: $e")
+    }
+    let entries = archive.entries()
+    let paths: Vec<str> = []
+    for entry in entries {
+        paths.push(entry.path.clone())
+    }
+    let .Some(index) = archive.find("pack.mcmeta") else {
+        fail failure("Datapack archive is missing root pack.mcmeta.")
+    }
+    if !metadata_entry_within_cap(entries[index].uncompressed_size) {
+        fail failure("Datapack pack.mcmeta exceeds the metadata size limit.")
+    }
+    let raw = try {
+        zip.Archive.bytes_at(archive, index, metadata_entry_zip_options(MAX_DOWNLOAD_BYTES))?
+    } catch {
+        e => fail failure("Could not read datapack pack.mcmeta: $e")
+    }
+    let text = std.text.from_utf8_lossy(raw.view_of())
+    let _ = validate_datapack_archive(text, paths)?
+}
+
 priv fn plan_paths_valid(root: str, target: str, previous_target: Option<str>, filename: str) -> bool {
     if !install_filename_valid(filename) { return false }
     let .Some(relative) = contained_relative(root, target) else { return false }
@@ -336,6 +374,14 @@ priv fn download_candidate(
     if actual != lower(candidate.sha512.clone()) {
         discard_file(staged)
         fail failure("SHA-512 verification failed for ${candidate.filename}; no files were changed.")
+    }
+    if candidate.kind == .Datapack {
+        try {
+            validate_datapack_download(staged)?
+        } catch { Fail { msg } => {
+            discard_file(staged)
+            fail failure(msg)
+        } }
     }
     DownloadPlan {
         record_id: candidate.record_id.clone(),
