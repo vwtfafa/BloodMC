@@ -1,0 +1,198 @@
+namespace bloodmc
+
+@derive(Copy, Eq)
+pub enum HealthGrade {
+    Healthy
+    Attention
+    Critical
+}
+
+pub struct HealthInput {
+    pub eula_accepted: bool
+    pub java_compatible: bool
+    pub has_recent_backup: bool
+    pub backup_age_hours: u64
+    pub outdated_plugin_count: u64
+    pub online_mode: bool
+    pub behind_proxy: bool
+    pub recent_crash_count: u64
+    pub port_conflict: bool
+    pub memory_warning: bool
+}
+
+pub struct HealthCheckItem {
+    /// Lower numbers indicate more urgent actions.
+    pub priority: u64
+    pub title: str
+    pub recommendation: str
+    pub score_impact: u64
+}
+
+pub struct HealthReport {
+    pub score: u64
+    pub grade: HealthGrade
+    pub checks: Vec<HealthCheckItem>
+}
+
+priv fn add_health_check(
+    mut checks: Vec<HealthCheckItem>,
+    priority: u64,
+    title: str,
+    recommendation: str,
+    score_impact: u64,
+) {
+    checks.push(HealthCheckItem {
+        priority,
+        title: title.clone(),
+        recommendation: recommendation.clone(),
+        score_impact,
+    })
+}
+
+priv fn deduct_health_points(score: u64, points: u64) -> u64 {
+    if score > points { score - points } else { 0 }
+}
+
+pub fn evaluate_health(input: HealthInput) -> HealthReport {
+    let score: u64 = 100
+    let checks: Vec<HealthCheckItem> = []
+
+    if input.port_conflict {
+        score = deduct_health_points(score, 100)
+        add_health_check(
+            mut checks,
+            1,
+            "Server port conflict",
+            "Resolve the port conflict before starting the server.",
+            100,
+        )
+    }
+    if !input.eula_accepted {
+        score = deduct_health_points(score, 100)
+        add_health_check(
+            mut checks,
+            2,
+            "EULA not accepted",
+            "Review and accept the Minecraft EULA before starting the server.",
+            100,
+        )
+    }
+    if !input.java_compatible {
+        score = deduct_health_points(score, 35)
+        add_health_check(
+            mut checks,
+            3,
+            "Incompatible Java runtime",
+            "Install or select a Java version compatible with this server.",
+            35,
+        )
+    }
+    if !input.online_mode {
+        score = deduct_health_points(score, 25)
+        add_health_check(
+            mut checks,
+            4,
+            "Online mode is disabled",
+            "Enable online-mode to verify player accounts, unless a trusted proxy handles authentication.",
+            25,
+        )
+    }
+    if input.behind_proxy && !input.online_mode {
+        score = deduct_health_points(score, 15)
+        add_health_check(
+            mut checks,
+            5,
+            "Proxy authentication needs review",
+            "Verify secure proxy forwarding and restrict direct access to the backend server.",
+            15,
+        )
+    }
+    if input.recent_crash_count > 0 {
+        let penalty = if input.recent_crash_count >= 3 {
+            30
+        } else {
+            input.recent_crash_count * 10
+        }
+        score = deduct_health_points(score, penalty)
+        add_health_check(
+            mut checks,
+            6,
+            "Recent server crashes",
+            "Review recent crash reports and server logs to identify and fix the cause.",
+            penalty,
+        )
+    }
+    if input.memory_warning {
+        score = deduct_health_points(score, 15)
+        add_health_check(
+            mut checks,
+            7,
+            "Memory pressure detected",
+            "Review Java memory allocation and server/plugin memory usage.",
+            15,
+        )
+    }
+    if !input.has_recent_backup {
+        score = deduct_health_points(score, 25)
+        add_health_check(
+            mut checks,
+            8,
+            "No recent backup",
+            "Create and verify a backup before making further server changes.",
+            25,
+        )
+    } else if input.backup_age_hours > 168 {
+        score = deduct_health_points(score, 20)
+        add_health_check(
+            mut checks,
+            8,
+            "Backup is overdue",
+            "Create a fresh backup; the latest backup is more than seven days old.",
+            20,
+        )
+    } else if input.backup_age_hours > 24 {
+        score = deduct_health_points(score, 10)
+        add_health_check(
+            mut checks,
+            8,
+            "Backup is getting stale",
+            "Create a fresh backup; the latest backup is more than 24 hours old.",
+            10,
+        )
+    }
+    if input.outdated_plugin_count > 0 {
+        let penalty = if input.outdated_plugin_count >= 7 {
+            20
+        } else {
+            input.outdated_plugin_count * 3
+        }
+        score = deduct_health_points(score, penalty)
+        add_health_check(
+            mut checks,
+            9,
+            "Outdated plugins",
+            "Review plugin updates and update compatible plugins after backing up the server.",
+            penalty,
+        )
+    }
+
+    checks.sort_by { a, b =>
+        if a.priority < b.priority {
+            Ordering.Less
+        } else if a.priority > b.priority {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+
+    let grade = if score >= 80 {
+        HealthGrade.Healthy
+    } else if score >= 50 {
+        HealthGrade.Attention
+    } else {
+        HealthGrade.Critical
+    }
+
+    HealthReport { score, grade, checks }
+}
