@@ -285,3 +285,71 @@ test "IMP-28 SLP status response parser reads recorded packets and chat componen
     assert partial.players_online == 1
     assert partial.players_max == 5
 }
+
+test "IMP-28 RAM, uptime, and RSS edge formatting" {
+    assert format_ram_mb(512) == "512 KB"
+    assert format_ram_mb(1024) == "1 MB"
+    assert format_ram_mb(1536) == "1 MB"
+    assert format_ram_mb(0) == "0 MB"
+
+    assert (parse_ps_rss("204800  \n") ?? 0) == 204800
+    assert parse_ps_rss("204800 K").is_none()
+    assert parse_ps_rss("-1").is_none()
+    assert parse_ps_rss("12 34").is_none()
+
+    assert format_uptime(100, 100) == "00:00:00"
+}
+
+test "IMP-28 log tail edge cases keep bounded, CRLF-safe rings" {
+    let ring: Vec<str> = []
+    let pending = feed_log_lines(mut ring, "", "  \r\n", 200)
+    assert pending.is_empty()
+    assert ring.len() == 1
+    assert ring[0] == "  "
+
+    let empty_ring: Vec<str> = []
+    let empty_pending = feed_log_lines(mut empty_ring, "", "only pending", 0)
+    assert empty_pending == "only pending"
+    assert empty_ring.is_empty()
+
+    let huge_ring: Vec<str> = []
+    let huge = "x"
+    for i in 0..16384u64 {
+        huge = "${huge}x"
+    }
+    let huge_complete = "$huge\n"
+    let huge_pending = feed_log_lines(mut huge_ring, "", huge_complete, 200)
+    assert huge_pending.is_empty()
+    assert huge_ring.len() == 1
+    assert huge_ring[0].len() == 16385
+
+    assert log_was_rotated(1024, 0)
+    assert !log_was_rotated(1024, 1024)
+    assert log_read_start(100, 100, 0) == 100
+    assert log_read_start(100, 200, 0) == 200
+    assert skip_first_line("partial\r\ncomplete\r\n") == "complete\r\n"
+    assert skip_first_line("no newline") == ""
+
+    let lines: Vec<str> = ["Alpha", "BETA error", "gamma"]
+    let all = filter_console(lines.view_of(), "  ")
+    assert all.len() == 3
+    assert filter_console(lines.view_of(), "beta").len() == 1
+    assert filter_console(lines.view_of(), "missing").is_empty()
+}
+
+test "IMP-28 exit history replacement and SLP frame bounds" {
+    let empty: Vec<ExitRecord> = []
+    let one = upsert_exit(empty.view_of(), "G:/srv", 7)
+    let two = upsert_exit(one.view_of(), "g:\\srv\\", 9)
+    assert two.len() == 1
+    assert (exit_code_for(two.view_of(), "G:/srv/sub/..") ?? 0) == 9
+
+    let cleared = without_exit(two.view_of(), "G:/srv")
+    assert cleared.is_empty()
+    assert exit_code_for(cleared.view_of(), "G:/srv").is_none()
+
+    assert varint_decode_at([0x00u8], 1).is_none()
+    assert !response_is_complete([0x00u8])
+    assert !response_is_complete([0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x10u8])
+    assert decode_status_response([0x01u8, 0x00u8]).is_none()
+}

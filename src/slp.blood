@@ -37,6 +37,7 @@ pub fn varint_encode(value: u64) -> Vec<u8> {
 /// Decodes one VarInt starting at `offset`. Returns `.None` when the input is
 /// truncated or the value does not fit in 32 bits (`> 5` bytes).
 pub fn varint_decode_at(bytes: [u8], offset: u64) -> Option<VarIntDecoded> {
+    if offset >= bytes.len() { return .None }
     let value = 0u64
     let shift = 0u64
     for i in 0..5 {
@@ -122,6 +123,7 @@ pub fn status_request_bytes(host: str, port: u16) -> Vec<u8> {
 /// VarInt length.
 pub fn response_is_complete(bytes: [u8]) -> bool {
     let .Some(length) = varint_decode(bytes) else { return false }
+    if length.value == 0 || length.value > 16_777_216u64 { return false }
     length.next + length.value <= bytes.len()
 }
 
@@ -129,6 +131,7 @@ pub fn response_is_complete(bytes: [u8]) -> bool {
 /// VarInt length, VarInt packet id (0x00), String (VarInt length + UTF-8 JSON).
 pub fn parse_status_packet(bytes: [u8]) -> Option<str> {
     let .Some(length) = varint_decode(bytes) else { return .None }
+    if length.value == 0 || length.value > 16_777_216u64 { return .None }
     let packet_end = length.next + length.value
     if packet_end > bytes.len() { return .None }
     let .Some(packet_id) = varint_decode_at(bytes, length.next) else { return .None }

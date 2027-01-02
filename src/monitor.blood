@@ -75,12 +75,14 @@ pub fn parse_ps_rss(text: str) -> Option<u64> {
         if line.is_empty() { continue }
         let digits = ""
         let complete = true
+        let trailing_seen = false
         for i in 0..line.len() {
             let b = line.byte(i)
             if b >= '0' && b <= '9' {
+                if trailing_seen { return Option<u64>.None }
                 digits = "${digits}${(b - '0').to_u64()}"
             } else if b == ' ' || b == '\t' {
-                if !digits.is_empty() { break }
+                if !digits.is_empty() { trailing_seen = true }
             } else {
                 complete = false
                 break
@@ -147,7 +149,9 @@ pub fn format_uptime(now_ns: u64, started_ns: u64) -> str {
 }
 
 pub fn format_ram_mb(ram_kb: u64) -> str {
-    "${ram_kb / 1024} MB"
+    if ram_kb == 0 { "0 MB" }
+    else if ram_kb < 1024 { "$ram_kb KB" }
+    else { "${ram_kb / 1024} MB" }
 }
 
 /// One status-line fragment for the console: RAM and uptime.
