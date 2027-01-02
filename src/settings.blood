@@ -33,6 +33,17 @@ pub struct AppSettings {
     pub backup_schedules: Vec<BackupScheduleSetting> = []
 }
 
+/// Builds the selected JVM preset using this settings object's heap size.
+pub fn settings_jvm_preset_flags(settings: AppSettings, java_major: u64) -> JvmPresetResult {
+    let preset = if settings.aikar_flags { JvmPreset.Aikar } else { JvmPreset.Balanced }
+    jvm_preset_flags(preset, settings.memory_mb, java_major)
+}
+
+/// Validates this settings object's extra JVM arguments with the preset validator.
+pub fn validate_settings_extra_jvm_args(settings: AppSettings) -> ExtraJvmValidation {
+    validate_extra_jvm_flags(settings.extra_jvm_args.clone())
+}
+
 /// Mirrors [[AppSettings]] for JSON output (all fields required in the file).
 @derive(std.Json)
 priv struct SettingsFile {

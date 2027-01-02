@@ -1,0 +1,42 @@
+namespace bloodmc
+
+test "settings JVM preset flags use configured heap and Aikar selection" {
+    let settings = AppSettings {
+        memory_mb: 4096,
+        aikar_flags: true,
+    }
+    let result = settings_jvm_preset_flags(settings, 21)
+
+    assert result.flags.contains("-Xms512M")
+    assert result.flags.contains("-Xmx4096M")
+    assert result.flags.contains("-XX:G1NewSizePercent=30")
+    assert result.warnings.is_empty()
+}
+
+test "settings JVM preset flags use balanced preset when Aikar is disabled" {
+    let settings = AppSettings {
+        memory_mb: 2048,
+        aikar_flags: false,
+    }
+    let result = settings_jvm_preset_flags(settings, 21)
+
+    assert result.flags.contains("-Xms512M")
+    assert result.flags.contains("-Xmx2048M")
+    assert result.flags.contains("-XX:+UseG1GC")
+    assert !result.flags.contains("-XX:G1NewSizePercent=30")
+}
+
+test "settings extra JVM arguments use preset validation" {
+    let valid = AppSettings {
+        extra_jvm_args: "-Duser.language=en -XX:+UseG1GC",
+    }
+    let valid_result = validate_settings_extra_jvm_args(valid)
+    assert valid_result.error.is_none()
+    assert valid_result.flags.len() == 2
+    assert valid_result.warnings.is_empty()
+
+    let invalid = AppSettings {
+        extra_jvm_args: "-Xmx2G -Xmx4G",
+    }
+    assert validate_settings_extra_jvm_args(invalid).error.is_some()
+}
