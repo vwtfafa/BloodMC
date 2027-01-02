@@ -53,9 +53,9 @@ priv fn handle_diagnostics(mut s: State, move msg: Msg) -> Option<Job> {
 priv fn apply_diagnostics(mut s: State, move done: Done) {
     match move done {
         .DiagnosticsBuilt { server_id, path, size, error } => {
-            s.diagnostics_loading = false
             let current_id = s.diagnostics_server_id ?? 0
             if server_id != current_id { return }
+            s.diagnostics_loading = false
             if error.is_empty() {
                 s.diagnostics_path = path
                 s.diagnostics_size = size

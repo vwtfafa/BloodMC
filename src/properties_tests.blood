@@ -234,6 +234,29 @@ test "IMP-20 properties editor loads validates and saves state" {
     assert !s.properties_open
 }
 
+test "IMP-20 stale properties results do not clear the current server operation" {
+    let s = State {}
+    s.properties_directory = "G:/srv/new".clone()
+    s.properties_loading = true
+    apply(mut s, Done.PropertiesLoaded {
+        directory: "G:/srv/old".clone(),
+        text: "motd=Old\n".clone(),
+        exists: true,
+        error: "".clone(),
+    })
+    assert s.properties_loading
+    assert s.properties_text.is_empty()
+
+    s.properties_saving = true
+    apply(mut s, Done.PropertiesSaved {
+        directory: "G:/srv/old".clone(),
+        backup_path: "".clone(),
+        error: "disk full".clone(),
+    })
+    assert s.properties_saving
+    assert s.properties_error.is_empty()
+}
+
 test "IMP-20 saving server.properties keeps a backup and rejects invalid text" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("srv")?

@@ -46,23 +46,29 @@ priv fn handle_servers(mut s: State, move msg: Msg) -> Option<Job> {
                 s.paper_message = "That server profile no longer exists."
                 return .None
             }
-            s.server_tab = tab
             if tab == .Properties {
+                if (s.properties_loading || s.properties_saving) && s.properties_directory != directory {
+                    s.paper_message = "Wait for the current server.properties operation to finish before switching servers."
+                    return .None
+                }
+                s.server_tab = tab
                 if s.properties_open && s.properties_directory == directory { return .None }
                 return handle(mut s, Msg.ToggleProperties { directory })
             }
             if tab == .Players {
-                if s.players_directory == directory { return .None }
-                if s.players_loading {
+                if s.players_loading && s.players_directory != directory {
                     s.players_message = "Wait for the running player list operation to finish before switching servers."
                     return .None
                 }
+                s.server_tab = tab
+                if s.players_directory == directory { return .None }
                 return handle(mut s, Msg.SelectPlayersServer {
                     server_id: profile.id,
                     name: profile.name.clone(),
                     directory,
                 })
             }
+            s.server_tab = tab
         }
         .OpenServerPage { directory, destination } => {
             let .Some(profile) = find_server_profile(s.servers.view_of(), directory.clone()) else {

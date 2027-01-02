@@ -89,6 +89,19 @@ test "IMP-25 detail tab switch without open server is a safe no-op" {
     assert !s.properties_open
 }
 
+test "IMP-25 detail tab switch waits for another server's properties operation" {
+    let s = server_detail_state()
+    assert handle(mut s, Msg.OpenServerDetail { directory: "G:/Minecraft/Creative" }).is_none()
+    s.properties_directory = "G:/Minecraft/Survival"
+    s.properties_loading = true
+    let blocked = handle(mut s, Msg.ServerTab { tab: .Properties })
+    assert blocked.is_none()
+    assert s.server_tab == .Overview
+    assert s.properties_directory == "G:/Minecraft/Survival"
+    assert s.properties_loading
+    assert s.paper_message.contains("Wait")
+}
+
 test "IMP-25 quick actions select the server and open the destination page" {
     let console_state = server_detail_state()
     let console_job = handle(mut console_state, Msg.OpenServerPage {
