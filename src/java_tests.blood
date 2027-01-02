@@ -31,9 +31,11 @@ test "paper java requirement table" {
     assert required_java_for_mc("1.12.2") == 11
     assert required_java_for_mc("1.16.4") == 11
     assert required_java_for_mc("1.16.5") == 16
-    assert required_java_for_mc("1.17.1") == 17
+    assert required_java_for_mc("1.17") == 16
     assert required_java_for_mc("1.19.4") == 17
-    assert required_java_for_mc("1.20") == 21
+    assert required_java_for_mc("1.20.4") == 17
+    assert required_java_for_mc("1.20.5") == 21
+    assert required_java_for_mc("1.21.4") == 21
     assert required_java_for_mc("1.20.6") == 21
     assert required_java_for_mc("1.21.11") == 21
     assert required_java_for_mc("26.1") == 25
@@ -41,6 +43,7 @@ test "paper java requirement table" {
     assert required_java_for_mc("26.4.1-pre1") == 25
     assert required_java_for_mc("unknown") == 0
     assert required_java_for_mc("1.6.4") == 0
+    assert required_java_for_mc("1.20.5preview1") == 0
 }
 
 test "java compatibility verdicts" {
