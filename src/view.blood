@@ -16,12 +16,12 @@ priv const C_TEXT: u32 = 0xf1f4f2
 priv const C_TEXT_SOFT: u32 = 0xcbd1ce
 priv const C_MUTED: u32 = 0x9ba5a0
 priv const C_FAINT: u32 = 0x737d78
-priv const C_ACCENT: u32 = 0x36b878
-priv const C_ACCENT_HOVER: u32 = 0x47c988
-priv const C_ACCENT_PRESS: u32 = 0x289a62
-priv const C_ACCENT_SOFT: u32 = 0x173226
-priv const C_ACCENT_BORDER: u32 = 0x286b49
-priv const C_ACCENT_TEXT: u32 = 0x9ce8bc
+priv const C_ACCENT: u32 = 0xc42a48
+priv const C_ACCENT_HOVER: u32 = 0xd73b59
+priv const C_ACCENT_PRESS: u32 = 0xa8203a
+priv const C_ACCENT_SOFT: u32 = 0x2c1620
+priv const C_ACCENT_BORDER: u32 = 0x6e2438
+priv const C_ACCENT_TEXT: u32 = 0xffb8c5
 priv const C_SUCCESS: u32 = 0x7fd8a0
 priv const C_SUCCESS_SOFT: u32 = 0x152b20
 priv const C_SUCCESS_BORDER: u32 = 0x275840
@@ -175,7 +175,7 @@ priv fn toggle_on(mut v: ui.View<Msg>) -> ui.StyleId {
 
 /// Selected chip/tab/option style.
 priv fn chip_selected(mut v: ui.View<Msg>) -> ui.StyleId {
-    button_style(mut v, C_ACCENT_SOFT, 0x214631, 0x2a553b, C_ACCENT_BORDER, C_ACCENT_TEXT)
+    button_style(mut v, C_ACCENT_SOFT, 0x371b27, 0x401f2d, C_ACCENT_BORDER, C_ACCENT_TEXT)
 }
 
 /// Idle chip/tab/option style.
@@ -317,14 +317,14 @@ priv fn nav_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
     if active {
         v.style(ui.Style {
             bg: .Some(rgb(C_ACCENT_SOFT)),
-            hover_bg: .Some(rgb(0x214631)),
-            pressed_bg: .Some(rgb(0x2a553b)),
+            hover_bg: .Some(rgb(0x371b27)),
+            pressed_bg: .Some(rgb(0x401f2d)),
             border: .Some(rgb(C_ACCENT_BORDER)),
             border_w: 1.0,
             color: .Some(rgb(C_ACCENT_TEXT)),
             radius: 12.0,
-            pad: ui.Insets.all(8.0),
-            font: ui.Font.sized(18.0, ui.FACE_MEDIUM),
+            pad: ui.Insets.xy(10.0, 9.0),
+            font: ui.Font.sized(13.5, ui.FACE_MEDIUM),
         })
     } else {
         v.style(ui.Style {
@@ -335,15 +335,15 @@ priv fn nav_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
             border_w: 1.0,
             color: .Some(rgb(C_TEXT_SOFT)),
             radius: 12.0,
-            pad: ui.Insets.all(8.0),
-            font: ui.Font.sized(18.0, ui.FACE_MEDIUM),
+            pad: ui.Insets.xy(10.0, 9.0),
+            font: ui.Font.sized(13.5, ui.FACE_MEDIUM),
         })
     }
 }
 
 priv fn nav_item(mut v: ui.View<Msg>, key: str, icon: str, title: str, page: Page, current: Page) {
     let style = nav_style(mut v, page == current)
-    v.button_box(key, icon, .Fill, .Fixed { pt: 42.0 }, style, Msg.Nav { page })
+    v.button_box(key, "$icon  $title", .Fill, .Fixed { pt: 40.0 }, style, Msg.Nav { page })
     v.describe(0u8, title)
     let control = ui.key("window").child("sidebar").child("nav").child(key)
     if v.is_hovered(control) {
@@ -353,8 +353,8 @@ priv fn nav_item(mut v: ui.View<Msg>, key: str, icon: str, title: str, page: Pag
 
 priv fn sidebar(s: State, mut v: ui.View<Msg>) {
     let bg = v.style(ui.Style { bg: .Some(rgb(C_SIDEBAR)) })
-    v.col("sidebar", ui.Box { style: bg, w: .Fixed { pt: 68.0 }, h: .Fill, gap: 10.0, pad: ui.Insets.xy(8.0, 12.0) }) { mut v =>
-        v.row("brand", ui.Box { justify: .Center, align: .Center }) { mut v =>
+    v.col("sidebar", ui.Box { style: bg, w: .Fixed { pt: 196.0 }, h: .Fill, gap: 12.0, pad: ui.Insets.xy(12.0, 14.0) }) { mut v =>
+        v.row("brand", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
             let mark = v.style(ui.Style {
                 bg: .Some(rgb(C_ACCENT_SOFT)),
                 border: .Some(rgb(C_ACCENT_BORDER)),
@@ -363,18 +363,23 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
             })
             v.col("mark", ui.Box {
                 style: mark,
-                w: .Fixed { pt: 42.0 },
-                h: .Fixed { pt: 42.0 },
+                w: .Fixed { pt: 34.0 },
+                h: .Fixed { pt: 34.0 },
                 align: .Center,
                 justify: .Center,
             }) { mut v =>
-                let letter = ink_semi(mut v, C_ACCENT_TEXT, 20.0)
+                let letter = ink_semi(mut v, C_ACCENT_TEXT, 17.0)
                 v.text("letter", "B", letter)
+            }
+            v.row("logo", ui.Box { gap: 0.0, align: .Center }) { mut v =>
+                label_semi(mut v, "blood", "Blood", C_TEXT, 17.0)
+                label_semi(mut v, "mc", "MC", C_ACCENT_TEXT, 17.0)
             }
         }
         divider(mut v, "nav-divider")
         if !s.servers.is_empty() {
-            v.col("server-icons", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+            eyebrow(mut v, "servers-label", "SERVERS")
+            v.col("server-shortcuts", ui.Box { gap: 4.0 }) { mut v =>
                 for i in 0..s.servers.len() {
                     let active = s.selected_server == .Some(s.servers[i].directory.clone())
                     let icon_style = nav_style(mut v, active)
@@ -383,9 +388,9 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
                     v.row_ix(i, ui.Box {}) { mut v =>
                         v.button_box(
                             "server",
-                            icon,
+                            "$icon  ${s.servers[i].name}",
                             .Fill,
-                            .Fixed { pt: 42.0 },
+                            .Fixed { pt: 40.0 },
                             icon_style,
                             Msg.OpenServerPage {
                                 directory: s.servers[i].directory.clone(),
@@ -393,10 +398,15 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
                             },
                         )
                         v.describe(0u8, s.servers[i].name)
+                        if v.is_hovered(ui.key("window").child("sidebar").child("server-shortcuts").child("server")) {
+                            ui.kit.tooltip(mut v, "server-shortcut-tooltip", s.servers[i].name, .Dark)
+                        }
                     }
                 }
             }
+            divider(mut v, "server-divider")
         }
+        eyebrow(mut v, "manage-label", "MANAGE")
         v.col("nav", ui.Box { gap: 5.0, h: .Fill }) { mut v =>
             nav_item(mut v, "home", "⌂", "Home", .Home, s.page)
             nav_item(mut v, "servers", "▣", "Servers", .Servers, s.page)
@@ -406,7 +416,7 @@ priv fn sidebar(s: State, mut v: ui.View<Msg>) {
             nav_item(mut v, "players", "♙", "Players", .Players, s.page)
             v.col("nav-spacer", ui.Box { h: .Fill }) { mut v => }
             let settings_style = nav_style(mut v, s.page == Page.Settings)
-            v.button_box("settings", "⚙", .Fill, .Fixed { pt: 42.0 }, settings_style, Msg.Nav { page: .Settings })
+            v.button_box("settings", "⚙  Settings", .Fill, .Fixed { pt: 40.0 }, settings_style, Msg.Nav { page: .Settings })
             v.describe(0u8, "Settings")
             if v.is_hovered(ui.key("window").child("sidebar").child("nav").child("settings")) {
                 ui.kit.tooltip(mut v, "settings-tooltip", "Settings", .Dark)
