@@ -1,0 +1,99 @@
+namespace bloodmc
+
+test "backup_diff classifies changes and normalizes slash variants" {
+    let before = [
+        BackupFileEntry { path: "plugins\\old.jar", size: 12, crc32: .Some(1) },
+        BackupFileEntry { path: "world\\level.dat", size: 100, crc32: .Some(2) },
+        BackupFileEntry { path: "server.properties", size: 20, crc32: .Some(50) },
+        BackupFileEntry { path: "same.txt", size: 8, crc32: .Some(4) },
+    ]
+    let after = [
+        BackupFileEntry { path: "plugins/new.jar", size: 15, crc32: .Some(3) },
+        BackupFileEntry { path: "world/level.dat", size: 110, crc32: .Some(5) },
+        BackupFileEntry { path: "server.properties", size: 20, crc32: .Some(99) },
+        BackupFileEntry { path: "same.txt", size: 8, crc32: .Some(4) },
+        BackupFileEntry { path: "new.dat", size: 5, crc32: .None },
+    ]
+
+    let diff = diff_backups(before, after)
+    assert diff.added.len() == 2
+    assert diff.added[0].path == "new.dat"
+    assert diff.added[1].path == "plugins/new.jar"
+    assert diff.removed.len() == 1
+    assert diff.removed[0].path == "plugins/old.jar"
+    assert diff.modified.len() == 2
+    assert diff.modified[0].before.path == "server.properties"
+    assert diff.modified[0].after.crc32 == .Some(99)
+    assert diff.modified[1].before.path == "world/level.dat"
+    assert diff.modified[1].after.size == 110
+    assert diff.unchanged.len() == 1
+    assert diff.unchanged[0].path == "same.txt"
+    assert diff.total_byte_delta == 18
+    assert diff.high_impact_changes.len() == 3
+    assert diff.high_impact_changes[0] == "Removed plugin file: plugins/old.jar"
+    assert diff.high_impact_changes[1] == "Modified high-impact file: server.properties"
+    assert diff.high_impact_changes[2] == "Modified high-impact file: world/level.dat"
+    assert diff.summary.contains("total size change +18 bytes")
+}
+
+test "backup_diff resolves duplicate normalized paths deterministically" {
+    let before_a = [
+        BackupFileEntry { path: "plugins\\sample.jar", size: 4, crc32: .Some(1) },
+        BackupFileEntry { path: "plugins/sample.jar", size: 9, crc32: .Some(2) },
+        BackupFileEntry { path: "other.txt", size: 3, crc32: .None },
+    ]
+    let before_b = [
+        BackupFileEntry { path: "other.txt", size: 3, crc32: .None },
+        BackupFileEntry { path: "plugins/sample.jar", size: 9, crc32: .Some(2) },
+        BackupFileEntry { path: "plugins\\sample.jar", size: 4, crc32: .Some(1) },
+    ]
+    let after = [
+        BackupFileEntry { path: "plugins/sample.jar", size: 9, crc32: .Some(2) },
+        BackupFileEntry { path: "other.txt", size: 3, crc32: .None },
+    ]
+
+    let first = diff_backups(before_a, after.clone())
+    let second = diff_backups(before_b, after)
+    assert first.added.is_empty()
+    assert first.removed.is_empty()
+    assert first.modified.is_empty()
+    assert first.unchanged.len() == 2
+    assert first.summary == second.summary
+    assert first.total_byte_delta == second.total_byte_delta
+}
+
+test "backup_diff detects CRC-only modifications and unknown checksum equality" {
+    let before = [
+        BackupFileEntry { path: "known.bin", size: 7, crc32: .Some(10) },
+        BackupFileEntry { path: "unknown.bin", size: 7, crc32: .None },
+    ]
+    let after = [
+        BackupFileEntry { path: "known.bin", size: 7, crc32: .Some(11) },
+        BackupFileEntry { path: "unknown.bin", size: 7, crc32: .Some(12) },
+    ]
+    let diff = diff_backups(before, after)
+    assert diff.modified.len() == 1
+    assert diff.modified[0].after.path == "known.bin"
+    assert diff.unchanged.len() == 1
+    assert diff.unchanged[0].path == "unknown.bin"
+    assert diff.total_byte_delta == 0
+}
+
+test "backup_diff handles empty manifests and formats large signed deltas" {
+    let empty: [BackupFileEntry] = []
+    let populated = [
+        BackupFileEntry { path: "big.bin", size: 2_097_152, crc32: .None },
+    ]
+    let added = diff_backups(empty, populated)
+    assert added.total_byte_delta == 2_097_152
+    assert added.summary.contains("+2 MiB")
+    assert added.high_impact_changes.is_empty()
+
+    let removed = diff_backups(
+        [BackupFileEntry { path: "big.bin", size: 2_097_152, crc32: .None }],
+        [],
+    )
+    assert removed.total_byte_delta == -2_097_152
+    assert removed.summary.contains("-2 MiB")
+    assert removed.removed.len() == 1
+}
