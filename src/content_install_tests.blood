@@ -1,0 +1,95 @@
+namespace bloodmc
+
+priv fn test_download_plan(target: str, previous_target: Option<str>, filename: str) -> DownloadPlan {
+    DownloadPlan {
+        record_id: "modrinth:test",
+        target: target.clone(),
+        previous_target: previous_target.clone(),
+        filename: filename.clone(),
+        staged_download: "/tmp/download.tmp",
+        hash: "abc",
+        version_id: "version",
+        version_number: "1.0",
+        project_id: "test",
+        project_slug: "test",
+        project_title: "Test",
+        kind: .Plugin,
+        game_versions: Vec<str>.new(),
+        loaders: Vec<str>.new(),
+        dependencies: Vec<str>.new(),
+        published_at: .None,
+        compat_warning: "",
+    }
+}
+
+test "content install filenames reject path syntax and ambiguous endings" {
+    assert install_filename_valid("plugin.jar")
+    assert install_filename_valid("datapack-1.2.zip")
+    assert !install_filename_valid("")
+    assert !install_filename_valid(".")
+    assert !install_filename_valid("..")
+    assert !install_filename_valid("../outside.jar")
+    assert !install_filename_valid("nested/plugin.jar")
+    assert !install_filename_valid("nested\\plugin.jar")
+    assert !install_filename_valid("C:plugin.jar")
+    assert !install_filename_valid("plugin.jar.")
+    assert !install_filename_valid("plugin.jar ")
+    assert !install_filename_valid("plugin?.jar")
+    assert !install_filename_valid("CON.jar")
+    assert !install_filename_valid("Lpt1")
+    assert !install_filename_valid("bad\nname.jar")
+}
+
+test "content install containment requires a descendant without traversal" {
+    assert contained_relative("/srv/server", "/srv/server/plugins/plugin.jar") == .Some("plugins/plugin.jar")
+    assert contained_relative("G:\\server", "G:\\server\\plugins\\plugin.jar") == .Some("plugins/plugin.jar")
+    assert contained_relative("/srv/server", "/srv/server-old/plugins/plugin.jar").is_none()
+    assert contained_relative("/srv/server", "/srv/server/../outside.jar").is_none()
+    assert contained_relative("/srv/server", "/srv/server//plugins/plugin.jar").is_none()
+    assert contained_relative("/srv/server", "/srv/server").is_none()
+}
+
+test "content install batch checks reject unsafe and overlapping plans" {
+    let valid: Vec<DownloadPlan> = []
+    valid.push(test_download_plan("/srv/server/plugins/one.jar", .None, "one.jar"))
+    valid.push(test_download_plan("/srv/server/plugins/two.jar", .None, "two.jar"))
+    assert validate_plans("/srv/server", valid.view_of()).is_none()
+
+    let duplicate: Vec<DownloadPlan> = []
+    duplicate.push(test_download_plan("/srv/server/plugins/one.jar", .None, "one.jar"))
+    duplicate.push(test_download_plan("/srv/server/plugins/one.jar", .None, "one.jar"))
+    assert validate_plans("/srv/server", duplicate.view_of()).is_some()
+
+    let escaped: Vec<DownloadPlan> = []
+    escaped.push(test_download_plan("/srv/server-old/plugins/one.jar", .None, "one.jar"))
+    assert validate_plans("/srv/server", escaped.view_of()).is_some()
+
+    let renamed: Vec<DownloadPlan> = []
+    renamed.push(test_download_plan(
+        "/srv/server/plugins/new.jar",
+        .Some("/srv/server/plugins/old.jar"),
+        "new.jar",
+    ))
+    renamed.push(test_download_plan("/srv/server/plugins/old.jar", .None, "old.jar"))
+    assert validate_plans("/srv/server", renamed.view_of()).is_some()
+}
+
+test "content rollback summary never reports success with restore failures" {
+    let no_failures: Vec<str> = []
+    assert rollback_summary(no_failures.view_of(), 0) == "No replaced files needed restoration."
+    assert rollback_summary(no_failures.view_of(), 2).starts_with("All replaced files were restored")
+
+    let one: Vec<str> = []
+    one.push("could not restore plugin.jar: permission denied")
+    let one_summary = rollback_summary(one.view_of(), 1)
+    assert one_summary.contains("one restore problem")
+    assert one_summary.contains("permission denied")
+    assert one_summary.contains("backup")
+
+    let multiple: Vec<str> = []
+    multiple.push("first failure")
+    multiple.push("second failure")
+    let multiple_summary = rollback_summary(multiple.view_of(), 0)
+    assert multiple_summary.contains("2 restore problem(s)")
+    assert multiple_summary.contains("No backup copies were created")
+}

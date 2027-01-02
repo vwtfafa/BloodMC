@@ -2,6 +2,108 @@ namespace bloodmc
 
 // ---- Download plans, staging, atomic apply and updates ---------------------
 
+priv fn normalized_content_path(path: str) -> str {
+    path.replace("\\", "/")
+}
+
+priv fn contained_relative(root: str, path: str) -> Option<str> {
+    let base = normalized_content_path(root)
+    let full = normalized_content_path(path)
+    let trimmed_base = base.clone()
+    while trimmed_base.len() > 1 && trimmed_base.ends_with("/") {
+        trimmed_base = "${trimmed_base[0..trimmed_base.len() - 1]}"
+    }
+    let prefix: str = if trimmed_base.ends_with("/") { trimmed_base.clone() } else { "$trimmed_base/" }
+    if !full.starts_with(prefix) { return .None }
+    let relative = "${full[prefix.len()..full.len()]}"
+    if relative.is_empty() { return .None }
+    for part in relative.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return .None }
+    }
+    .Some(relative)
+}
+
+priv fn install_filename_valid(filename: str) -> bool {
+    if !safe_content_name(filename) || filename.ends_with(".") || filename.ends_with(" ")
+        || filename.contains("*") || filename.contains("?") || filename.contains("\"")
+        || filename.contains("<") || filename.contains(">") || filename.contains("|") {
+        return false
+    }
+    for i in 0..filename.len() {
+        let c = filename.byte(i)
+        if c < 32 || c == 127 { return false }
+    }
+    let stem = filename.clone()
+    for i in 0..filename.len() {
+        if filename.byte(i) == '.' {
+            stem = "${filename[0..i]}"
+            break
+        }
+    }
+    if "con prn aux nul com1 com2 com3 com4 com5 com6 com7 com8 com9 lpt1 lpt2 lpt3 lpt4 lpt5 lpt6 lpt7 lpt8 lpt9".split(" ").contains(lower(stem)) {
+        return false
+    }
+    true
+}
+
+priv fn plan_paths_valid(root: str, target: str, previous_target: Option<str>, filename: str) -> bool {
+    if !install_filename_valid(filename) { return false }
+    let .Some(relative) = contained_relative(root, target) else { return false }
+    if !relative.ends_with("/$filename") && relative != filename { return false }
+    if previous_target is .Some(previous) {
+        if previous == target || contained_relative(root, previous).is_none() { return false }
+    }
+    true
+}
+
+priv fn validate_plans(root: str, plans: [DownloadPlan]) -> Option<str> {
+    if plans.is_empty() { return .Some("There are no files to install.") }
+    for i in 0..plans.len() {
+        if !plan_paths_valid(root, plans[i].target, plans[i].previous_target.clone(), plans[i].filename.clone()) {
+            return .Some("The batch contains an unsafe content filename or install path.")
+        }
+        for j in i + 1..plans.len() {
+            if plans[i].target == plans[j].target {
+                return .Some("The batch contains multiple updates targeting the same file.")
+            }
+            if plans[i].previous_target is .Some(previous) && previous == plans[j].target {
+                return .Some("The batch contains overlapping update paths.")
+            }
+            if plans[j].previous_target is .Some(previous) && previous == plans[i].target {
+                return .Some("The batch contains overlapping update paths.")
+            }
+            if plans[i].previous_target == plans[j].previous_target && plans[i].previous_target.is_some() {
+                return .Some("The batch contains overlapping update paths.")
+            }
+        }
+    }
+    .None
+}
+
+priv fn validate_plan_filesystem_paths(root: str, plans: [DownloadPlan]) needs { std.sys.Fs } fails { Fail } {
+    for plan in plans {
+        let target_parent = try { std.path.parent(plan.target)? } catch { _e => fail failure("Install target has no parent directory.") }
+        let target_real = try { std.path.resolve(target_parent)? } catch { e => fail failure("Could not resolve install directory: $e") }
+        if contained_relative(root, target_real).is_none() { fail failure("Install path escapes the selected server directory.") }
+        if plan.previous_target is .Some(previous) {
+            let previous_parent = try { std.path.parent(previous)? } catch { _e => fail failure("Previous install target has no parent directory.") }
+            let previous_real = try { std.path.resolve(previous_parent)? } catch { e => fail failure("Could not resolve previous install directory: $e") }
+            if contained_relative(root, previous_real).is_none() { fail failure("Previous install path escapes the selected server directory.") }
+        }
+    }
+}
+
+priv fn unique_path(parent: str, prefix: str, suffix: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let stamp = unix_nanos()
+    let counter: u64 = 0
+    let candidate = std.path.join(parent, "$prefix-$stamp-$counter$suffix")
+    while path_exists(candidate) {
+        counter += 1
+        candidate = std.path.join(parent, "$prefix-$stamp-$counter$suffix")
+    }
+    candidate
+}
+
 /// Downloads into the server's own staging folder and returns the path of the
 /// temporary file, so that nothing is replaced before the hash is checked.
 /// The caller verifies it and `apply_batch` removes it after the transaction.
@@ -16,10 +118,13 @@ priv fn fetch_staged(
     if download_cancelled(cancel, download_cancel) { fail failure("Operation cancelled.") }
     let folder = std.path.join(root, ".bloodmc")
     try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail failure("$e") }
-    let temp = std.path.join(folder, "download-${unix_nanos()}.tmp")
+    let temp = unique_path(folder, "download", ".tmp")
     try {
         http_download_with_progress(url, temp.clone(), MAX_DOWNLOAD_BYTES, total_bytes, cancel, download_cancel, report)?
-    } catch { Fail { msg } => fail failure("Download failed: $msg") }
+    } catch { Fail { msg } => {
+        discard_file(temp)
+        fail failure("Download failed: $msg")
+    } }
     if download_cancelled(cancel, download_cancel) {
         discard_file(temp)
         fail failure("Operation cancelled.")
@@ -89,7 +194,7 @@ priv fn resolve_candidate_from_project(
     let .Some(file) = files.at_view(file_index) else { fail failure("Version has no files.") }
     let .Some(filename) = json_str(file, "filename") else { fail failure("Version file has no filename.") }
     let file_size = json_u64(file, "size") ?? 0
-    if !safe_content_name(filename) { fail failure("Modrinth returned an unsafe content filename.") }
+    if !install_filename_valid(filename) { fail failure("Modrinth returned an unsafe content filename.") }
     if kind == .Plugin && !lower(filename).ends_with(".jar") { fail failure("Modrinth returned a non-JAR file for a plugin install.") }
     if kind == .Datapack && !lower(filename).ends_with(".zip") { fail failure("Modrinth returned a non-datapack archive for a datapack install.") }
 
@@ -125,7 +230,7 @@ priv fn resolve_candidate_from_project(
         target = std.path.join(std.path.join(root, install_dir(kind)), filename)
     } else {
         let .Some(world_name) = world else { fail failure("Choose a world before installing a datapack.") }
-        if !safe_content_name(world_name) { fail failure("Invalid world name.") }
+        if !install_filename_valid(world_name) { fail failure("Invalid world name.") }
         let world_dir = std.path.join(root, world_name)
         if !is_file(std.path.join(world_dir, "level.dat")) { fail failure("The selected datapack world does not exist or has no level.dat.") }
         target = std.path.join(std.path.join(world_dir, install_dir(kind)), filename)
@@ -203,9 +308,17 @@ priv fn download_candidate(
 ) -> DownloadPlan needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     if download_cancelled(cancel, download_cancel) { fail failure("Operation cancelled.") }
     let parent = try { std.path.parent(candidate.target)? } catch { _e => fail failure("Install target has no parent directory.") }
+    if !plan_paths_valid(root, candidate.target, candidate.previous_target.clone(), candidate.filename.clone()) {
+        fail failure("Install target has an unsafe filename or path.")
+    }
     try { std.sys.Fs.make_dir_all(parent)? } catch { e => fail failure("Could not create install directory: $e") }
     let real = try { std.path.resolve(parent)? } catch { e => fail failure("$e") }
-    let _ = try { relative_to(root, real)? } catch { _e => fail failure("Install path escapes the selected server directory.") }
+    if contained_relative(root, real).is_none() { fail failure("Install path escapes the selected server directory.") }
+    if candidate.previous_target is .Some(previous) {
+        let old_parent = try { std.path.parent(previous)? } catch { _e => fail failure("Previous install target has no parent directory.") }
+        let old_real = try { std.path.resolve(old_parent)? } catch { _e => fail failure("Previous install path escapes the selected server directory.") }
+        if contained_relative(root, old_real).is_none() { fail failure("Previous install path escapes the selected server directory.") }
+    }
     if path_exists(candidate.target) && !is_file(candidate.target) {
         fail failure("Install target is not a regular file: ${candidate.target}")
     }
@@ -272,13 +385,9 @@ priv struct Backup {
 
 priv fn backup_existing(source: str, mut backups: Vec<Backup>) needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
     if !path_exists(source) { return }
-    let stamp = unix_nanos()
-    let counter: u64 = 0
-    let candidate = "$source.bloodmc-backup-$stamp-$counter"
-    while path_exists(candidate) {
-        counter += 1
-        candidate = "$source.bloodmc-backup-$stamp-$counter"
-    }
+    let parent = try { std.path.parent(source)? } catch { _e => fail failure("Backup source has no parent directory.") }
+    let name = try { std.path.file_name(source)? } catch { _e => fail failure("Backup source has no filename.") }
+    let candidate = unique_path(parent, "$name.bloodmc-backup", "")
     try { std.sys.Fs.rename(source, candidate)? } catch { e => fail failure("Could not move $source into its backup: $e") }
     backups.push(Backup { original: source.clone(), copy: candidate })
 }
@@ -288,14 +397,20 @@ priv fn backup_existing(source: str, mut backups: Vec<Backup>) needs { std.sys.F
 /// replaced file has a `.bloodmc-backup-*` copy on disk regardless.
 pub fn rollback_summary(failures: [str], backup_count: u64) -> str {
     if failures.len() == 0 {
+        if backup_count == 0 { return "No replaced files needed restoration." }
         return "All replaced files were restored from the $backup_count .bloodmc-backup copy/copies."
     }
     let first = failures[0].clone()
     let extra = failures.len() - 1
-    if extra > 0 {
-        "Rollback finished with ${failures.len()} restore problem(s) (first: $first; and $extra more). The .bloodmc-backup-* copies were kept next to the plugins and can be restored manually."
+    let recovery: str = if backup_count > 0 {
+        "Any surviving .bloodmc-backup-* copies are next to the content for manual recovery."
     } else {
-        "Rollback finished with one restore problem: $first The .bloodmc-backup-* copies were kept next to the plugins and can be restored manually."
+        "No backup copies were created; manual recovery may be required."
+    }
+    if extra > 0 {
+        "Rollback finished with ${failures.len()} restore problem(s) (first: $first; and $extra more). $recovery"
+    } else {
+        "Rollback finished with one restore problem: $first $recovery"
     }
 }
 
@@ -317,7 +432,11 @@ priv fn rollback_files(committed: [str], backups: [Backup]) -> Vec<str> needs { 
                 break
             }
         }
-        if !restored { discard_file(target) }
+        if !restored && path_exists(target) {
+            try { std.sys.Fs.remove(target)? } catch {
+                e => failures.push("could not remove newly installed $target during rollback: $e")
+            }
+        }
     }
     // Files that were moved aside but never replaced, e.g. the old name of a renamed plugin.
     for backup in backups {
@@ -421,19 +540,22 @@ pub fn apply_batch(root: str, plans: [DownloadPlan], cancel: std.sync.Atomic<boo
 
 priv fn install_batch(root: str, plans: [DownloadPlan], cancel: std.sync.Atomic<bool>) needs { std.sys.Fs, std.sys.Clock } fails { Fail } {
     ensure_not_cancelled(cancel)?
-    if plans.len() == 0 { fail failure("There are no files to install.") }
+    if validate_plans(root, plans) is .Some(msg) { fail failure(msg) }
+    validate_plan_filesystem_paths(root, plans)?
     let targets: Vec<str> = []
     for plan in plans {
-        if targets.contains(plan.target) { fail failure("The batch contains multiple updates targeting the same file.") }
         if path_exists(plan.target) && !is_file(plan.target) { fail failure("Install target is not a regular file: ${plan.target}") }
         targets.push(plan.target.clone())
     }
-    let folder = std.path.join(std.path.join(root, ".bloodmc"), "staging-${unix_nanos()}")
+    let folder = unique_path(std.path.join(root, ".bloodmc"), "staging", "")
     let staged = try { stage(plans, folder, cancel)? } catch { Fail { msg } => {
         discard_tree(folder)
         fail failure(msg)
     } }
-    let registry = load_content_registry(root)?
+    let registry = try { load_content_registry(root)? } catch { Fail { msg } => {
+        discard_tree(folder)
+        fail failure(msg)
+    } }
     let backups: Vec<Backup> = []
     let committed: Vec<str> = []
     try { commit_plans(root, plans, staged.view_of(), mut registry, mut backups, mut committed, cancel)? } catch { Fail { msg } => {
