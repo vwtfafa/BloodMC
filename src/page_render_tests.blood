@@ -320,6 +320,22 @@ test "populated pages and palette render at normal and narrow widths" {
     render_populated_pages(720.0)
 }
 
+test "labeled sidebar renders with the restored red brand at normal and narrow widths" {
+    let normal = ui.Scene.open<Msg>(64, 1120.0, 720.0)
+    defer normal.close()
+    let shell = ui.FakeShell {}
+    let s = populated_test_state()
+    let _ = normal.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert s.servers.len() == 2
+    assert C_ACCENT == 0xc42a48
+    assert C_ACCENT_HOVER == 0xd73b59
+    assert C_ACCENT_PRESS == 0xa8203a
+
+    let narrow = ui.Scene.open<Msg>(64, 720.0, 720.0)
+    defer narrow.close()
+    let _ = narrow.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
 test "IMP-22 empty state renders the onboarding guide on home and servers" {
     let window = ui.Scene.open<Msg>(64, 1120.0, 720.0)
     defer window.close()
