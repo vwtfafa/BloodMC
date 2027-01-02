@@ -27,6 +27,20 @@ test "IMP-25 server profile search matches name and directory case insensitively
     assert find_server_profile(servers.view_of(), "G:/Minecraft/Missing").is_none()
 }
 
+test "New Server opens the create workflow from any selected server" {
+    let s = server_detail_state()
+    assert handle(mut s, Msg.OpenServerDetail { directory: "G:/Minecraft/Survival" }).is_none()
+    s.setup_tab = .Import
+    s.servers_setup_open = false
+    let job = handle(mut s, Msg.NewServer)
+    assert job is .Some(.Versions)
+    assert s.page == Page.Servers
+    assert s.selected_server.is_none()
+    assert s.setup_tab == SetupTab.Create
+    assert s.servers_setup_open
+    assert s.versions_auto_loaded
+}
+
 test "IMP-25 servers query open close and missing detail selection" {
     let s = server_detail_state()
     assert handle(mut s, Msg.ServersQuery { value: "cre" }).is_none()

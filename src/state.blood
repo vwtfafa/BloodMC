@@ -191,6 +191,7 @@ pub enum Done {
 
 pub enum Msg {
     Nav { page: Page },
+    NewServer,
     SetupTab { tab: SetupTab },
     CreateName { value: str },
     CreateDirectory { value: str },

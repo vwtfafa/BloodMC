@@ -312,6 +312,45 @@ fn restore_jar_backup(backup: str, target: str) -> str needs { std.sys.Fs } {
     }
 }
 
+priv fn validate_create_directory(directory: str) needs { std.sys.Fs } fails { Fail } {
+    if !safe_to_delete_files(directory) {
+        fail failure("Refusing to create a server in a drive or system root.")
+    }
+    if path_exists(directory) {
+        if !is_dir(directory) { fail failure("The selected server path is not a directory.") }
+        if list_names(directory)?.len() > 0 { fail failure("Choose an empty directory to create a new server.") }
+    }
+}
+
+/// Removes only files created by the Paper setup. A non-empty directory is kept
+/// rather than recursively deleting content that may have appeared meanwhile.
+pub fn rollback_created_server(directory: str, jar_name: str, remove_directory: bool) -> str needs { std.sys.Fs } {
+    let warning = ""
+    for name in [jar_name.clone(), "eula.txt", ".bloodmc-paper-build"] {
+        let path = std.path.join(directory.clone(), name.clone())
+        if !path_exists(path.clone()) { continue }
+        let detail = if is_file(path.clone()) {
+            try { std.sys.Fs.remove(path.clone())?; "" } catch { e => "$e" }
+        } else {
+            "path is not a regular file"
+        }
+        if !detail.is_empty() {
+            if warning.is_empty() {
+                warning = " Could not remove $path during rollback ($detail)."
+            } else {
+                warning = "$warning Could not remove $path during rollback ($detail)."
+            }
+        }
+    }
+    if remove_directory && path_exists(directory.clone()) {
+        let detail = try { std.sys.Fs.remove(directory.clone())?; "" } catch { e => "$e" }
+        if !detail.is_empty() {
+            warning = "$warning The new server folder could not be removed ($detail); it remains at $directory."
+        }
+    }
+    warning
+}
+
 /// Downloads a freshly resolved build into an empty directory and writes an unaccepted EULA.
 pub fn create_server_files(
     version: str,
@@ -321,30 +360,40 @@ pub fn create_server_files(
     download_cancel: std.sync.Atomic<bool>,
     report: |bool, u64, u64| -> (),
 ) -> PaperBuild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
+    try { validate_create_directory(directory)? } catch { Fail { msg } => fail failure(msg) }
     let build = resolve_build(version, build_id)?
     check_download(build)?
+    try { validate_create_directory(directory)? } catch { Fail { msg } => fail failure(msg) }
 
-    if path_exists(directory) {
-        if !is_dir(directory) { fail failure("The selected server path is not a directory.") }
-        if list_names(directory)?.len() > 0 { fail failure("Choose an empty directory to create a new server.") }
-    } else {
+    let created_directory = !path_exists(directory.clone())
+    if created_directory {
         try { std.sys.Fs.make_dir_all(directory)? } catch { e => fail failure("Could not create server directory: $e") }
     }
 
     let suffix = unix_nanos()
     let jar_path = std.path.join(directory, build.name)
     let temp = std.path.join(directory, ".${build.name}.$suffix.bloodmc-download")
-    try { download_verified(build.clone(), temp, cancel, download_cancel, report)? } catch { Fail { msg } => fail failure("Paper download failed: $msg") }
+    try { download_verified(build.clone(), temp, cancel, download_cancel, report)? } catch { Fail { msg } => {
+        let rollback_note = rollback_created_server(directory, build.name.clone(), created_directory)
+        fail failure("Paper download failed: $msg$rollback_note")
+    } }
     try { move_file(temp, jar_path, "Could not install verified Paper JAR")? } catch { Fail { msg } => {
         discard_file(temp)
-        fail failure(msg)
+        let rollback_note = rollback_created_server(directory, build.name.clone(), created_directory)
+        fail failure("$msg$rollback_note")
     } }
 
     try {
         write_eula(directory, false)?
     } catch { Fail { msg } => {
-        discard_file(jar_path)
-        fail failure(msg)
+        let rollback_note = rollback_created_server(directory, build.name.clone(), created_directory)
+        fail failure("$msg$rollback_note")
+    } }
+    try {
+        write_build_marker(directory, build.name.clone(), build.id)?
+    } catch { Fail { msg } => {
+        let rollback_note = rollback_created_server(directory, build.name.clone(), created_directory)
+        fail failure("Could not save installed build metadata: $msg$rollback_note")
     } }
     build
 }

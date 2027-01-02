@@ -765,7 +765,7 @@ priv fn servers_list(s: State, mut v: ui.View<Msg>) {
             }
             if !s.servers_setup_open {
                 let primary = btn_primary(mut v)
-                v.button_styled("add-server", "Add server", primary, Msg.ToggleServerSetup)
+                v.button_styled("add-server", "New Server", primary, Msg.NewServer)
             }
         }
         v.row("search", ui.Box { gap: 8.0, align: .End }) { mut v =>

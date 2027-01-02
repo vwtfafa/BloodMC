@@ -32,6 +32,13 @@ pub fn apply_folder(mut s: State, create: bool, path: str) {
 /// Handles a user message. Returns the work for the background thread, if any.
 pub fn handle(mut s: State, move msg: Msg) -> Option<Job> {
     match move msg {
+        .NewServer => {
+            s.selected_server = .None
+            s.server_tab = .Overview
+            s.setup_tab = .Create
+            s.servers_setup_open = true
+            return handle(mut s, Msg.Nav { page: Page.Servers })
+        }
         .SetupTab { tab } => {
             s.setup_tab = tab
             if tab == .Create && s.page == Page.Servers && !s.versions_auto_loaded && !s.paper_loading {
