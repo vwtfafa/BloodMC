@@ -1,0 +1,58 @@
+namespace bloodmc
+
+test "template catalog contains the curated setup presets" {
+    let templates = list_templates()
+    assert templates.len() == 4
+    assert templates[0].id == "survival_small"
+    assert templates[1].id == "survival_friends"
+    assert templates[2].id == "creative_build"
+    assert templates[3].id == "testing_dev"
+    assert find_template("survival_friends").is_some()
+    assert find_template("unknown").is_none()
+
+    for template in templates {
+        assert template.min_ram_mb > 0
+        assert template.recommended_ram_mb >= template.min_ram_mb
+        assert template.backup_profile == "slim" || template.backup_profile == "full"
+        assert template.property_overrides.len() > 0
+    }
+}
+
+test "template properties render with the requested port and valid Paper defaults" {
+    let .Some(template) = find_template("survival_small") else { assert false; return }
+    let .Some(rendered) = render_template_properties(template, 25580) else { assert false; return }
+    assert rendered.starts_with("server-port=25580\n")
+    assert rendered.contains("view-distance=6\n")
+    assert rendered.contains("simulation-distance=4\n")
+    assert rendered.contains("gamemode=survival\n")
+    assert rendered.contains("difficulty=easy\n")
+    assert rendered.contains("spawn-protection=16\n")
+    assert rendered.contains("online-mode=true\n")
+    assert rendered.contains("white-list=true\n")
+    assert validate_properties_text(rendered).is_none()
+}
+
+test "every template renders validated overrides and creative settings" {
+    for template in list_templates() {
+        let .Some(rendered) = render_template_properties(template, 25565) else { assert false; return }
+        assert validate_properties_text(rendered).is_none()
+        assert rendered.contains("online-mode=true\n")
+        assert rendered.contains("white-list=true\n")
+    }
+
+    let .Some(creative) = find_template("creative_build") else { assert false; return }
+    let .Some(properties) = render_template_properties(creative, 25565) else { assert false; return }
+    assert properties.contains("gamemode=creative\n")
+    assert properties.contains("difficulty=peaceful\n")
+    assert properties.contains("spawn-protection=0\n")
+}
+
+test "template rendering rejects invalid ports and property overrides" {
+    let .Some(template) = find_template("testing_dev") else { assert false; return }
+    assert render_template_properties(template, 0).is_none()
+    assert render_template_properties(template, 65536).is_none()
+
+    let .Some(invalid) = find_template("testing_dev") else { assert false; return }
+    invalid.property_overrides[1].value = "33"
+    assert render_template_properties(invalid, 25565).is_none()
+}

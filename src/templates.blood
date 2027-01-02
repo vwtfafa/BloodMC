@@ -1,0 +1,136 @@
+namespace bloodmc
+
+/// One `server.properties` override supplied by a server setup template.
+pub struct TemplateProperty {
+    pub key: str
+    pub value: str
+}
+
+/// Curated settings for creating a Paper server.
+pub struct ServerTemplate {
+    pub id: str
+    pub name: str
+    pub description: str
+    pub min_ram_mb: u64
+    pub recommended_ram_mb: u64
+    pub backup_profile: str
+    pub backup_interval_hours: u64
+    pub property_overrides: Vec<TemplateProperty>
+}
+
+/// Returns the curated Paper server setup templates.
+pub fn list_templates() -> Vec<ServerTemplate> {
+    let templates: Vec<ServerTemplate> = []
+    templates.push(ServerTemplate {
+        id: "survival_small",
+        name: "Small survival",
+        description: "A lightweight, private survival server for a few players.",
+        min_ram_mb: 2048,
+        recommended_ram_mb: 3072,
+        backup_profile: "slim",
+        backup_interval_hours: 24,
+        property_overrides: [
+            TemplateProperty { key: "server-port", value: "25565" },
+            TemplateProperty { key: "view-distance", value: "6" },
+            TemplateProperty { key: "simulation-distance", value: "4" },
+            TemplateProperty { key: "gamemode", value: "survival" },
+            TemplateProperty { key: "difficulty", value: "easy" },
+            TemplateProperty { key: "spawn-protection", value: "16" },
+            TemplateProperty { key: "online-mode", value: "true" },
+            TemplateProperty { key: "white-list", value: "true" },
+            TemplateProperty { key: "max-players", value: "8" },
+        ].to_vec(),
+    })
+    templates.push(ServerTemplate {
+        id: "survival_friends",
+        name: "Friends survival",
+        description: "A balanced, whitelisted survival world for a group of friends.",
+        min_ram_mb: 3072,
+        recommended_ram_mb: 5120,
+        backup_profile: "full",
+        backup_interval_hours: 12,
+        property_overrides: [
+            TemplateProperty { key: "server-port", value: "25565" },
+            TemplateProperty { key: "view-distance", value: "8" },
+            TemplateProperty { key: "simulation-distance", value: "6" },
+            TemplateProperty { key: "gamemode", value: "survival" },
+            TemplateProperty { key: "difficulty", value: "normal" },
+            TemplateProperty { key: "spawn-protection", value: "16" },
+            TemplateProperty { key: "online-mode", value: "true" },
+            TemplateProperty { key: "white-list", value: "true" },
+            TemplateProperty { key: "max-players", value: "16" },
+        ].to_vec(),
+    })
+    templates.push(ServerTemplate {
+        id: "creative_build",
+        name: "Creative building",
+        description: "A private creative world tuned for collaborative building.",
+        min_ram_mb: 2048,
+        recommended_ram_mb: 4096,
+        backup_profile: "full",
+        backup_interval_hours: 24,
+        property_overrides: [
+            TemplateProperty { key: "server-port", value: "25565" },
+            TemplateProperty { key: "view-distance", value: "10" },
+            TemplateProperty { key: "simulation-distance", value: "6" },
+            TemplateProperty { key: "gamemode", value: "creative" },
+            TemplateProperty { key: "difficulty", value: "peaceful" },
+            TemplateProperty { key: "spawn-protection", value: "0" },
+            TemplateProperty { key: "online-mode", value: "true" },
+            TemplateProperty { key: "white-list", value: "true" },
+            TemplateProperty { key: "max-players", value: "12" },
+        ].to_vec(),
+    })
+    templates.push(ServerTemplate {
+        id: "testing_dev",
+        name: "Development testing",
+        description: "A low-overhead private server for plugin and configuration testing.",
+        min_ram_mb: 1536,
+        recommended_ram_mb: 2048,
+        backup_profile: "slim",
+        backup_interval_hours: 0,
+        property_overrides: [
+            TemplateProperty { key: "server-port", value: "25565" },
+            TemplateProperty { key: "view-distance", value: "4" },
+            TemplateProperty { key: "simulation-distance", value: "3" },
+            TemplateProperty { key: "gamemode", value: "survival" },
+            TemplateProperty { key: "difficulty", value: "easy" },
+            TemplateProperty { key: "spawn-protection", value: "0" },
+            TemplateProperty { key: "online-mode", value: "true" },
+            TemplateProperty { key: "white-list", value: "true" },
+            TemplateProperty { key: "max-players", value: "4" },
+        ].to_vec(),
+    })
+    templates
+}
+
+/// Finds a curated template by its stable id.
+pub fn find_template(id: str) -> Option<ServerTemplate> {
+    for template in list_templates() {
+        if template.id == id { return .Some(template.clone()) }
+    }
+    .None
+}
+
+/// Renders newline-terminated `key=value` properties, or None if any value is invalid.
+/// A template's server-port value is replaced with `base_port`.
+pub fn render_template_properties(template: ServerTemplate, base_port: u64) -> Option<str> {
+    let port_value = "$base_port"
+    if validate_property("server-port", port_value.clone()).is_some() { return .None }
+
+    let rendered = ""
+    let has_server_port = false
+    for property in template.property_overrides {
+        let value = property.value.clone()
+        if property.key == "server-port" {
+            value = port_value.clone()
+            has_server_port = true
+        }
+        if validate_property(property.key.clone(), value.clone()).is_some() { return .None }
+        rendered = "${rendered}${property.key}=${value}\n"
+    }
+    if !has_server_port {
+        rendered = "${rendered}server-port=${port_value}\n"
+    }
+    .Some(rendered)
+}
