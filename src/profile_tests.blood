@@ -153,20 +153,22 @@ test "registry duplicate names and directories are case-insensitively validated"
     assert canonical_key("g:\\mc\\SURVIVAL") == canonical_key("G:/mc/survival")
 }
 
-test "registry JSON parser skips malformed and duplicate entries" {
+test "registry JSON parser skips malformed and duplicate id entries but keeps shared directories" {
     let parsed = parse_registry_text("{\"servers\":[
         {\"id\":1,\"name\":\"  Survival  \",\"directory\":\"G:\\\\mc\\\\survival\"},
         {\"id\":1,\"name\":\"Duplicate id\",\"directory\":\"G:/mc/other\"},
-        {\"id\":2,\"name\":\"Duplicate directory\",\"directory\":\"g:/MC/SURVIVAL.\"},
+        {\"id\":2,\"name\":\"Survival copy\",\"directory\":\"g:/MC/SURVIVAL.\"},
         {\"id\":3,\"name\":\"\",\"directory\":\"G:/mc/empty-name\"},
         {\"id\":4,\"name\":\"Broken\",\"directory\":5},
         {\"name\":\"Missing id\",\"directory\":\"G:/mc/missing\"}
     ],\"next_id\":2}")?
-    assert parsed.servers.len() == 1
+    assert parsed.servers.len() == 2
     assert parsed.servers[0].id == 1
     assert parsed.servers[0].name == "Survival"
     assert parsed.servers[0].directory == "G:\\mc\\survival"
-    assert parsed.next_id == 2
+    assert parsed.servers[1].id == 2
+    assert parsed.servers[1].name == "Survival copy"
+    assert parsed.next_id == 3
 
     let malformed = try { let _ = parse_registry_text("{broken")?
         "" } catch { Fail { msg } => "$msg" }

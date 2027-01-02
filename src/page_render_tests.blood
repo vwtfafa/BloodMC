@@ -337,13 +337,13 @@ test "IMP-21 players page renders all three access lists" {
     s.page = Page.Players
     s.players_tab = .Ops
     window.step_with(s, mut shell, ui.OutlineText {}, draw)
-    assert s.players_ops.len() == 1
+    assert s.players_ops.len() == 2
     s.players_tab = .Whitelist
     window.step_with(s, mut shell, ui.OutlineText {}, draw)
-    assert s.players_whitelist.len() == 1
+    assert s.players_whitelist.len() == 2
     s.players_tab = .Banned
     window.step_with(s, mut shell, ui.OutlineText {}, draw)
-    assert s.players_banned.len() == 1
+    assert s.players_banned.len() == 2
     // Every tab renders without panicking and the page stays selected.
     assert s.page == Page.Players
 }

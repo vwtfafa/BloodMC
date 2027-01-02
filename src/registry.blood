@@ -130,8 +130,9 @@ pub fn load_registry_file(path: str) -> Registry needs { std.sys.Fs } fails { Fa
     parse_registry_text(text)?
 }
 
-/// Parses registry JSON without filesystem access. Invalid entries are skipped,
-/// duplicate IDs/directories are kept only once, and `next_id` is repaired.
+/// Parses registry JSON without filesystem access. Invalid entries and duplicate
+/// IDs are skipped, shared directories are preserved (duplicated profiles point
+/// at the same server folder), and `next_id` is repaired.
 pub fn parse_registry_text(text: str) -> Registry fails { Fail } {
     let value = try { std.json.Value.parse(text)? } catch { _e => fail failure("The server registry is invalid JSON.") }
     let .Some(items) = value.get_view("servers") else { return Registry { servers: [], next_id: 1 } }
@@ -139,7 +140,6 @@ pub fn parse_registry_text(text: str) -> Registry fails { Fail } {
 
     let servers: Vec<ServerProfile> = []
     let seen_ids: Vec<u64> = []
-    let seen_directories: Vec<str> = []
     let highest_id: u64 = 0
     for i in 0..items.len() {
         let .Some(item) = items.at_view(i) else { continue }
@@ -149,14 +149,7 @@ pub fn parse_registry_text(text: str) -> Registry fails { Fail } {
         let trimmed_name = name.trim()
         let trimmed_directory = directory.trim()
         if trimmed_name.is_empty() || trimmed_directory.is_empty() || seen_ids.contains(id) { continue }
-        let directory_key = canonical_key(trimmed_directory.clone())
-        let duplicate_directory = false
-        for seen in seen_directories {
-            if seen == directory_key { duplicate_directory = true; break }
-        }
-        if duplicate_directory { continue }
         seen_ids.push(id)
-        seen_directories.push(directory_key)
         if id > highest_id { highest_id = id }
         servers.push(ServerProfile {
             id,
