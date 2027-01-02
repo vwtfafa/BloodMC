@@ -8,6 +8,7 @@ test "cli defaults to UI with empty options" {
     assert options.host.is_none()
     assert options.token_file.is_none()
     assert !options.verbose
+    assert parse_cli_args(["ui"])?.0 == .Ui
 }
 
 test "cli parses commands and option values" {
@@ -37,6 +38,7 @@ test "cli parses help version doctor and mcp commands" {
     assert parse_cli_args(["mcp"])?.0 == .Mcp
     assert parse_cli_args(["help"])?.0 == .Help
     assert parse_cli_args(["-h"])?.0 == .Help
+    assert parse_cli_args(["--help"])?.0 == .Help
     assert parse_cli_args(["-v"])?.0 == .Version
     assert parse_cli_args(["--version"])?.0 == .Version
     assert cli_usage_text().contains("mcp-http")

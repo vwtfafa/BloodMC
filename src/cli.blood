@@ -78,6 +78,7 @@ pub fn parse_cli_args(args: Vec<str>) -> (CliCommand, CliOptions) fails { Fail }
         } else if !command_seen {
             command_seen = true
             command = match arg {
+                "ui" => .Ui,
                 "mcp" => .Mcp,
                 "mcp-http" => .McpHttp,
                 "doctor" => .Doctor,
@@ -95,5 +96,5 @@ pub fn parse_cli_args(args: Vec<str>) -> (CliCommand, CliOptions) fails { Fail }
 }
 
 pub fn cli_usage_text() -> str {
-    "Usage: BloodMC.exe [command] [options]\nCommands:\n  (default)  Launch the graphical interface\n  mcp        Run the MCP stdio server\n  mcp-http   Run the MCP HTTP server\n  doctor     Run diagnostics\n  version    Show version information\n  help       Show this help\nOptions:\n  --data-dir <path>  Set the BloodMC data directory\n  --port <number>    Set the MCP HTTP port (1-65535)\n  --host <host>      Set the MCP HTTP host\n  --token-file <path> Set the MCP token file\n  --verbose          Enable verbose output\n  -h, --help         Show this help\n  -v, --version      Show version information"
+    "Usage: BloodMC.exe [command] [options]\nCommands:\n  ui         Launch the graphical interface (default)\n  mcp        Run the MCP stdio server\n  mcp-http   Run the MCP HTTP server\n  doctor     Run diagnostics\n  version    Show version information\n  help       Show this help\nOptions:\n  --data-dir <path>  Set the BloodMC data directory\n  --port <number>    Set the MCP HTTP port (1-65535)\n  --host <host>      Set the MCP HTTP host\n  --token-file <path> Set the MCP token file\n  --verbose          Enable verbose output\n  -h, --help         Show this help\n  -v, --version      Show version information"
 }
