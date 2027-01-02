@@ -22,29 +22,47 @@ pub fn parse_dependency_refs(version: std.json.Value) -> Vec<DependencyRef> {
 }
 
 /// Keeps only `required` dependencies that carry an identity, de-duplicated by
-/// project/version id and capped at `MAX_DEPENDENCY_PLANS`. This is the first
-/// dependency level only; transitive dependencies are not walked.
+/// project/version id. The transitive resolver enforces the plan cap so it can
+/// report when the graph exceeds it instead of silently dropping edges here.
 pub fn required_dependency_refs(all: Vec<DependencyRef>) -> Vec<DependencyRef> {
     let required: Vec<DependencyRef> = []
     let seen: Vec<str> = []
     for dependency in all {
         if lower(dependency.dependency_type) != "required" { continue }
-        let project: str = dependency.project_id.clone() ?? ""
-        let version: str = dependency.version_id.clone() ?? ""
-        let key: str = if !project.is_empty() {
-            "p:$project"
-        } else if !version.is_empty() {
-            "v:$version"
-        } else {
-            ""
-        }
+        let key = dependency_ref_identity(dependency.clone())
         if key.is_empty() { continue }
         if seen.contains(key) { continue }
         seen.push(key)
         required.push(dependency.clone())
-        if required.len() >= MAX_DEPENDENCY_PLANS { break }
     }
     required
+}
+
+priv fn dependency_ref_identity(dependency: DependencyRef) -> str {
+    let project: str = dependency.project_id.clone() ?? ""
+    let version: str = dependency.version_id.clone() ?? ""
+    if !project.is_empty() {
+        "p:$project"
+    } else if !version.is_empty() {
+        "v:$version"
+    } else {
+        ""
+    }
+}
+
+/// True when a project has not yet been visited during iterative graph walking.
+pub fn dependency_project_is_new(project_id: str, seen: [str]) -> bool {
+    if project_id.is_empty() { return false }
+    for existing in seen {
+        if existing == project_id { return false }
+    }
+    true
+}
+
+/// Message used when resolution discovers more missing plans than can be
+/// included in one transaction.
+pub fn dependency_plan_limit_notice() -> str {
+    "Dependency resolution stopped at the limit of $MAX_DEPENDENCY_PLANS missing plans; the dependency graph is truncated."
 }
 
 /// Flattens managed records and the JAR file names present in `plugins/` into
@@ -151,9 +169,9 @@ pub fn select_missing_needs(needs: Vec<DependencyNeed>, installed: [InstalledPlu
     for need in needs {
         if missing.len() >= limit { break }
         let key = need.project_id.clone()
-        if !key.is_empty() && seen.contains(key) { continue }
+        if key.is_empty() || seen.contains(key) { continue }
         if dependency_covered(need.clone(), installed) { continue }
-        if !key.is_empty() { seen.push(key) }
+        seen.push(key)
         missing.push(need.clone())
     }
     missing
@@ -163,8 +181,13 @@ pub fn select_missing_needs(needs: Vec<DependencyNeed>, installed: [InstalledPlu
 /// offering to install them automatically.
 pub fn optional_dependency_count(all: [DependencyRef]) -> u64 {
     let count: u64 = 0
+    let seen: Vec<str> = []
     for dependency in all {
-        if lower(dependency.dependency_type) == "optional" { count += 1 }
+        if lower(dependency.dependency_type) != "optional" { continue }
+        let key = dependency_ref_identity(dependency.clone())
+        if key.is_empty() || seen.contains(key) { continue }
+        seen.push(key)
+        count += 1
     }
     count
 }
@@ -175,13 +198,10 @@ pub fn optional_dependency_refs(all: Vec<DependencyRef>) -> Vec<DependencyRef> {
     let seen: Vec<str> = []
     for dependency in all {
         if lower(dependency.dependency_type) != "optional" { continue }
-        let project: str = dependency.project_id.clone() ?? ""
-        let version: str = dependency.version_id.clone() ?? ""
-        let key: str = if !project.is_empty() { "p:$project" } else if !version.is_empty() { "v:$version" } else { "" }
+        let key = dependency_ref_identity(dependency.clone())
         if key.is_empty() || seen.contains(key) { continue }
         seen.push(key)
         optional.push(dependency.clone())
-        if optional.len() >= MAX_DEPENDENCY_PLANS { break }
     }
     optional
 }
@@ -198,7 +218,9 @@ pub fn optional_dependency_previews(
         ensure_not_cancelled(cancel)?
         let project_id = dependency_project_id(dependency, cancel)?
         let .Some(id) = project_id else { continue }
-        if seen.contains(id.clone()) || project_id_installed(id.clone(), installed) { continue }
+        if !dependency_project_is_new(id.clone(), seen.view_of()) { continue }
+        seen.push(id.clone())
+        if project_id_installed(id.clone(), installed) { continue }
         let project = try {
             modrinth_json("$MODRINTH_API/project/$id", "Could not load an optional dependency project")?
         } catch { Fail { msg } =>
@@ -208,7 +230,6 @@ pub fn optional_dependency_previews(
         let title: str = json_str(project, "title") ?? slug.clone()
         let need = DependencyNeed { project_id: id.clone(), slug: slug.clone(), title: title.clone() }
         if dependency_covered(need.clone(), installed) { continue }
-        seen.push(id.clone())
         previews.push(DependencyPreview { project_id: id, slug, title })
     }
     previews
@@ -237,9 +258,17 @@ priv struct ResolvedDependency {
 priv fn dependency_project_id(dependency: DependencyRef, cancel: std.sync.Atomic<bool>) -> Option<str> needs { std.sys.Process } fails { Fail } {
     ensure_not_cancelled(cancel)?
     let project_id: str = dependency.project_id.clone() ?? ""
-    if !project_id.is_empty() { return .Some(project_id) }
+    if !project_id.is_empty() {
+        if !is_alphanumeric(project_id) {
+            fail failure("A dependency has an invalid Modrinth project ID.")
+        }
+        return .Some(project_id)
+    }
     let version: str = dependency.version_id.clone() ?? ""
     if version.is_empty() { return .None }
+    if !is_alphanumeric(version) {
+        fail failure("A dependency has an invalid Modrinth version ID.")
+    }
     let version_json = try {
         modrinth_json("$MODRINTH_API/version/$version", "Could not resolve a dependency version")?
     } catch { Fail { msg } =>
@@ -247,7 +276,10 @@ priv fn dependency_project_id(dependency: DependencyRef, cancel: std.sync.Atomic
     }
     let resolved_project: str = json_str(version_json, "project_id") ?? ""
     if resolved_project.is_empty() {
-        fail failure("A required dependency version ($version) does not identify a Modrinth project.")
+        fail failure("A dependency version ($version) does not identify a Modrinth project.")
+    }
+    if !is_alphanumeric(resolved_project) {
+        fail failure("A dependency version ($version) resolved to an invalid Modrinth project ID.")
     }
     .Some(resolved_project)
 }
@@ -267,14 +299,17 @@ priv fn resolve_dependency_candidates(
 ) -> Vec<ResolvedDependency> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     let resolved: Vec<ResolvedDependency> = []
     let queue: Vec<DependencyRef> = []
+    let queued: Vec<str> = []
     for dependency in refs {
+        let key = dependency_ref_identity(dependency.clone())
+        if key.is_empty() || queued.contains(key) { continue }
+        queued.push(key)
         queue.push(dependency.clone())
     }
     let seen: Vec<str> = []
     if !root_project_id.is_empty() { seen.push(root_project_id.clone()) }
     let head: u64 = 0
     while head < queue.len() {
-        if resolved.len() >= MAX_DEPENDENCY_PLANS { break }
         ensure_not_cancelled(cancel)?
         let dependency = queue[head].clone()
         head += 1
@@ -283,7 +318,7 @@ priv fn resolve_dependency_candidates(
         if !is_alphanumeric(project_id) {
             fail failure("A required dependency has an invalid Modrinth project ID.")
         }
-        if seen.contains(project_id.clone()) { continue }
+        if !dependency_project_is_new(project_id.clone(), seen.view_of()) { continue }
         seen.push(project_id.clone())
         if project_id_installed(project_id.clone(), installed) { continue }
         let project_json = try {
@@ -314,7 +349,13 @@ priv fn resolve_dependency_candidates(
         let .Some(candidate) = resolved_candidate else {
             fail failure("Required dependency '$display' has no installable compatible version.")
         }
+        if resolved.len() >= MAX_DEPENDENCY_PLANS {
+            fail failure(dependency_plan_limit_notice())
+        }
         for child in required_dependency_refs(candidate.dependency_refs.clone()) {
+            let key = dependency_ref_identity(child.clone())
+            if key.is_empty() || queued.contains(key) { continue }
+            queued.push(key)
             queue.push(child.clone())
         }
         resolved.push(ResolvedDependency { need, candidate })

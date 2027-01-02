@@ -148,7 +148,8 @@ test "M-6 dependency refs keep only required entries and de-duplicate" {
     assert (required[0].project_id.clone() ?? "") == "aaa"
     assert (required[1].version_id.clone() ?? "") == "vvv"
 
-    // The first-level resolution is capped.
+    // Filtering keeps the complete edge set; the transitive resolver owns the
+    // cap so that it can report an explicit truncation notice.
     let many: Vec<DependencyRef> = []
     for i in 0..12 {
         many.push(DependencyRef {
@@ -157,7 +158,10 @@ test "M-6 dependency refs keep only required entries and de-duplicate" {
             dependency_type: "required",
         })
     }
-    assert required_dependency_refs(many).len() == MAX_DEPENDENCY_PLANS
+    assert required_dependency_refs(many).len() == 12
+    let cap_text = "${MAX_DEPENDENCY_PLANS}"
+    assert dependency_plan_limit_notice().contains(cap_text)
+    assert dependency_plan_limit_notice().contains("truncated")
 }
 
 test "IMP-17 optional dependency refs keep only optional identities" {
@@ -166,6 +170,62 @@ test "IMP-17 optional dependency refs keep only optional identities" {
     assert optional.len() == 2
     assert (optional[0].project_id.clone() ?? "") == "optional-a"
     assert (optional[1].project_id.clone() ?? "") == "optional-c"
+    assert optional_dependency_count(refs.view_of()) == 2
+}
+
+test "IMP-17 dependency worklist terminates cycles and ignores duplicate edges" {
+    let queue: Vec<str> = []
+    queue.push("root")
+    queue.push("dep-a")
+    queue.push("dep-a")
+    let seen: Vec<str> = ["root"]
+    let head: u64 = 0
+    while head < queue.len() {
+        let project_id = queue[head].clone()
+        head += 1
+        if !dependency_project_is_new(project_id.clone(), seen.view_of()) { continue }
+        seen.push(project_id.clone())
+        if project_id == "dep-a" {
+            queue.push("dep-b")
+            queue.push("dep-b")
+        } else if project_id == "dep-b" {
+            queue.push("root")
+            queue.push("dep-c")
+        }
+    }
+    assert seen.len() == 4
+    assert seen.contains("dep-a")
+    assert seen.contains("dep-b")
+    assert seen.contains("dep-c")
+}
+
+test "IMP-17 dependency worklist handles a deep chain iteratively" {
+    let queue: Vec<str> = []
+    queue.push("node-0")
+    let seen: Vec<str> = []
+    let head: u64 = 0
+    while head < queue.len() {
+        let project_id = queue[head].clone()
+        head += 1
+        if !dependency_project_is_new(project_id.clone(), seen.view_of()) { continue }
+        seen.push(project_id.clone())
+        if seen.len() < 96 {
+            queue.push("node-${seen.len()}")
+        }
+    }
+    assert seen.len() == 96
+    assert seen[95] == "node-95"
+}
+
+test "IMP-17 dependency plan cap is explicit and selection skips empty identities" {
+    assert !dependency_plan_limit_notice().is_empty()
+    let needs: Vec<DependencyNeed> = []
+    needs.push(DependencyNeed { project_id: "", slug: "no-id", title: "No ID" })
+    needs.push(DependencyNeed { project_id: "one", slug: "one", title: "One" })
+    needs.push(DependencyNeed { project_id: "one", slug: "one", title: "Duplicate One" })
+    let missing = select_missing_needs(needs, [], MAX_DEPENDENCY_PLANS)
+    assert missing.len() == 1
+    assert missing[0].project_id == "one"
 }
 
 test "M-6 dependency name matching recognises versioned JARs and avoids prefix collisions" {
@@ -343,6 +403,9 @@ test "IMP-17 optional dependencies can be selected and are carried into install"
     assert handle(mut s, Msg.ToggleOptionalDependency { id: "optional-id" }).is_none()
     assert s.content_selected_optional_ids.len() == 1
     assert s.content_selected_optional_ids.contains("optional-id")
+    assert handle(mut s, Msg.ToggleOptionalDependency { id: "optional-id" }).is_none()
+    assert s.content_selected_optional_ids.is_empty()
+    assert handle(mut s, Msg.ToggleOptionalDependency { id: "optional-id" }).is_none()
     let job = handle(mut s, Msg.ConfirmInstall)
     match job {
         .Some(.Install { optional_ids, .. }) => assert optional_ids.contains("optional-id"),
