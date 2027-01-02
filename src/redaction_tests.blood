@@ -1,0 +1,88 @@
+namespace bloodmc
+
+test "redaction removes bearer credentials from Paper logs" {
+    let bearer = redact_log_line(
+        "[12:00:01 INFO]: [Plugin:Webhook] Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload.signature",
+    )
+    assert !bearer.contains("eyJhbGciOiJIUzI1NiJ9")
+    assert bearer.contains(REDACTED)
+}
+
+test "redaction removes Basic credentials from Paper logs" {
+    let basic = redact_log_line(
+        "[12:00:02 WARN]: [Plugin:Proxy] Authorization: Basic bXktcGx1Z2luLXVzZXI6c2VjcmV0LXBhc3N3b3Jk",
+    )
+    assert !basic.contains("bXktcGx1Z2luLXVzZXI6c2VjcmV0LXBhc3N3b3Jk")
+    assert basic.contains(REDACTED)
+}
+
+test "redaction removes Discord webhook URL tokens" {
+    let discord = redact_log_line(
+        "[12:00:03 INFO]: POST https://discord.com/api/webhooks/123456789012345678/discord-secret-token returned 204",
+    )
+    assert !discord.contains("discord-secret-token")
+    assert discord.contains("https://discord.com/api/webhooks/")
+}
+
+test "redaction removes Slack webhook URL tokens" {
+    let slack = redact_log_line(
+        "[12:00:04 INFO]: POST https://hooks.slack.com/services/T12345678/B12345678/slack-secret-token returned 200",
+    )
+    assert !slack.contains("slack-secret-token")
+    assert slack.contains("https://hooks.slack.com/services/")
+}
+
+test "redaction removes RCON passwords from properties" {
+    let properties = redact_properties("rcon.password=paper-rcon-secret\n")
+    assert !properties.contains("paper-rcon-secret")
+    assert properties.contains("rcon.password=[redacted]")
+}
+
+test "redaction removes JDBC credentials while preserving connection details" {
+    let line = redact_log_line(
+        "[12:00:05 WARN]: [Plugin:Database] Connection failed: jdbc:mysql://db.example.invalid:3306/minecraft?user=paper&password=jdbc-secret&sslMode=verify",
+    )
+    assert !line.contains("jdbc-secret")
+    assert line.contains("jdbc:mysql://db.example.invalid:3306/minecraft")
+    assert line.contains("sslMode=verify")
+}
+
+test "redaction removes usernames from Windows paths in logs" {
+    let windows = redact_log_line(
+        "[12:00:06 ERROR]: Failed to load C:\\Users\\paper-admin\\AppData\\Roaming\\BloodMC\\plugins\\Example.jar",
+    )
+    assert !windows.contains("paper-admin")
+    assert windows.contains("Example.jar")
+}
+
+test "redaction removes usernames from Unix paths in logs" {
+    let unix = redact_log_line(
+        "[12:00:07 ERROR]: Failed to load /home/paper-admin/.local/share/bloodmc/plugins/Example.jar",
+    )
+    assert !unix.contains("paper-admin")
+    assert unix.contains("Example.jar")
+}
+
+test "redaction removes IPv4 addresses from plugin logs" {
+    let ipv4 = redact_log_line(
+        "[12:00:08 INFO]: [Plugin:Login] Player connected from 203.0.113.42:25565",
+    )
+    assert !ipv4.contains("203.0.113.42")
+    assert ipv4.contains(REDACTED_IP)
+}
+
+test "redaction removes IPv6 addresses from plugin logs" {
+    let ipv6 = redact_log_line(
+        "[12:00:09 INFO]: [Plugin:Login] Player connected from 2001:db8:85a3::8a2e:370:7334:25565",
+    )
+    assert !ipv6.contains("2001:db8:85a3::8a2e:370:7334")
+    assert ipv6.contains(REDACTED_IP)
+}
+
+test "redaction keeps benign Paper log lines readable" {
+    let line = "[12:00:10 INFO]: [Server thread/INFO]: Done (2.341s)! For help, type \"help\""
+    assert redact_log_line(line.clone()) == line
+
+    let plugin = "[12:00:11 INFO]: [ExamplePlugin] Loaded 12 worlds; query.port=25565"
+    assert redact_log_line(plugin.clone()) == plugin
+}
