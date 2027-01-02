@@ -58,12 +58,12 @@ test "Paper checksum and download size validation report actionable failures" {
         size: .Some(10),
     }
     try { check_download(valid.clone())? }
-    try { validate_download_size(valid.size, 10)? }
+    try { validate_paper_download_size(valid.size, 10)? }
     try { validate_download_checksum(hash, hash)? }
 
     let bad_hash = try { validate_download_checksum(hash, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")?; ""; }
         catch { Fail { msg } => msg }
-    let bad_size = try { validate_download_size(.Some(10), 9)?; ""; }
+    let bad_size = try { validate_paper_download_size(.Some(10), 9)?; ""; }
         catch { Fail { msg } => msg }
     let malformed_hash = try { check_download(PaperBuild {
         id: 1,

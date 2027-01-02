@@ -220,7 +220,7 @@ pub fn check_download(build: PaperBuild) fails { Fail } {
     }
 }
 
-priv fn validate_download_size(expected: Option<u64>, actual: u64) fails { Fail } {
+priv fn validate_paper_download_size(expected: Option<u64>, actual: u64) fails { Fail } {
     if expected is .Some(size) && actual != size {
         fail failure("Paper download size mismatch: expected $size bytes, got $actual bytes.")
     }
@@ -266,7 +266,7 @@ priv fn download_verified(
         fail failure("could not inspect downloaded file: $e")
     } }
     if build.size is .Some(expected) {
-        try { validate_download_size(.Some(expected), size)? } catch { Fail { msg } => {
+        try { validate_paper_download_size(.Some(expected), size)? } catch { Fail { msg } => {
             discard_file(temp)
             fail failure(msg)
         } }
