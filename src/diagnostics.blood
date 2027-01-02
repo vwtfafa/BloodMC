@@ -197,8 +197,15 @@ priv fn redact_auth_tokens(text: str) -> str {
     let changed = false
     while i < text.len() {
         let boundary = i == 0 || !is_word_byte(text.byte(i - 1))
-        if boundary && ascii_eq_ci(text, i, "bearer") {
-            let pos = i + 6
+        let scheme_len: u64 = if boundary && ascii_eq_ci(text, i, "bearer") {
+            6u64
+        } else if boundary && ascii_eq_ci(text, i, "basic") {
+            5u64
+        } else {
+            0u64
+        }
+        if scheme_len > 0u64 {
+            let pos = i + scheme_len
             if pos < text.len() && (text.byte(pos) == ' ' || text.byte(pos) == '\t') {
                 while pos < text.len() && (text.byte(pos) == ' ' || text.byte(pos) == '\t') { pos += 1 }
                 let tok_start = pos

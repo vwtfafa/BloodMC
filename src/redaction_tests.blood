@@ -21,7 +21,8 @@ test "redaction removes Discord webhook URL tokens" {
         "[12:00:03 INFO]: POST https://discord.com/api/webhooks/123456789012345678/discord-secret-token returned 204",
     )
     assert !discord.contains("discord-secret-token")
-    assert discord.contains("https://discord.com/api/webhooks/")
+    assert discord.contains("[redacted-webhook-url]")
+    assert !discord.contains("discord.com")
 }
 
 test "redaction removes Slack webhook URL tokens" {
@@ -29,7 +30,8 @@ test "redaction removes Slack webhook URL tokens" {
         "[12:00:04 INFO]: POST https://hooks.slack.com/services/T12345678/B12345678/slack-secret-token returned 200",
     )
     assert !slack.contains("slack-secret-token")
-    assert slack.contains("https://hooks.slack.com/services/")
+    assert slack.contains("[redacted-webhook-url]")
+    assert !slack.contains("hooks.slack.com")
 }
 
 test "redaction removes RCON passwords from properties" {
@@ -52,7 +54,8 @@ test "redaction removes usernames from Windows paths in logs" {
         "[12:00:06 ERROR]: Failed to load C:\\Users\\paper-admin\\AppData\\Roaming\\BloodMC\\plugins\\Example.jar",
     )
     assert !windows.contains("paper-admin")
-    assert windows.contains("Example.jar")
+    assert windows.contains("[redacted-path]")
+    assert !windows.contains("Example.jar")
 }
 
 test "redaction removes usernames from Unix paths in logs" {
@@ -60,7 +63,8 @@ test "redaction removes usernames from Unix paths in logs" {
         "[12:00:07 ERROR]: Failed to load /home/paper-admin/.local/share/bloodmc/plugins/Example.jar",
     )
     assert !unix.contains("paper-admin")
-    assert unix.contains("Example.jar")
+    assert unix.contains("[redacted-path]")
+    assert !unix.contains("Example.jar")
 }
 
 test "redaction removes IPv4 addresses from plugin logs" {
