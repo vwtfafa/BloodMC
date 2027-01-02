@@ -108,22 +108,29 @@ pub fn verify_manifest_signature(
 
 /// Validates the update manifest and combines it with the release metadata.
 pub fn parse_manifest(manifest: std.json.Value, fallback_commit: str, fallback_size: Option<u64>) -> Manifest fails { Fail } {
-    let commit: str = json_str(manifest, "commit") ?? fallback_commit.clone()
+    // Keep the legacy arguments in the public signature for existing callers,
+    // but do not let release metadata fill in missing manifest fields.
+    let _ = fallback_commit
+    let _ = fallback_size
+    let .Some(raw_commit) = json_str(manifest, "commit") else { fail failure("The update manifest has no commit identifier.") }
+    let commit = raw_commit.trim()
+    if commit.is_empty() { fail failure("The update manifest has an empty commit identifier.") }
     let .Some(raw) = json_str(manifest, "sha256") else { fail failure("The update manifest has no SHA-256 checksum.") }
     let sha256 = lower(raw)
     if !is_sha256(sha256) { fail failure("The update manifest contains an invalid SHA-256 checksum.") }
-    let size: u64 = 0
-    if json_u64(manifest, "size") is .Some(n) {
-        size = n
-    } else if fallback_size is .Some(n) {
-        size = n
-    } else {
-        fail failure("The update manifest has no executable size.")
-    }
+    let .Some(size) = json_u64(manifest, "size") else { fail failure("The update manifest has no valid executable size.") }
     if size == 0 || size > MAX_UPDATE_BYTES { fail failure("The update executable has an invalid or unsafe size.") }
-    let seq = match json_u64(manifest, "seq") {
-        .Some(n) => Option<u64>.Some(n),
-        .None => json_u64(manifest, "build_number"),
+    let seq = if manifest.get_view("seq") is .Some(value) {
+        let .Some(n) = value.as_u64() else { fail failure("The update manifest has an invalid build sequence.") }
+        Option<u64>.Some(n)
+    } else if manifest.get_view("build_number") is .Some(value) {
+        let .Some(n) = value.as_u64() else { fail failure("The update manifest has an invalid build number.") }
+        Option<u64>.Some(n)
+    } else {
+        Option<u64>.None
+    }
+    if manifest.get_view("signature") is .Some(value) && value.as_str().is_none() {
+        fail failure("The update manifest signature must be a string.")
     }
     let raw_signature: str = json_str(manifest, "signature") ?? ""
     let signature = "${raw_signature.trim()}"
@@ -185,6 +192,39 @@ pub fn staged_update_candidates(executable: str, temp: str) -> Vec<str> {
     out
 }
 
+/// True for a syntactically HTTPS URL without whitespace, control characters,
+/// credentials or backslashes.
+pub fn is_https_url(url: str) -> bool {
+    if !url.starts_with("https://") { return false }
+    let authority_start: u64 = 8
+    let authority_end = url.len()
+    for i in authority_start..url.len() {
+        let c = url.byte(i)
+        if c == '/' || c == '?' || c == '#' {
+            authority_end = i
+            break
+        }
+    }
+    if authority_end == authority_start { return false }
+    for i in authority_start..url.len() {
+        let c = url.byte(i)
+        if c <= 32 || c == 127 || c == '@' || c == '\\' { return false }
+    }
+    true
+}
+
+/// Accepts only HTTPS asset links under BloodMC's official release endpoint.
+pub fn is_approved_release_url(url: str) -> bool {
+    if !is_https_url(url) || !url.starts_with(RELEASE_PREFIX) { return false }
+    let suffix = url[RELEASE_PREFIX.len()..]
+    if suffix.is_empty() { return false }
+    for i in 0..suffix.len() {
+        let c = suffix.byte(i)
+        if c == '?' || c == '#' || c == '\\' { return false }
+    }
+    true
+}
+
 priv fn find_asset(assets: std.json.Value, name: str) -> Option<u64> {
     for i in 0..assets.len() {
         if assets.at_view(i) is .Some(asset) {
@@ -206,11 +246,11 @@ pub fn check_latest() -> Option<UpdateInfo> needs { std.sys.Process, std.sys.Fs 
     let .Some(exe_index) = find_asset(assets, "BloodMC.exe") else { fail failure("The latest release does not contain BloodMC.exe.") }
     let .Some(asset) = assets.at_view(exe_index) else { fail failure("The latest release has no assets.") }
     let .Some(download_url) = json_str(asset, "browser_download_url") else { fail failure("The latest release executable has no download URL.") }
-    if !download_url.starts_with(RELEASE_PREFIX) { fail failure("The release executable URL is not an approved BloodMC GitHub release URL.") }
+    if !is_approved_release_url(download_url) { fail failure("The release executable URL is not an approved HTTPS BloodMC GitHub release URL.") }
     let .Some(manifest_index) = find_asset(assets, "BloodMC-update.json") else { fail failure("The latest release has no update manifest.") }
     let .Some(manifest_asset) = assets.at_view(manifest_index) else { fail failure("The latest release has no update manifest.") }
     let .Some(manifest_url) = json_str(manifest_asset, "browser_download_url") else { fail failure("The update manifest has no download URL.") }
-    if !manifest_url.starts_with(RELEASE_PREFIX) { fail failure("The update manifest URL is not an approved BloodMC GitHub release URL.") }
+    if !is_approved_release_url(manifest_url) { fail failure("The update manifest URL is not an approved HTTPS BloodMC GitHub release URL.") }
     let manifest_text = try { http_get(manifest_url, [])? } catch { Fail { msg } => fail failure("Could not download update manifest: $msg") }
     let manifest = parse_json(manifest_text, "The update manifest")?
     let info = parse_manifest(manifest, commit, json_u64(asset, "size"))?

@@ -1,0 +1,55 @@
+namespace bloodmc
+
+test "updater manifest requires valid fields and bounded size" {
+    let hash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    let valid = parse_json("{\"commit\":\"abc123\",\"sha256\":\"$hash\",\"size\":10}", "manifest")?
+    let parsed = parse_manifest(valid, "fallback", .Some(20))?
+    assert parsed.commit == "abc123"
+    assert parsed.sha256 == lower(hash)
+    assert parsed.size == 10
+
+    let missing_commit = parse_json("{\"sha256\":\"$hash\",\"size\":10}", "manifest")?
+    assert try { let _ = parse_manifest(missing_commit, "fallback", .Some(10))?; false } catch { Fail { .. } => true }
+    let missing_hash = parse_json("{\"commit\":\"abc123\",\"size\":10}", "manifest")?
+    assert try { let _ = parse_manifest(missing_hash, "fallback", .Some(10))?; false } catch { Fail { .. } => true }
+    let bad_hash = parse_json("{\"commit\":\"abc123\",\"sha256\":\"${hash}g\",\"size\":10}", "manifest")?
+    assert try { let _ = parse_manifest(bad_hash, "fallback", .Some(10))?; false } catch { Fail { .. } => true }
+    let missing_size = parse_json("{\"commit\":\"abc123\",\"sha256\":\"$hash\"}", "manifest")?
+    assert try { let _ = parse_manifest(missing_size, "fallback", .Some(10))?; false } catch { Fail { .. } => true }
+    let zero_size = parse_json("{\"commit\":\"abc123\",\"sha256\":\"$hash\",\"size\":0}", "manifest")?
+    assert try { let _ = parse_manifest(zero_size, "fallback", .None)?; false } catch { Fail { .. } => true }
+    let huge_size = parse_json("{\"commit\":\"abc123\",\"sha256\":\"$hash\",\"size\":999999999999}", "manifest")?
+    assert try { let _ = parse_manifest(huge_size, "fallback", .None)?; false } catch { Fail { .. } => true }
+}
+
+test "updater rejects older numbered releases but accepts equal or newer ones" {
+    assert is_downgrade(.Some(8), .Some(7))
+    assert !is_downgrade(.Some(8), .Some(8))
+    assert !is_downgrade(.Some(8), .Some(9))
+    assert !is_downgrade(.Some(8), .None)
+    assert !is_downgrade(.None, .Some(1))
+}
+
+test "updater URLs require HTTPS and the official release endpoint" {
+    assert is_https_url("https://github.com/vwtfafa/BloodMC/releases/download/build/file.exe")
+    assert !is_https_url("http://github.com/vwtfafa/BloodMC/releases/download/build/file.exe")
+    assert !is_https_url("https:///missing-host/file.exe")
+    assert !is_https_url("https://user@github.com/file.exe")
+    assert !is_https_url("https://github.com/a file.exe")
+
+    assert is_approved_release_url("https://github.com/vwtfafa/BloodMC/releases/download/build/file.exe")
+    assert !is_approved_release_url("http://github.com/vwtfafa/BloodMC/releases/download/build/file.exe")
+    assert !is_approved_release_url("https://github.com.evil/vwtfafa/BloodMC/releases/download/build/file.exe")
+    assert !is_approved_release_url("https://github.com/vwtfafa/BloodMC/releases/download/")
+    assert !is_approved_release_url("https://github.com/vwtfafa/BloodMC/releases/download/build/file.exe?redirect=other")
+}
+
+test "PowerShell swap paths are single-quoted safely and wait for the caller PID" {
+    let attack = "x'; Start-Process calc; '"
+    assert ps_quote(attack) == "x''; Start-Process calc; ''"
+    let script = swap_script(42, attack, "stage'file.exe")
+    assert script.contains("$$processId = 42")
+    assert script.contains("$$target = 'x''; Start-Process calc; '''")
+    assert script.contains("$$staged = 'stage''file.exe'")
+    assert !script.contains("$$target = 'x'; Start-Process calc; '")
+}
