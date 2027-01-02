@@ -1,0 +1,114 @@
+namespace bloodmc.retention
+
+test "retention keeps latest entries and resolves duplicate IDs deterministically" {
+    let entries: Vec<BackupTimestampEntry> = []
+    entries.push(BackupTimestampEntry { id: "older-duplicate", epoch_seconds: 100 })
+    entries.push(BackupTimestampEntry { id: "duplicate", epoch_seconds: 200 })
+    entries.push(BackupTimestampEntry { id: "tie-b", epoch_seconds: 200 })
+    entries.push(BackupTimestampEntry { id: "duplicate", epoch_seconds: 150 })
+    entries.push(BackupTimestampEntry { id: "tie-a", epoch_seconds: 200 })
+
+    let plan = plan_gfs_pruning(entries, RetentionPolicy {
+        keep_latest: 2,
+        keep_daily: 0,
+        keep_weekly: 0,
+        keep_monthly: 0,
+    })
+
+    assert plan.keep.len() == 2
+    assert plan.keep[0].id == "duplicate"
+    assert plan.keep[1].id == "tie-a"
+    assert plan.prune.len() == 2
+    assert plan.prune[0].id == "tie-b"
+    assert plan.prune[1].id == "older-duplicate"
+}
+
+test "retention unions latest and daily buckets" {
+    let entries: Vec<BackupTimestampEntry> = []
+    entries.push(BackupTimestampEntry { id: "day-0", epoch_seconds: 100 })
+    entries.push(BackupTimestampEntry { id: "day-1-old", epoch_seconds: 86_500 })
+    entries.push(BackupTimestampEntry { id: "day-1-new", epoch_seconds: 86_600 })
+    entries.push(BackupTimestampEntry { id: "day-2", epoch_seconds: 173_000 })
+
+    let plan = plan_gfs_pruning(entries, RetentionPolicy {
+        keep_latest: 1,
+        keep_daily: 2,
+        keep_weekly: 0,
+        keep_monthly: 0,
+    })
+
+    assert plan.keep.len() == 2
+    assert plan.keep[0].id == "day-2"
+    assert plan.keep[1].id == "day-1-new"
+    assert plan.prune.len() == 2
+    assert plan.prune[0].id == "day-1-old"
+    assert plan.prune[1].id == "day-0"
+}
+
+test "retention counts weekly buckets from Monday in UTC" {
+    let entries: Vec<BackupTimestampEntry> = []
+    entries.push(BackupTimestampEntry { id: "jan-1", epoch_seconds: 1_704_067_200 })
+    entries.push(BackupTimestampEntry { id: "jan-4", epoch_seconds: 1_704_326_400 })
+    entries.push(BackupTimestampEntry { id: "jan-8", epoch_seconds: 1_704_672_000 })
+    entries.push(BackupTimestampEntry { id: "jan-15", epoch_seconds: 1_705_276_800 })
+
+    let plan = plan_gfs_pruning(entries, RetentionPolicy {
+        keep_latest: 0,
+        keep_daily: 0,
+        keep_weekly: 2,
+        keep_monthly: 0,
+    })
+
+    assert plan.keep.len() == 2
+    assert plan.keep[0].id == "jan-15"
+    assert plan.keep[1].id == "jan-8"
+    assert plan.prune.len() == 2
+    assert plan.prune[0].id == "jan-4"
+    assert plan.prune[1].id == "jan-1"
+}
+
+test "retention counts Gregorian calendar months" {
+    let entries: Vec<BackupTimestampEntry> = []
+    entries.push(BackupTimestampEntry { id: "jan-31", epoch_seconds: 1_706_659_200 })
+    entries.push(BackupTimestampEntry { id: "feb-1", epoch_seconds: 1_706_745_600 })
+    entries.push(BackupTimestampEntry { id: "feb-28", epoch_seconds: 1_709_078_400 })
+    entries.push(BackupTimestampEntry { id: "mar-1", epoch_seconds: 1_709_251_200 })
+
+    let plan = plan_gfs_pruning(entries, RetentionPolicy {
+        keep_latest: 0,
+        keep_daily: 0,
+        keep_weekly: 0,
+        keep_monthly: 2,
+    })
+
+    assert plan.keep.len() == 2
+    assert plan.keep[0].id == "mar-1"
+    assert plan.keep[1].id == "feb-28"
+    assert plan.prune.len() == 2
+    assert plan.prune[0].id == "feb-1"
+    assert plan.prune[1].id == "jan-31"
+}
+
+test "retention handles empty inputs and zero allowances" {
+    let empty: Vec<BackupTimestampEntry> = []
+    let empty_plan = plan_gfs_pruning(empty, RetentionPolicy {
+        keep_latest: 0,
+        keep_daily: 0,
+        keep_weekly: 0,
+        keep_monthly: 0,
+    })
+    assert empty_plan.keep.is_empty()
+    assert empty_plan.prune.is_empty()
+
+    let entries: Vec<BackupTimestampEntry> = []
+    entries.push(BackupTimestampEntry { id: "one", epoch_seconds: 2 })
+    entries.push(BackupTimestampEntry { id: "two", epoch_seconds: 1 })
+    let plan = plan_gfs_pruning(entries, RetentionPolicy {
+        keep_latest: 0,
+        keep_daily: 0,
+        keep_weekly: 0,
+        keep_monthly: 0,
+    })
+    assert plan.keep.is_empty()
+    assert plan.prune.len() == 2
+}
