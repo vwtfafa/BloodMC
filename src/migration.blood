@@ -1,0 +1,132 @@
+namespace bloodmc.migration
+
+@derive(Copy, Eq)
+pub enum MigrationDirection {
+    Upgrade
+    Downgrade
+    Same
+}
+
+@derive(Copy, Eq)
+pub enum MigrationStepKind {
+    Backup
+    ReviewReleaseNotes
+    UpgradeJava
+    InstallTarget
+    StartServer
+    Verify
+}
+
+pub struct MigrationStep {
+    pub kind: MigrationStepKind
+    pub title: str
+    pub detail: str
+}
+
+pub struct MigrationPlan {
+    pub source_version: str
+    pub target_version: str
+    pub source_java_major: u64
+    pub target_java_major: u64
+    pub current_java_major: u64
+    pub direction: MigrationDirection
+    pub requires_java_upgrade: bool
+    pub backup_required: bool
+    pub warnings: Vec<str>
+    pub steps: Vec<MigrationStep>
+}
+
+/// Builds an ordered, side-effect-free checklist for changing a server's
+/// Minecraft version. Invalid source or target versions return None.
+pub fn plan_migration(
+    source_version: str,
+    target_version: str,
+    current_java_major: u64,
+) -> Option<MigrationPlan> {
+    let .Some(source) = bloodmc.mc_version.parse_mc_version(source_version) else {
+        return .None
+    }
+    let .Some(target) = bloodmc.mc_version.parse_mc_version(target_version) else {
+        return .None
+    }
+
+    let direction = match bloodmc.mc_version.compare_mc_version(source, target) {
+        Ordering.Less => MigrationDirection.Upgrade,
+        Ordering.Greater => MigrationDirection.Downgrade,
+        Ordering.Equal => MigrationDirection.Same,
+    }
+    let source_java_major = bloodmc.mc_version.recommended_java_major(source)
+    let target_java_major = bloodmc.mc_version.recommended_java_major(target)
+    let requires_java_upgrade =
+        target_java_major > 0 && target_java_major > current_java_major
+    let backup_required = direction != MigrationDirection.Same
+    let warnings: Vec<str> = []
+    let steps: Vec<MigrationStep> = []
+
+    if direction == MigrationDirection.Downgrade {
+        warnings.push(
+            "Downgrading can make worlds or data incompatible; restore from a backup if problems occur.",
+        )
+    }
+
+    let is_major_leap = if source.major != target.major {
+        true
+    } else if target.minor > source.minor {
+        target.minor - source.minor >= 3
+    } else {
+        source.minor - target.minor >= 3
+    }
+    if is_major_leap {
+        warnings.push(
+            "This migration spans a major Minecraft version change; review release notes and compatibility before proceeding.",
+        )
+    }
+
+    if backup_required {
+        steps.push(MigrationStep {
+            kind: MigrationStepKind.Backup,
+            title: "Create a full server backup",
+            detail: "Back up worlds, configuration, plugins, and server files before changing versions.",
+        })
+        steps.push(MigrationStep {
+            kind: MigrationStepKind.ReviewReleaseNotes,
+            title: "Review target release notes",
+            detail: "Check for world-format changes and confirm plugin compatibility with the target version.",
+        })
+        if requires_java_upgrade {
+            steps.push(MigrationStep {
+                kind: MigrationStepKind.UpgradeJava,
+                title: "Upgrade the Java runtime",
+                detail: "Install Java ${target_java_major} or newer before starting the target server.",
+            })
+        }
+        steps.push(MigrationStep {
+            kind: MigrationStepKind.InstallTarget,
+            title: "Install the target server version",
+            detail: "Replace the server jar with a build compatible with Minecraft ${target_version}.",
+        })
+        steps.push(MigrationStep {
+            kind: MigrationStepKind.StartServer,
+            title: "Start and monitor the server",
+            detail: "Allow any data migration to finish and inspect the startup log for errors.",
+        })
+        steps.push(MigrationStep {
+            kind: MigrationStepKind.Verify,
+            title: "Verify the migrated server",
+            detail: "Confirm worlds, plugins, and server settings work before resuming normal play.",
+        })
+    }
+
+    .Some(MigrationPlan {
+        source_version: source_version.clone(),
+        target_version: target_version.clone(),
+        source_java_major,
+        target_java_major,
+        current_java_major,
+        direction,
+        requires_java_upgrade,
+        backup_required,
+        warnings,
+        steps,
+    })
+}
