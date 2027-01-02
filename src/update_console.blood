@@ -15,16 +15,30 @@ priv fn clear_console_slp(mut s: State) {
 /// IMP-12: validates and records a console command in the history before sending it.
 priv fn console_send_command(mut s: State, command: str) -> Option<Job> {
     let trimmed = command.trim().clone()
-    if trimmed.is_empty() || s.console_directory.is_empty() { return .None }
+    if s.console_busy {
+        s.console_message = "Wait for the current server action to finish before sending a command."
+        return .None
+    }
+    if trimmed.is_empty() {
+        s.console_message = "Type a command before sending it."
+        return .None
+    }
+    if s.console_directory.is_empty() {
+        s.console_message = "Select a server before sending a command."
+        return .None
+    }
     s.console_history = remember_console_command(s.console_history, trimmed.clone())
     s.console_history_pos = .None
-    s.console_input = ""
     .Some(.ConsoleCommand { directory: s.console_directory.clone(), command: trimmed })
 }
 
 priv fn handle_console(mut s: State, move msg: Msg) -> Option<Job> {
     match move msg {
         .ConsoleSelect { directory } => {
+            if s.console_busy {
+                s.console_message = "Wait for the current server action to finish before switching servers."
+                return .None
+            }
             s.console_directory = directory.clone()
             s.console_lines = []
             s.console_shown_lines = []
@@ -73,7 +87,10 @@ priv fn handle_console(mut s: State, move msg: Msg) -> Option<Job> {
             }
             return .Some(.OpenConsoleFolder { directory: s.console_directory.clone(), logs })
         }
-        .ConsoleInput { value } => s.console_input = value
+        .ConsoleInput { value } => {
+            s.console_input = value
+            s.console_history_pos = .None
+        }
         .ConsoleFilter { value } => s.console_filter = value
         .ConsoleTogglePause => {
             s.console_paused = !s.console_paused
@@ -81,6 +98,7 @@ priv fn handle_console(mut s: State, move msg: Msg) -> Option<Job> {
             if s.console_paused {
                 s.console_message = "Console paused: the display stays frozen while the ring keeps collecting output."
             } else {
+                if s.console_autoscroll { s.console_shown_lines = s.console_lines.clone() }
                 s.console_message = "Console resumed."
                 if s.page == Page.Console && !s.console_directory.is_empty() && !s.console_poll_inflight && !s.console_busy {
                     s.console_poll_inflight = true
@@ -90,12 +108,16 @@ priv fn handle_console(mut s: State, move msg: Msg) -> Option<Job> {
         }
         .ConsoleToggleAutoscroll => {
             s.console_autoscroll = !s.console_autoscroll
-            if s.console_autoscroll { s.console_shown_lines = s.console_lines.clone() }
+            if s.console_autoscroll && !s.console_paused { s.console_shown_lines = s.console_lines.clone() }
         }
         .ConsoleHistoryUp => {
             if !s.console_history.is_empty() {
                 let next: u64 = match s.console_history_pos {
-                    .Some(pos) => if pos > 0 { pos - 1 } else { 0 }
+                    .Some(pos) => {
+                        let last = s.console_history.len() - 1
+                        let bounded = if pos > last { last } else { pos }
+                        if bounded > 0 { bounded - 1 } else { 0 }
+                    }
                     .None => s.console_history.len() - 1
                 }
                 s.console_history_pos = .Some(next)
@@ -105,7 +127,7 @@ priv fn handle_console(mut s: State, move msg: Msg) -> Option<Job> {
         .ConsoleHistoryDown => {
             match s.console_history_pos {
                 .Some(pos) => {
-                    if pos + 1 < s.console_history.len() {
+                    if pos < s.console_history.len() && pos + 1 < s.console_history.len() {
                         let next = pos + 1
                         s.console_history_pos = .Some(next)
                         s.console_input = s.console_history[next].clone()
@@ -146,7 +168,11 @@ priv fn handle_console(mut s: State, move msg: Msg) -> Option<Job> {
             return .Some(.StartServer { directory: s.console_directory.clone() })
         }
         .ConsoleStop { force } => {
-            if s.console_busy || s.console_directory.is_empty() { return .None }
+            if s.console_busy { return .None }
+            if s.console_directory.is_empty() {
+                s.console_message = "Select a server first."
+                return .None
+            }
             s.console_busy = true
             s.console_restart_pending = false
             s.console_restart_ready = false
@@ -154,7 +180,11 @@ priv fn handle_console(mut s: State, move msg: Msg) -> Option<Job> {
             return .Some(.StopServer { directory: s.console_directory.clone(), force })
         }
         .ConsoleRestart => {
-            if s.console_busy || s.console_directory.is_empty() { return .None }
+            if s.console_busy { return .None }
+            if s.console_directory.is_empty() {
+                s.console_message = "Select a server first."
+                return .None
+            }
             if !s.console_running {
                 // Nothing to stop: just offer the regular start.
                 s.console_restart_ready = false
@@ -223,8 +253,17 @@ priv fn apply_console(mut s: State, move done: Done) {
                 s.console_message = "Stop failed: $error"
             }
         }
-        .ConsoleCommandSent { directory: _, error } => {
-            if !error.is_empty() { s.console_message = "Command failed: $error" }
+        .ConsoleCommandSent { directory, error } => {
+            if directory != s.console_directory { return }
+            if !error.is_empty() {
+                s.console_message = "Command failed: $error"
+            } else {
+                if !s.console_history.is_empty()
+                    && s.console_input.trim() == s.console_history[s.console_history.len() - 1] {
+                    s.console_input = ""
+                }
+                s.console_message = "Command sent."
+            }
         }
         .ConsoleCopied { lines, error } => {
             if error.is_empty() {
@@ -241,7 +280,7 @@ priv fn apply_console(mut s: State, move done: Done) {
                 let changed = console_output_changed(s.console_lines.view_of(), lines.view_of())
                 s.console_idle_polls = if changed { 0 } else { s.console_idle_polls + 1 }
                 s.console_lines = lines
-                if s.console_autoscroll { s.console_shown_lines = s.console_lines.clone() }
+                if s.console_autoscroll && !s.console_paused { s.console_shown_lines = s.console_lines.clone() }
                 s.console_running = running
                 s.console_exit_code = exit_code
                 if !running {
