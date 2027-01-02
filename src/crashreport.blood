@@ -1,0 +1,202 @@
+namespace bloodmc
+
+/// Crash report input is capped before line splitting and field extraction.
+pub const MAX_CRASH_REPORT_BYTES: u64 = 1_048_576
+
+@derive(Copy, Eq)
+pub enum CrashCategory {
+    OutOfMemoryError
+    PortInUse
+    UnsupportedClassVersionError
+    CorruptedWorldChunk
+    PluginException
+    WatchdogTimeout
+    Unknown
+}
+
+pub struct CrashReportSummary {
+    pub description: str
+    pub time: str
+    pub exception_class: str
+    pub exception_message: str
+    pub minecraft_version: str
+    pub java_version: str
+    pub jvm_flags: str
+    pub top_stack_frame: str
+    pub suspect_plugin_hint: str
+    pub category: CrashCategory
+}
+
+priv fn bounded_crash_text(text: str) -> str {
+    if text.len() <= MAX_CRASH_REPORT_BYTES { return text.clone() }
+    let end = MAX_CRASH_REPORT_BYTES
+    while end > 0 && (text.byte(end) & 192u8) == 128u8 { end -= 1 }
+    "${text[0..end]}"
+}
+
+priv fn crash_lower(text: str) -> str {
+    std.text.ascii_lower_str(text)
+}
+
+priv fn value_after_label(line: str, label: str) -> Option<str> {
+    if !line.starts_with(label) { return .None }
+    .Some("${line[label.len()..line.len()]}".trim())
+}
+
+priv fn first_header(lines: [str], label: str) -> str {
+    for line in lines {
+        match value_after_label(line.trim(), label) {
+            .Some(value) => return value.clone(),
+            .None => {},
+        }
+    }
+    ""
+}
+
+priv fn exception_header(line: str) -> (str, str) {
+    let trimmed = line.trim()
+    let colon = try { trimmed.find(":")? } catch { _e => trimmed.len() }
+    if colon == trimmed.len() {
+        (trimmed, "")
+    } else {
+        ("${trimmed[0..colon]}", "${trimmed[(colon + 1)..trimmed.len()]}".trim())
+    }
+}
+
+priv fn is_exception_line(line: str) -> bool {
+    let value = line.trim()
+    let folded = crash_lower(value)
+    (folded.contains("exception") || folded.contains("error"))
+        && !value.starts_with("at ")
+        && !value.starts_with("Description:")
+        && !value.starts_with("Time:")
+        && !value.starts_with("Caused by:")
+        && !value.starts_with("Suppressed:")
+}
+
+priv fn first_exception(lines: [str]) -> (str, str) {
+    for line in lines {
+        if is_exception_line(line) {
+            return exception_header(line)
+        }
+    }
+    ("", "")
+}
+
+priv fn first_stack_frame(lines: [str]) -> str {
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.starts_with("at ") { return trimmed }
+    }
+    ""
+}
+
+priv fn plugin_hint(frame: str) -> str {
+    let folded = crash_lower(frame)
+    let at = try { folded.find(".jar")? } catch { _e => return "" }
+    let start = at
+    while start > 0 && frame.byte(start - 1) != '[' && frame.byte(start - 1) != '(' {
+        start -= 1
+    }
+    let candidate = "${frame[start..(at + 4)]}"
+    let name_start = candidate.len()
+    while name_start > 0 && candidate.byte(name_start - 1) != '/' && candidate.byte(name_start - 1) != '\\' {
+        name_start -= 1
+    }
+    "${candidate[name_start..candidate.len()]}"
+}
+
+priv fn classify_crash(
+    all_text: str,
+    exception_class: str,
+    description: str,
+    frame: str,
+    plugin: str,
+) -> CrashCategory {
+    let folded = crash_lower(all_text)
+    let exception = crash_lower(exception_class)
+    let desc = crash_lower(description)
+    if exception.contains("outofmemoryerror") || folded.contains("outofmemoryerror") {
+        return .OutOfMemoryError
+    }
+    if exception.contains("bindexception") || folded.contains("address already in use")
+        || folded.contains("failed to bind to port") || folded.contains("port is already in use") {
+        return .PortInUse
+    }
+    if exception.contains("unsupportedclassversionerror") || folded.contains("unsupportedclassversionerror") {
+        return .UnsupportedClassVersionError
+    }
+    if folded.contains("corruptedworld") || folded.contains("corrupt world")
+        || folded.contains("corrupted chunk") || folded.contains("chunk is corrupted")
+        || folded.contains("failed to read chunk") || folded.contains("chunk loading") && folded.contains("corrupt") {
+        return .CorruptedWorldChunk
+    }
+    if folded.contains("watchdog") || folded.contains("timed out")
+        || desc.contains("stopped responding") || desc.contains("server tick loop took") {
+        return .WatchdogTimeout
+    }
+    if plugin != "" || folded.contains("pluginexception") || crash_lower(frame).contains("plugin") {
+        return .PluginException
+    }
+    .Unknown
+}
+
+/// Parses the common fields from a Minecraft/Paper crash report without I/O.
+/// Input is limited to [[MAX_CRASH_REPORT_BYTES]] and CR/LF variants are normalized.
+pub fn parse_crash_report(text: str) -> CrashReportSummary {
+    let bounded = bounded_crash_text(text)
+    let normalized = bounded.replace("\r\n", "\n").replace("\r", "\n")
+    let lines = normalized.split("\n")
+    let description = first_header(lines.view_of(), "Description:")
+    let time = first_header(lines.view_of(), "Time:")
+    let minecraft_version = first_header(lines.view_of(), "Minecraft Version:")
+    let java_version = first_header(lines.view_of(), "Java Version:")
+    let jvm_flags = first_header(lines.view_of(), "JVM Flags:")
+    let (exception_class, exception_message) = first_exception(lines.view_of())
+    let top_stack_frame = first_stack_frame(lines.view_of())
+    let suspect_plugin_hint = plugin_hint(top_stack_frame)
+    let category = classify_crash(
+        normalized,
+        exception_class,
+        description,
+        top_stack_frame,
+        suspect_plugin_hint,
+    )
+    CrashReportSummary {
+        description,
+        time,
+        exception_class,
+        exception_message,
+        minecraft_version,
+        java_version,
+        jvm_flags,
+        top_stack_frame,
+        suspect_plugin_hint,
+        category,
+    }
+}
+
+/// Formats the extracted fields into a short support-friendly summary.
+pub fn format_crash_summary(summary: CrashReportSummary) -> str {
+    let category = match summary.category {
+        .OutOfMemoryError => "Out of memory",
+        .PortInUse => "Port already in use",
+        .UnsupportedClassVersionError => "Java version incompatibility",
+        .CorruptedWorldChunk => "Corrupted world or chunk",
+        .PluginException => "Plugin-related exception",
+        .WatchdogTimeout => "Server watchdog timeout",
+        .Unknown => "Unknown crash",
+    }
+    let cause = if summary.exception_class.is_empty() {
+        summary.description
+    } else if summary.exception_message.is_empty() {
+        summary.exception_class
+    } else {
+        "${summary.exception_class}: ${summary.exception_message}"
+    }
+    let out = "${category}"
+    if !cause.trim().is_empty() { out = "${out}: ${cause}" }
+    if !summary.minecraft_version.is_empty() { out = "${out} (Minecraft ${summary.minecraft_version})" }
+    if !summary.suspect_plugin_hint.is_empty() { out = "${out}; possible plugin: ${summary.suspect_plugin_hint}" }
+    out
+}
