@@ -262,6 +262,39 @@ test "IMP-30 report contains version commit OS target and redacted sections" {
     assert diag_test_valid_utf8(bounded_report)
 }
 
+test "IMP-30 diagnostics report includes redacted log analysis and crash summary" {
+    let log = "[12:00:00] [Server thread/ERROR]: java.lang.OutOfMemoryError: password=logpass token=logtoken peer=10.2.3.4 /home/alice/server\n[12:00:01] [Server thread/ERROR]: java.lang.OutOfMemoryError: password=logpass token=logtoken peer=10.2.3.4 /home/alice/server\n[12:00:02] [Server thread/WARN]: Can't keep up!"
+    let crash = "---- Minecraft Crash Report ----\nDescription: Failure at /home/alice/server peer=198.51.100.7\njava.lang.RuntimeException: password=crashpass token=crashtoken peer=198.51.100.7 at /home/alice/server\n\tat example.Server.tick(Server.java:42)\n\tMinecraft Version: 1.21.4"
+    let report = format_diagnostics_report_with_crash_report(
+        "Server",
+        "",
+        log,
+        crash,
+        123,
+    )
+
+    assert report.contains("--- Log analysis ---")
+    assert report.contains("Severity totals: info=0, warn=1, error=2, fatal=0")
+    assert report.contains("Notable issues:")
+    assert report.contains("Out of memory (matching lines: 2)")
+    assert report.contains("Watchdog or server lag warning (matching lines: 1)")
+    assert report.split("Out of memory").len() == 2
+    assert report.contains("--- Crash report summary ---")
+    assert report.contains("Unknown crash")
+    assert report.contains("1.21.4")
+    assert report.contains(REDACTED)
+    assert report.contains(REDACTED_IP)
+    assert report.contains("[redacted-path]")
+    assert !report.contains("logpass")
+    assert !report.contains("logtoken")
+    assert !report.contains("crashpass")
+    assert !report.contains("crashtoken")
+    assert !report.contains("10.2.3.4")
+    assert !report.contains("198.51.100.7")
+    assert !report.contains("/home/alice")
+    assert !format_diagnostics_report("Server", "", "", 123).contains("--- Crash report summary ---")
+}
+
 test "IMP-30 diagnostics ZIP builder writes expected entries and round-trips" {
     let report = format_diagnostics_report("Demo", "rcon.password=raw\nserver-port=25565\n", "password=rawlog\nIP 1.2.3.4\n", 99)
     let props = redact_properties("rcon.password=raw\nserver-port=25565\n")

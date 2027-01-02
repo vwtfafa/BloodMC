@@ -571,6 +571,32 @@ pub fn os_target_label() -> str {
     }
 }
 
+priv fn format_log_analysis_section(log_text: str) -> str {
+    let safe_log = redact_log_tail(log_text, MAX_DIAG_LOG_LINES)
+    let lines = safe_log.split("\n")
+    let analysis = analyze_log_lines(lines.view_of())
+    let section = "--- Log analysis ---\n"
+    section = "${section}Analysis covers the redacted log tail above.\n"
+    section = "${section}Severity totals: info=${analysis.info_count}, warn=${analysis.warn_count}, error=${analysis.error_count}, fatal=${analysis.fatal_count}\n"
+    section = "${section}Notable issues:\n"
+    if analysis.issues.is_empty() {
+        section = "${section}(none detected)\n"
+    } else {
+        for issue in analysis.issues {
+            section = "${section}- ${issue.title} (matching lines: ${issue.count}): ${issue.hint}\n"
+        }
+    }
+    redact_text(section)
+}
+
+priv fn format_crash_summary_section(crash_report_text: str) -> str {
+    if crash_report_text.trim().is_empty() { return "" }
+    let summary = parse_crash_report(crash_report_text)
+    let formatted = format_crash_summary(summary)
+    let safe_summary = redact_text(formatted)
+    "--- Crash report summary ---\n${safe_summary}\n"
+}
+
 /// Formats a clean plain-text diagnostics summary from raw inputs. The
 /// properties and log sections are redacted and bounded here; `generated_unix`
 /// is passed in so this stays pure and deterministic.
@@ -580,6 +606,25 @@ pub fn format_diagnostics_report(
     log_text: str,
     generated_unix: i64,
 ) -> str {
+    format_diagnostics_report_with_crash_report(
+        server_name,
+        properties_text,
+        log_text,
+        "",
+        generated_unix,
+    )
+}
+
+/// Formats a diagnostics report and includes a redacted crash summary when
+/// crash report text is available. The original formatter remains compatible
+/// for callers that do not have a crash report.
+pub fn format_diagnostics_report_with_crash_report(
+    server_name: str,
+    properties_text: str,
+    log_text: str,
+    crash_report_text: str,
+    generated_unix: i64,
+) -> str {
     let display_name = server_name.trim()
     let name_text = if display_name.is_empty() { "(unnamed server)" } else { display_name.clone() }
     let name_text = redact_log_line(name_text)
@@ -587,6 +632,8 @@ pub fn format_diagnostics_report(
     let props_body = if props.trim().is_empty() { "(no server.properties supplied)" } else { props }
     let log_tail = redact_log_tail(log_text, MAX_DIAG_LOG_LINES)
     let log_body = if log_tail.trim().is_empty() { "(no log supplied)" } else { log_tail }
+    let log_analysis = format_log_analysis_section(log_text)
+    let crash_summary = format_crash_summary_section(crash_report_text)
     let seq_text = match BUILD_SEQ {
         .Some(seq) => "$seq",
         .None => "not set",
@@ -603,6 +650,8 @@ pub fn format_diagnostics_report(
     report = "${report}\nRedaction note:\n${DIAGNOSTICS_REDACTION_NOTE}\n"
     report = "${report}\n--- Redacted server.properties ---\n${props_body}\n"
     report = "${report}\n--- Redacted log tail (last ${MAX_DIAG_LOG_LINES} lines, max ${MAX_DIAG_LOG_BYTES} bytes) ---\n${log_body}\n"
+    report = "${report}\n${log_analysis}"
+    if !crash_summary.is_empty() { report = "${report}\n${crash_summary}" }
     report = "${report}--- End of diagnostics report ---\n"
     bound_text(report, MAX_DIAG_REPORT_BYTES)
 }
