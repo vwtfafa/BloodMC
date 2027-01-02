@@ -83,8 +83,10 @@ test "dashboard distinguishes missing and stale backups at the seven day boundar
     assert summary.servers_needing_attention == 2
     assert summary.warning_count == 2
     assert summary.items.len() == 2
-    assert summary.items[0].kind == .NoBackupYet
-    assert summary.items[1].kind == .StaleBackup
+    assert summary.items[0].server_name == "Boundary"
+    assert summary.items[0].kind == .StaleBackup
+    assert summary.items[1].server_name == "Missing"
+    assert summary.items[1].kind == .NoBackupYet
     assert summary.items[0].target_page == .Backups
     assert summary.items[1].target_page == .Backups
 }
@@ -139,11 +141,76 @@ test "dashboard sorts critical then warning then info and counts servers once" {
     assert summary.items[4].kind == .UpdateAvailable
 }
 
+test "dashboard ordering is stable by severity then server name" {
+    let alpha = dashboard_test_server("Alpha")
+    alpha.has_paper_update = true
+    alpha.latest_backup_unix = .None
+    let zulu = dashboard_test_server("Zulu")
+    zulu.java_too_old = true
+    let beta = dashboard_test_server("Beta")
+    beta.last_exit_code = .Some(1)
+    let first = build_dashboard_summary([alpha, zulu, beta], 1_000_000)
+
+    let alpha_again = dashboard_test_server("Alpha")
+    alpha_again.has_paper_update = true
+    alpha_again.latest_backup_unix = .None
+    let zulu_again = dashboard_test_server("Zulu")
+    zulu_again.java_too_old = true
+    let beta_again = dashboard_test_server("Beta")
+    beta_again.last_exit_code = .Some(1)
+    let reversed = build_dashboard_summary([beta_again, zulu_again, alpha_again], 1_000_000)
+
+    assert first.items.len() == 4
+    assert first.items[0].server_name == "Beta"
+    assert first.items[1].server_name == "Zulu"
+    assert first.items[2].server_name == "Alpha"
+    assert first.items[3].server_name == "Alpha"
+    for i in 0..first.items.len() {
+        assert first.items[i].server_name == reversed.items[i].server_name
+        assert first.items[i].kind == reversed.items[i].kind
+    }
+}
+
+test "dashboard suppresses duplicate items and counts a named server once" {
+    let first = dashboard_test_server("Duplicate")
+    first.eula_accepted = .Some(false)
+    let second = dashboard_test_server("Duplicate")
+    second.eula_accepted = .Some(false)
+    second.has_paper_update = true
+
+    let summary = build_dashboard_summary([first, second], 1_000_000)
+    assert summary.total_servers == 2
+    assert summary.servers_needing_attention == 1
+    assert summary.critical_count == 1
+    assert summary.info_count == 1
+    assert summary.items.len() == 2
+    assert summary.items[0].kind == .EulaRequired
+    assert summary.items[1].kind == .UpdateAvailable
+}
+
+test "dashboard keeps unnamed snapshots distinct and ignores unknown state" {
+    let unnamed_a = dashboard_test_server("")
+    unnamed_a.eula_accepted = .Some(false)
+    let unnamed_b = dashboard_test_server("")
+    unnamed_b.eula_accepted = .Some(false)
+    let partial = dashboard_test_server("Partial")
+    partial.eula_accepted = .None
+    partial.last_exit_code = .None
+
+    let summary = build_dashboard_summary([unnamed_a, unnamed_b, partial], 1_000_000)
+    assert summary.total_servers == 3
+    assert summary.servers_needing_attention == 2
+    assert summary.critical_count == 2
+    assert summary.items.len() == 2
+    assert summary.items[0].server_name.is_empty()
+    assert summary.items[1].server_name.is_empty()
+}
+
 test "dashboard labels cover every attention kind" {
-    assert attention_label(.EulaRequired) == "EULA required"
-    assert attention_label(.UpdateAvailable) == "Paper update available"
-    assert attention_label(.NoBackupYet) == "No backup yet"
-    assert attention_label(.StaleBackup) == "Backup is stale"
-    assert attention_label(.ServerExitedError) == "Server exited with an error"
-    assert attention_label(.JavaTooOld) == "Java version too old"
+    assert attention_label(.EulaRequired) == "Accept EULA"
+    assert attention_label(.UpdateAvailable) == "Install Paper update"
+    assert attention_label(.NoBackupYet) == "Create first backup"
+    assert attention_label(.StaleBackup) == "Create fresh backup"
+    assert attention_label(.ServerExitedError) == "Inspect server logs"
+    assert attention_label(.JavaTooOld) == "Update Java runtime"
 }
