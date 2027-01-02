@@ -8,6 +8,40 @@ pub struct ServerProfile {
     pub directory: str
 }
 
+/// Encodes a portable bundle using the registered profile name as its name.
+/// Registry IDs, directories and runtime state are deliberately not serialized.
+pub fn export_profile_bundle(profile: ServerProfile, bundle: ProfileBundle) -> str fails { Fail } {
+    let named_bundle = ProfileBundle {
+        schema_version: bundle.schema_version,
+        name: profile.name.trim().clone(),
+        mc_version: bundle.mc_version.clone(),
+        paper_build: bundle.paper_build,
+        heap_mb: bundle.heap_mb,
+        jvm_preset: bundle.jvm_preset.clone(),
+        extra_flags: bundle.extra_flags.clone(),
+        backup_profile: ProfileBundleBackupProfile { slim: bundle.backup_profile.slim },
+        retention: bundle.retention,
+        properties: bundle.properties.clone(),
+    }
+    encode_profile_bundle(named_bundle)?
+}
+
+/// Imports portable settings and attaches only caller-owned registry metadata.
+/// The bundle JSON never supplies a registry ID, directory or runtime process ID.
+pub fn import_profile_bundle(json_str: str, id: u64, directory: str) -> (ServerProfile, ProfileBundle) fails { Fail } {
+    let cleaned_directory = directory.trim().clone()
+    if cleaned_directory.is_empty() {
+        fail failure("name and directory must not be empty")
+    }
+    let bundle = decode_profile_bundle(json_str)?
+    let name = bundle.name.trim().clone()
+    bundle.name = name.clone()
+    (
+        ServerProfile { id, name, directory: cleaned_directory },
+        bundle,
+    )
+}
+
 @derive(std.Json)
 pub struct Registry {
     pub servers: Vec<ServerProfile>

@@ -16,6 +16,72 @@ priv fn profile_registry() -> Registry {
     Registry { servers, next_id: 3 }
 }
 
+test "profile bundle export uses registry name and excludes registry and runtime metadata" {
+    let profile = ServerProfile { id: 73, name: "  Survival  ", directory: "G:/private/server-path" }
+    let bundle = ProfileBundle {
+        schema_version: PROFILE_BUNDLE_SCHEMA_VERSION,
+        name: "Stale bundle name",
+        mc_version: "1.21.4",
+        paper_build: 123,
+        heap_mb: 4096,
+        jvm_preset: "aikar",
+        extra_flags: "-XX:+UseG1GC",
+        backup_profile: ProfileBundleBackupProfile { slim: true },
+        retention: 10,
+        properties: [
+            ProfileBundleProperty { key: "motd", value: "A portable server" },
+            ProfileBundleProperty { key: "rcon.password", value: "bundle-secret" },
+        ],
+    }
+
+    let json = export_profile_bundle(profile, bundle)?
+    assert json.contains("Survival")
+    assert !json.contains("Stale bundle name")
+    assert !json.contains("G:/private/server-path")
+    assert !json.contains("bundle-secret")
+    assert !json.contains("rcon.password")
+    assert !json.contains("73")
+    assert !json.contains("pid")
+}
+
+test "profile bundle import decodes settings and applies caller registry metadata" {
+    let source = ServerProfile { id: 73, name: "Survival", directory: "G:/private/server-path" }
+    let bundle = ProfileBundle {
+        schema_version: PROFILE_BUNDLE_SCHEMA_VERSION,
+        name: "Stale bundle name",
+        mc_version: "1.21.4",
+        paper_build: 123,
+        heap_mb: 4096,
+        jvm_preset: "aikar",
+        extra_flags: "-XX:+UseG1GC",
+        backup_profile: ProfileBundleBackupProfile { slim: true },
+        retention: 10,
+        properties: [ProfileBundleProperty { key: "motd", value: "A portable server" }],
+    }
+    let json = export_profile_bundle(source, bundle)?
+    let (profile, imported) = import_profile_bundle(json, 9, "  D:/selected/server  ")?
+
+    assert profile.id == 9
+    assert profile.name == "Survival"
+    assert profile.directory == "D:/selected/server"
+    assert imported.name == profile.name
+    assert imported.mc_version == "1.21.4"
+    assert imported.paper_build == 123
+    assert imported.heap_mb == 4096
+    assert imported.jvm_preset == "aikar"
+    assert imported.extra_flags == "-XX:+UseG1GC"
+    assert imported.backup_profile.slim
+    assert imported.retention == 10
+    assert imported.properties.len() == 1
+    assert imported.properties[0].value == "A portable server"
+
+    let empty_directory = try {
+        let _ = import_profile_bundle(json, 10, "  ")?
+        false
+    } catch { Fail { msg } => msg == "name and directory must not be empty" }
+    assert empty_directory
+}
+
 test "IMP-13 registry rename trims, rejects empty names and unknown IDs" {
     let registry = profile_registry()
     rename_profile(mut registry, 1, "  Survival 2026  ")?
