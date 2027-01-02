@@ -88,11 +88,18 @@ pub fn is_backup_due(schedule: BackupSchedule, now_unix: i64) -> bool {
 
 /// Builds the scheduler view from the persisted per-server setting.
 pub fn schedule_from_setting(setting: BackupScheduleSetting) -> BackupSchedule {
+    let keep_last = if setting.keep_last == 0 {
+        10
+    } else if setting.keep_last > 1000 {
+        1000
+    } else {
+        setting.keep_last
+    }
     BackupSchedule {
         enabled: setting.enabled,
         interval: parse_schedule_interval(setting.interval.clone()),
-        keep_last: setting.keep_last,
-        last_run_unix: setting.last_run_unix,
+        keep_last,
+        last_run_unix: if setting.last_run_unix < 0 { 0 } else { setting.last_run_unix },
         skip_when_running: setting.skip_when_running,
     }
 }
