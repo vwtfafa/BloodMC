@@ -70,6 +70,25 @@ test "IMP-20 properties handle escaped separators duplicates and line endings" {
     assert validate_properties_text("motd=one\\ntwo").is_some()
 }
 
+test "template overrides update existing properties and preserve unrelated content" {
+    let .Some(template) = find_template("survival_small") else { assert false; return }
+    let original = "# keep this comment\r\nserver-port=25570\r\nmotd=My server\r\ncustom=value\r\n"
+    let .Some(updated) = apply_template_properties(original.clone(), template, 25580) else { assert false; return }
+    assert updated.starts_with("# keep this comment\r\n")
+    assert updated.contains("server-port=25580\r\n")
+    assert updated.contains("motd=My server\r\n")
+    assert updated.contains("custom=value\r\n")
+    assert (get_property(updated.clone(), "view-distance") ?? "") == "6"
+    assert (get_property(updated.clone(), "white-list") ?? "") == "true"
+    assert validate_properties_text(updated).is_none()
+}
+
+test "template overrides reject invalid templates without changing properties" {
+    let .Some(template) = find_template("survival_small") else { assert false; return }
+    template.property_overrides[1].value = "33"
+    assert apply_template_properties("# comment\nmotd=Keep\n".clone(), template, 25565).is_none()
+}
+
 test "IMP-20 property validation accepts good values and rejects bad ones" {
     assert validate_property("server-port", "25565").is_none()
     assert validate_property("server-port", "1").is_none()

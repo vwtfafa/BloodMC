@@ -427,6 +427,29 @@ pub fn apply_property_edits(text: str, fields: [PropField]) -> str {
     result
 }
 
+/// Applies a validated template to existing `.properties` text while
+/// preserving unrelated lines. The template's server port uses `base_port`.
+pub fn apply_template_properties(text: str, template: ServerTemplate, base_port: u64) -> Option<str> {
+    if render_template_properties(template.clone(), base_port).is_none() {
+        return .None
+    }
+
+    let result = text.clone()
+    let has_server_port = false
+    for property in template.property_overrides {
+        let value = property.value.clone()
+        if property.key == "server-port" {
+            value = "$base_port"
+            has_server_port = true
+        }
+        result = set_property(result.clone(), property.key.clone(), value)
+    }
+    if !has_server_port {
+        result = set_property(result.clone(), "server-port", "$base_port")
+    }
+    .Some(result)
+}
+
 /// First validation error among the editor fields, if any.
 pub fn validate_fields(fields: [PropField]) -> Option<str> {
     for field in fields {
