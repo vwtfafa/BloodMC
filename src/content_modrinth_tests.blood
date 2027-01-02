@@ -1,0 +1,63 @@
+namespace bloodmc
+
+// Pure Modrinth parsing and selection tests; these run under the VM engine.
+
+test "Modrinth file selection prefers regular jars over slim and API variants" {
+    let files = parse_json("[{\"filename\":\"mod-slim.jar\",\"primary\":true},{\"filename\":\"mod-api.jar\",\"primary\":true},{\"filename\":\"mod.jar\",\"primary\":false}]", "files")?
+    assert (choose_version_file(files, .Plugin) ?? 99) == 2
+
+    let variants = parse_json("[{\"filename\":\"mod-slim.jar\"},{\"filename\":\"mod-api.jar\",\"primary\":true}]", "files")?
+    assert (choose_version_file(variants, .Plugin) ?? 99) == 1
+
+    let excluded = parse_json("[{\"filename\":\"mod-sources.jar\"},{\"filename\":\"mod-javadoc.jar\"},{\"filename\":\"mod-dev.jar\"},{\"filename\":\"mod-tests.jar\"}]", "files")?
+    assert choose_version_file(excluded, .Plugin).is_none()
+}
+
+test "Modrinth version matching tolerates partial entries and requires compatible files" {
+    let versions = parse_json("[null,{\"version_type\":\"release\",\"game_versions\":\"1.21.4\",\"loaders\":[\"paper\"],\"files\":[{\"filename\":\"broken.txt\"}]},{\"version_type\":\"beta\",\"game_versions\":[\"1.21.4\"],\"loaders\":[\"paper\"],\"files\":[{\"filename\":\"beta.jar\"}]},{\"version_type\":\"release\",\"game_versions\":[\"1.21.4\",null],\"loaders\":[\"paper\"],\"files\":[null,{\"filename\":\"release.jar\"}]}]", "versions")?
+    assert (find_compatible_version(versions, .Some("1.21.4"), .Some("paper"), .Plugin) ?? 99) == 3
+    assert find_compatible_version(parse_json("{\"not\":\"an array\"}", "versions")?, .Some("1.21.4"), .Some("paper"), .Plugin).is_none()
+}
+
+test "Modrinth update checks compare timestamps and versions without downgrading" {
+    // The candidate timestamp is later in UTC despite the different offset.
+    assert is_newer_release(
+        .Some("2026-01-01T10:00:00+02:00"), .Some("1.0.0"),
+        .Some("2026-01-01T09:00:00Z"), "1.1.0",
+    )
+    assert !is_newer_release(
+        .Some("2026-01-01T00:00:00Z"), .Some("2.0.0"),
+        .Some("2026-02-01T00:00:00Z"), "1.9.9",
+    )
+    assert is_newer_release(.None, .Some("1.9.9"), .None, "1.10.0")
+    assert !is_newer_release(.None, .Some("2.0.0"), .None, "1.99.0")
+    assert compare_versions("1.10.0", "1.9.9") == Ordering.Greater
+    assert compare_versions("2.0.0", "2.0.0-rc1") == Ordering.Greater
+
+    assert !candidate_is_update(
+        "lower", .Some("2026-02-01T00:00:00Z"), "1.9.0",
+        "installed", .Some("2026-01-01T00:00:00Z"), .Some("2.0.0"),
+    )
+    assert candidate_is_update(
+        "higher", .Some("2026-02-01T00:00:00Z"), "2.1.0",
+        "installed", .Some("2026-01-01T00:00:00Z"), .Some("2.0.0"),
+    )
+}
+
+test "Modrinth malformed search responses fail clearly and partial hits are skipped" {
+    assert try {
+        let _ = parse_search("{", .Plugin)?
+        false
+    } catch { Fail { .. } => true }
+    assert try {
+        let _ = parse_search("{\"hits\":\"invalid\"}", .Plugin)?
+        false
+    } catch { Fail { .. } => true }
+
+    let results = parse_search("{\"hits\":[null,{\"all_project_types\":[\"plugin\"],\"project_id\":\"ok\",\"slug\":\"valid\"},{\"all_project_types\":[\"plugin\"],\"slug\":\"missing-id\"},{\"all_project_types\":\"plugin\",\"project_id\":\"bad\",\"slug\":\"bad\"}]}", .Plugin)?
+    assert results.len() == 1
+    assert results[0].id == "ok"
+
+    let malformed_versions = parse_json("[null,{\"version_type\":\"release\",\"game_versions\":[\"1.21.4\"],\"loaders\":[\"paper\"],\"files\":\"invalid\"}]", "versions")?
+    assert find_compatible_version(malformed_versions, .Some("1.21.4"), .Some("paper"), .Plugin).is_none()
+}
