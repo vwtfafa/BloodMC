@@ -68,6 +68,12 @@ pub fn java_executable(java_home: str) -> str {
 // IMP-11: startup diagnosis and port preflight
 // ---------------------------------------------------------------------------
 
+/// Pure lifecycle-facing pre-launch report from caller-supplied server facts.
+/// File, Java, and port probing stay with the caller; this only evaluates them.
+pub fn prelaunch_report(input: PreflightInput) -> PreflightReport {
+    preflight(input)
+}
+
 @derive(Copy, Eq)
 pub enum StartupKind {
     JavaTooOld
