@@ -20,6 +20,11 @@ pub struct JarInfo {
     pub build: Option<u64>
 }
 
+pub struct ServerWorldInspection {
+    pub worlds: Vec<str>
+    pub datapack_folders: Vec<str>
+}
+
 /// Bounds for whole-JAR reads used only to inspect metadata (manifest/YAML).
 /// Realistic Paper server JARs are ~55-120 MiB; big plugins can reach ~80 MiB.
 pub const MAX_SERVER_JAR_METADATA_BYTES: u64 = 256 * 1024 * 1024
@@ -183,6 +188,43 @@ pub fn merge_world_options(configured_level: Option<str>, folders: [str]) -> Vec
     out
 }
 
+/// Inspects discovered root-level world folders and the configured world's
+/// datapack folder without touching the filesystem.
+pub fn inspect_server_worlds(
+    configured_level: Option<str>,
+    folders: [str],
+    relative_paths: Vec<str>,
+) -> ServerWorldInspection {
+    let safe_configured_level: Option<str> = match configured_level.clone() {
+        .Some(name) => {
+            let category = classify_world_path("${name}/level.dat", name.clone())
+            if category == .Other { .None } else { .Some(name.clone()) }
+        }
+        .None => .None,
+    }
+
+    let world_folders: Vec<str> = []
+    for folder in folders {
+        let level = match safe_configured_level.clone() {
+            .Some(name) => name.clone(),
+            .None => folder.clone(),
+        }
+        let category = classify_world_path("${folder}/level.dat", level)
+        if category != .Nether && category != .End {
+            world_folders.push(folder.clone())
+        }
+    }
+
+    let datapack_folders: Vec<str> = match safe_configured_level.clone() {
+        .Some(safe_name) => safe_datapack_folder_candidates(relative_paths, safe_name),
+        .None => [],
+    }
+    ServerWorldInspection {
+        worlds: merge_world_options(safe_configured_level, world_folders.view_of()),
+        datapack_folders,
+    }
+}
+
 pub fn eula_is_accepted(text: str) -> bool {
     for raw in text.lines() {
         let line = raw.trim()
@@ -333,16 +375,27 @@ pub fn scan_server(directory: str) -> ServerMetadata needs { std.sys.Fs } fails 
         .None => .None,
     }
     let world_folders: Vec<str> = []
+    let world_paths: Vec<str> = []
     for name in names {
         let folder = std.path.join(root, name)
-        if is_dir(folder) && is_file(std.path.join(folder, "level.dat")) {
-            world_folders.push(name.clone())
+        if is_dir(folder) {
+            if is_file(std.path.join(folder, "level.dat")) {
+                world_folders.push(name.clone())
+            }
+            if is_dir(std.path.join(folder, "datapacks")) {
+                world_paths.push("${name}/datapacks")
+            }
         }
     }
     world_folders.sort()
     // Keep level-name first instead of letting the alphabetical folder sort
     // hide the authoritative world used for datapack installation (M-8).
-    let worlds = merge_world_options(configured_level, world_folders.view_of())
+    let world_inspection = inspect_server_worlds(
+        configured_level.clone(),
+        world_folders.view_of(),
+        world_paths,
+    )
+    let worlds = world_inspection.worlds
 
     let jar = match jar_name {
         .Some(name) => detect_jar_contents(std.path.join(root, name), name)
