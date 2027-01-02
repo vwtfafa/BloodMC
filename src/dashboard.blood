@@ -35,6 +35,16 @@ pub struct DashboardServerSnapshot {
     pub latest_backup_unix: Option<i64>
 }
 
+@derive(Copy, Eq)
+pub struct DashboardHealthSignals {
+    pub outdated_plugin_count: u64
+    pub online_mode: bool
+    pub behind_proxy: bool
+    pub recent_crash_count: u64
+    pub port_conflict: bool
+    pub memory_warning: bool
+}
+
 pub struct DashboardSummary {
     pub total_servers: u64
     pub running_servers: u64
@@ -46,6 +56,51 @@ pub struct DashboardSummary {
 }
 
 pub const STALE_BACKUP_SECONDS: i64 = 7 * 24 * 60 * 60
+
+/// Evaluates health using dashboard state plus health signals not present in its snapshot.
+pub fn evaluate_dashboard_health(
+    server: DashboardServerSnapshot,
+    now_unix: i64,
+    signals: DashboardHealthSignals,
+) -> HealthReport {
+    let has_backup = false
+    let backup_age_hours: u64 = 0
+    match server.latest_backup_unix {
+        .Some(backup_unix) => {
+            has_backup = true
+            if backup_unix <= now_unix {
+                backup_age_hours = ((now_unix - backup_unix) / 3600).to_u64()
+            }
+        }
+        .None => {}
+    }
+
+    let eula_accepted = match server.eula_accepted {
+        .Some(true) => true
+        _ => false
+    }
+
+    evaluate_health(HealthInput {
+        eula_accepted,
+        java_compatible: !server.java_too_old,
+        has_recent_backup: has_backup,
+        backup_age_hours,
+        outdated_plugin_count: signals.outdated_plugin_count,
+        online_mode: signals.online_mode,
+        behind_proxy: signals.behind_proxy,
+        recent_crash_count: signals.recent_crash_count,
+        port_conflict: signals.port_conflict,
+        memory_warning: signals.memory_warning,
+    })
+}
+
+/// Returns the recommended Java major for a Minecraft version, or 0 if it is unknown.
+pub fn dashboard_recommended_java_major(version: str) -> u64 {
+    match mc_version.parse_mc_version(version) {
+        .Some(parsed) => mc_version.recommended_java_major(parsed)
+        .None => 0
+    }
+}
 
 priv struct RankedAttentionItem {
     item: AttentionItem

@@ -12,6 +12,83 @@ priv fn dashboard_test_server(name: str) -> DashboardServerSnapshot {
     }
 }
 
+priv fn dashboard_test_health_signals() -> DashboardHealthSignals {
+    DashboardHealthSignals {
+        outdated_plugin_count: 0,
+        online_mode: true,
+        behind_proxy: false,
+        recent_crash_count: 0,
+        port_conflict: false,
+        memory_warning: false,
+    }
+}
+
+test "dashboard health summary derives EULA, Java, and backup status" {
+    let now_unix = 1_000_000
+    let healthy = evaluate_dashboard_health(
+        dashboard_test_server("Healthy"),
+        now_unix,
+        dashboard_test_health_signals(),
+    )
+    assert healthy.score == 100
+    assert healthy.grade == HealthGrade.Healthy
+    assert healthy.checks.is_empty()
+
+    let server = dashboard_test_server("Needs attention")
+    server.java_too_old = true
+    server.latest_backup_unix = .Some(now_unix - 48 * 60 * 60)
+    let report = evaluate_dashboard_health(server, now_unix, dashboard_test_health_signals())
+    assert report.score == 55
+    assert report.grade == HealthGrade.Attention
+    assert report.checks.len() == 2
+    assert report.checks[0].title == "Incompatible Java runtime"
+    assert report.checks[1].title == "Backup is getting stale"
+
+    let unknown_eula = dashboard_test_server("Unknown EULA")
+    unknown_eula.eula_accepted = .None
+    let eula_report = evaluate_dashboard_health(
+        unknown_eula,
+        now_unix,
+        dashboard_test_health_signals(),
+    )
+    assert eula_report.score == 0
+    assert eula_report.checks.len() == 1
+    assert eula_report.checks[0].title == "EULA not accepted"
+}
+
+test "dashboard health summary reports a missing backup and ignores future backup age" {
+    let now_unix = 1_000_000
+    let missing = dashboard_test_server("Missing backup")
+    missing.latest_backup_unix = .None
+    let missing_report = evaluate_dashboard_health(
+        missing,
+        now_unix,
+        dashboard_test_health_signals(),
+    )
+    assert missing_report.score == 75
+    assert missing_report.checks.len() == 1
+    assert missing_report.checks[0].title == "No recent backup"
+
+    let future = dashboard_test_server("Future backup")
+    future.latest_backup_unix = .Some(now_unix + 3600)
+    let future_report = evaluate_dashboard_health(
+        future,
+        now_unix,
+        dashboard_test_health_signals(),
+    )
+    assert future_report.score == 100
+    assert future_report.checks.is_empty()
+}
+
+test "dashboard maps Minecraft versions to recommended Java majors" {
+    assert dashboard_recommended_java_major("1.11.2") == 8
+    assert dashboard_recommended_java_major("1.17") == 16
+    assert dashboard_recommended_java_major("1.20.4") == 17
+    assert dashboard_recommended_java_major("1.20.5") == 21
+    assert dashboard_recommended_java_major("26.4.1") == 25
+    assert dashboard_recommended_java_major("unknown") == 0
+}
+
 test "dashboard summary handles an empty server list" {
     let summary = build_dashboard_summary([], 1_000_000)
     assert summary.total_servers == 0
