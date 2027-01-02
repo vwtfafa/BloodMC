@@ -1,0 +1,147 @@
+namespace bloodmc
+
+pub const PREFLIGHT_MIN_XMX_MB: u64 = 512
+
+@derive(Copy, Eq)
+pub enum PreflightSeverity {
+    Ok
+    Warn
+    Block
+}
+
+pub struct PreflightInput {
+    pub eula_accepted: bool
+    pub server_jar_exists: bool
+    pub server_jar_size_bytes: u64
+    pub java_available: bool
+    pub java_major_version: u64
+    pub required_java_major_version: u64
+    pub server_port: i64
+    pub server_port_in_use: bool
+    pub configured_xmx_mb: Option<u64>
+    pub host_ram_mb: Option<u64>
+    pub online_mode: bool
+    pub proxy_hint: bool
+}
+
+pub struct PreflightCheck {
+    pub id: str
+    pub severity: PreflightSeverity
+    pub message: str
+}
+
+pub struct PreflightReport {
+    pub severity: PreflightSeverity
+    pub checks: Vec<PreflightCheck>
+}
+
+/// Evaluates caller-supplied launch facts without accessing the host or server files.
+pub fn preflight(input: PreflightInput) -> PreflightReport {
+    let checks: Vec<PreflightCheck> = []
+
+    if !input.eula_accepted {
+        checks.push(PreflightCheck {
+            id: "eula-not-accepted"
+            severity: .Block
+            message: "Accept the EULA before launching the server."
+        })
+    }
+
+    if !input.server_jar_exists || input.server_jar_size_bytes == 0 {
+        checks.push(PreflightCheck {
+            id: "server-jar-missing"
+            severity: .Block
+            message: "The server JAR is missing or empty."
+        })
+    }
+
+    if !input.java_available {
+        checks.push(PreflightCheck {
+            id: "java-missing"
+            severity: .Block
+            message: "Java is not available."
+        })
+    } else if input.java_major_version < input.required_java_major_version {
+        checks.push(PreflightCheck {
+            id: "java-too-old"
+            severity: .Block
+            message: "The installed Java major version is below the required version."
+        })
+    }
+
+    if input.server_port < 1 || input.server_port > 65_535 {
+        checks.push(PreflightCheck {
+            id: "server-port-invalid"
+            severity: .Block
+            message: "The server port must be between 1 and 65535."
+        })
+    } else if input.server_port_in_use {
+        checks.push(PreflightCheck {
+            id: "server-port-in-use"
+            severity: .Warn
+            message: "The server port is already in use; launching may fail to bind it."
+        })
+    }
+
+    if input.configured_xmx_mb is .Some(xmx_mb) {
+        if xmx_mb < PREFLIGHT_MIN_XMX_MB {
+            checks.push(PreflightCheck {
+                id: "xmx-below-minimum"
+                severity: .Warn
+                message: "Configured -Xmx is below 512 MB."
+            })
+        }
+
+        if input.host_ram_mb is .Some(host_ram_mb) {
+            let recommended_limit_mb = host_ram_mb / 4 * 3
+            if xmx_mb > recommended_limit_mb {
+                checks.push(PreflightCheck {
+                    id: "xmx-exceeds-recommended-ram"
+                    severity: .Warn
+                    message: "Configured -Xmx exceeds 75% of host RAM."
+                })
+            }
+        }
+    }
+
+    if !input.online_mode && !input.proxy_hint {
+        checks.push(PreflightCheck {
+            id: "offline-mode-without-proxy"
+            severity: .Warn
+            message: "online-mode=false without a proxy hint allows unauthenticated players."
+        })
+    }
+
+    let severity: PreflightSeverity = .Ok
+    for check in checks {
+        if check.severity == .Block {
+            severity = .Block
+        } else if check.severity == .Warn && severity != .Block {
+            severity = .Warn
+        }
+    }
+
+    PreflightReport { severity: severity, checks: checks }
+}
+
+/// Returns false when any preflight finding blocks launch.
+pub fn preflight_can_launch(report: PreflightReport) -> bool {
+    report.severity != .Block
+}
+
+/// Formats an overall status followed by each actionable finding.
+pub fn format_preflight_summary(report: PreflightReport) -> str {
+    let label = match report.severity {
+        .Ok => "OK",
+        .Warn => "WARN",
+        .Block => "BLOCK",
+    }
+    let lines: Vec<str> = []
+    lines.push("Preflight: ${label}")
+    if report.checks.is_empty() { return lines[0].clone() }
+
+    for check in report.checks {
+        lines.push("- ${check.id}: ${check.message}")
+    }
+    std.text.join(lines, "\n")
+}

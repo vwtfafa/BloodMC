@@ -1,0 +1,128 @@
+namespace bloodmc
+
+fn clean_preflight_input() -> PreflightInput {
+    PreflightInput {
+        eula_accepted: true,
+        server_jar_exists: true,
+        server_jar_size_bytes: 1,
+        java_available: true,
+        java_major_version: 21,
+        required_java_major_version: 17,
+        server_port: 25565,
+        server_port_in_use: false,
+        configured_xmx_mb: .Some(2_048),
+        host_ram_mb: .Some(8_192),
+        online_mode: true,
+        proxy_hint: false,
+    }
+}
+
+test "preflight reports OK and permits launch when all supplied facts are valid" {
+    let report = preflight(clean_preflight_input())
+    assert report.severity == .Ok
+    assert report.checks.is_empty()
+    assert preflight_can_launch(report)
+    assert format_preflight_summary(report) == "Preflight: OK"
+}
+
+test "preflight blocks EULA, missing or empty JAR, and missing or outdated Java" {
+    let no_eula = preflight(PreflightInput {
+        eula_accepted: false,
+        server_jar_exists: true,
+        server_jar_size_bytes: 1,
+        java_available: true,
+        java_major_version: 21,
+        required_java_major_version: 17,
+        server_port: 25565,
+        server_port_in_use: false,
+        configured_xmx_mb: .None,
+        host_ram_mb: .None,
+        online_mode: true,
+        proxy_hint: false,
+    })
+    assert no_eula.severity == .Block
+    assert no_eula.checks[0].id == "eula-not-accepted"
+    assert !preflight_can_launch(no_eula)
+
+    let empty_jar_input = clean_preflight_input()
+    empty_jar_input.server_jar_size_bytes = 0
+    let empty_jar = preflight(empty_jar_input)
+    assert empty_jar.severity == .Block
+    assert empty_jar.checks[0].id == "server-jar-missing"
+
+    let missing_jar_input = clean_preflight_input()
+    missing_jar_input.server_jar_exists = false
+    assert preflight(missing_jar_input).checks[0].id == "server-jar-missing"
+
+    let missing_java_input = clean_preflight_input()
+    missing_java_input.java_available = false
+    let missing_java = preflight(missing_java_input)
+    assert missing_java.severity == .Block
+    assert missing_java.checks[0].id == "java-missing"
+
+    let old_java_input = clean_preflight_input()
+    old_java_input.java_major_version = 16
+    let old_java = preflight(old_java_input)
+    assert old_java.severity == .Block
+    assert old_java.checks[0].id == "java-too-old"
+}
+
+test "preflight blocks invalid ports and warns when the valid port is in use" {
+    let invalid_input = clean_preflight_input()
+    invalid_input.server_port = 0
+    let invalid = preflight(invalid_input)
+    assert invalid.severity == .Block
+    assert invalid.checks[0].id == "server-port-invalid"
+    assert !preflight_can_launch(invalid)
+
+    let occupied_input = clean_preflight_input()
+    occupied_input.server_port_in_use = true
+    let occupied = preflight(occupied_input)
+    assert occupied.severity == .Warn
+    assert occupied.checks[0].id == "server-port-in-use"
+    assert preflight_can_launch(occupied)
+}
+
+test "preflight warns for low or host-RAM-heavy Xmx values" {
+    let low_input = clean_preflight_input()
+    low_input.configured_xmx_mb = .Some(511)
+    let low = preflight(low_input)
+    assert low.severity == .Warn
+    assert low.checks.len() == 1
+    assert low.checks[0].id == "xmx-below-minimum"
+
+    let high_input = clean_preflight_input()
+    high_input.configured_xmx_mb = .Some(6_145)
+    let high = preflight(high_input)
+    assert high.severity == .Warn
+    assert high.checks.len() == 1
+    assert high.checks[0].id == "xmx-exceeds-recommended-ram"
+}
+
+test "preflight warns for offline mode without a proxy hint" {
+    let offline_input = clean_preflight_input()
+    offline_input.online_mode = false
+    let offline = preflight(offline_input)
+    assert offline.severity == .Warn
+    assert offline.checks[0].id == "offline-mode-without-proxy"
+    assert format_preflight_summary(offline).contains("Preflight: WARN")
+
+    offline_input.proxy_hint = true
+    assert preflight(offline_input).severity == .Ok
+}
+
+test "preflight preserves multiple findings and block severity takes precedence" {
+    let input = clean_preflight_input()
+    input.eula_accepted = false
+    input.configured_xmx_mb = .Some(256)
+    input.online_mode = false
+    let report = preflight(input)
+    assert report.severity == .Block
+    assert report.checks.len() == 3
+    assert !preflight_can_launch(report)
+    let summary = format_preflight_summary(report)
+    assert summary.contains("Preflight: BLOCK")
+    assert summary.contains("eula-not-accepted")
+    assert summary.contains("xmx-below-minimum")
+    assert summary.contains("offline-mode-without-proxy")
+}
