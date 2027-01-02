@@ -1,0 +1,145 @@
+namespace bloodmc
+
+pub const RCON_MAX_PACKET_BYTES: u64 = 4096
+pub const RCON_MIN_PACKET_BYTES: u64 = 10
+
+@derive(Copy, Eq)
+pub enum RconPacketType {
+    Auth
+    AuthResponse
+    ExecCommand
+    ResponseValue
+}
+
+pub struct RconPacket {
+    pub request_id: i32
+    pub packet_type: RconPacketType
+    pub body: str
+}
+
+@derive(Copy, Eq)
+pub enum RconMalformedReason {
+    NegativeLength
+    PacketTooShort
+    TrailingBytes
+    MissingTerminator
+    UnknownPacketType
+    InvalidUtf8
+}
+
+@derive(Copy, Eq)
+pub enum RconError {
+    Truncated { expected_bytes: u64, actual_bytes: u64 }
+    Oversized { packet_bytes: u64, max_packet_bytes: u64 }
+    Malformed { reason: RconMalformedReason }
+}
+
+pub fn RconPacketType.wire_id(packet_type: RconPacketType) -> i32 {
+    match packet_type {
+        .Auth => 3,
+        .AuthResponse => 2,
+        .ExecCommand => 2,
+        .ResponseValue => 0,
+    }
+}
+
+fn append_i32_le(mut out: std.bytes.Bytes, value: i32) {
+    let value64 = value.to_i64()
+    out.push_byte((value64 & 255).to_u8())
+    out.push_byte(((value64 >> 8) & 255).to_u8())
+    out.push_byte(((value64 >> 16) & 255).to_u8())
+    out.push_byte(((value64 >> 24) & 255).to_u8())
+}
+
+fn read_i32_le(bytes: [u8], offset: u64) -> i32 {
+    let raw = bytes[offset].to_i64()
+        | (bytes[offset + 1].to_i64() << 8)
+        | (bytes[offset + 2].to_i64() << 16)
+        | (bytes[offset + 3].to_i64() << 24)
+    if raw >= 2_147_483_648 { (raw - 4_294_967_296).to_i32() } else { raw.to_i32() }
+}
+
+/// Encodes a packet using the Source RCON client packet-size cap.
+pub fn encode_packet(packet: RconPacket) -> Result<Vec<u8>, RconError> {
+    encode_packet_with_limit(packet, RCON_MAX_PACKET_BYTES)
+}
+
+/// Encodes a packet, where the cap applies to the size field and excludes its
+/// own four bytes, as required by the Source RCON framing format.
+pub fn encode_packet_with_limit(packet: RconPacket, max_packet_bytes: u64) -> Result<Vec<u8>, RconError> {
+    let body_bytes: [u8] = packet.body
+    let packet_bytes = RCON_MIN_PACKET_BYTES + body_bytes.len()
+    if packet_bytes > max_packet_bytes {
+        return .Err(RconError.Oversized {
+            packet_bytes,
+            max_packet_bytes,
+        })
+    }
+
+    let out = std.bytes.Bytes.with_capacity(packet_bytes + 4)
+    append_i32_le(mut out, packet_bytes.to_i32())
+    append_i32_le(mut out, packet.request_id)
+    append_i32_le(mut out, packet.packet_type.wire_id())
+    out.push_bytes(body_bytes)
+    out.push_byte(0)
+    out.push_byte(0)
+    .Ok(std.bytes.Bytes.into_vec(out))
+}
+
+/// Decodes one complete packet using the Source RCON client packet-size cap.
+pub fn decode_packet(frame: [u8]) -> Result<RconPacket, RconError> {
+    decode_packet_with_limit(frame, RCON_MAX_PACKET_BYTES)
+}
+
+/// Decodes one complete packet, with a configurable cap on the size field.
+/// Wire type 2 is inherently ambiguous; it is decoded as AuthResponse, while
+/// callers may encode either AuthResponse or ExecCommand as type 2.
+pub fn decode_packet_with_limit(frame: [u8], max_packet_bytes: u64) -> Result<RconPacket, RconError> {
+    if frame.len() < 4 {
+        return .Err(RconError.Truncated { expected_bytes: 4, actual_bytes: frame.len() })
+    }
+
+    let packet_bytes_signed = read_i32_le(frame, 0)
+    if packet_bytes_signed < 0 {
+        return .Err(RconError.Malformed { reason: .NegativeLength })
+    }
+    let packet_bytes = packet_bytes_signed.to_u64()
+    if packet_bytes < RCON_MIN_PACKET_BYTES {
+        return .Err(RconError.Malformed { reason: .PacketTooShort })
+    }
+    if packet_bytes > max_packet_bytes {
+        return .Err(RconError.Oversized { packet_bytes, max_packet_bytes })
+    }
+
+    let expected_bytes = packet_bytes + 4
+    if frame.len() < expected_bytes {
+        return .Err(RconError.Truncated { expected_bytes, actual_bytes: frame.len() })
+    }
+    if frame.len() > expected_bytes {
+        return .Err(RconError.Malformed { reason: .TrailingBytes })
+    }
+
+    let terminator = expected_bytes - 2
+    if frame[terminator] != 0 || frame[terminator + 1] != 0 {
+        return .Err(RconError.Malformed { reason: .MissingTerminator })
+    }
+
+    let packet_type = match read_i32_le(frame, 8) {
+        3 => RconPacketType.Auth,
+        2 => RconPacketType.AuthResponse,
+        0 => RconPacketType.ResponseValue,
+        _ => return .Err(RconError.Malformed { reason: .UnknownPacketType }),
+    }
+    let body_end = expected_bytes - 2
+    let body_bytes = frame[12..body_end].to_vec()
+    let body = try {
+        std.text.from_utf8(body_bytes)?
+    } catch {
+        std.Malformed { .. } => return .Err(RconError.Malformed { reason: .InvalidUtf8 })
+    }
+    .Ok(RconPacket {
+        request_id: read_i32_le(frame, 4),
+        packet_type,
+        body,
+    })
+}
