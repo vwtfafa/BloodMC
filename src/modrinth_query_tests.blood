@@ -1,0 +1,50 @@
+namespace bloodmc
+
+test "modrinth_query percent encoding follows RFC 3986 byte rules" {
+    assert modrinth_percent_encode("hello world") == "hello%20world"
+    assert modrinth_percent_encode("a+b&c/d?") == "a%2Bb%26c%2Fd%3F"
+    assert modrinth_percent_encode("~._-AZaz09") == "~._-AZaz09"
+    assert modrinth_percent_encode("café") == "caf%C3%A9"
+}
+
+test "modrinth_query facets include only selected filters and escape JSON values" {
+    let query = ModrinthQuery {
+        text: "",
+        project_type: "mod",
+        mc_version: "1.21.4",
+        loader: "fabric",
+        sort_index: "relevance",
+        limit: 20,
+        offset: 0,
+    }
+    assert build_modrinth_facets(query) == "[[\"project_type:mod\"],[\"versions:1.21.4\"],[\"categories:fabric\"]]"
+
+    let sparse = ModrinthQuery {
+        text: "",
+        project_type: "",
+        mc_version: "",
+        loader: "paper\"]",
+        sort_index: "",
+        limit: 20,
+        offset: 0,
+    }
+    assert modrinth_percent_encode(build_modrinth_facets(sparse)) == "%5B%5B%22categories%3Apaper%5C%22%5D%22%5D%5D"
+}
+
+test "modrinth_query search URL encodes parameters and safely clamps page size" {
+    let query = ModrinthQuery {
+        text: "paper plugin",
+        project_type: "plugin",
+        mc_version: "1.21.4",
+        loader: "paper",
+        sort_index: "downloads",
+        limit: 500,
+        offset: 20,
+    }
+    assert build_modrinth_search_url(query) == "https://api.modrinth.com/v2/search?query=paper%20plugin&facets=%5B%5B%22project_type%3Aplugin%22%5D%2C%5B%22versions%3A1.21.4%22%5D%2C%5B%22categories%3Apaper%22%5D%5D&index=downloads&limit=50&offset=20"
+
+    assert clamp_modrinth_limit(0) == 1
+    assert clamp_modrinth_limit(1) == 1
+    assert clamp_modrinth_limit(50) == 50
+    assert clamp_modrinth_limit(51) == 50
+}

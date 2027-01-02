@@ -1,0 +1,70 @@
+namespace bloodmc
+
+pub struct ModrinthQuery {
+    pub text: str
+    pub project_type: str
+    pub mc_version: str
+    pub loader: str
+    pub sort_index: str
+    pub limit: u64
+    pub offset: u64
+}
+
+pub fn clamp_modrinth_limit(limit: u64) -> u64 {
+    if limit < 1 { return 1 }
+    if limit > 50 { return 50 }
+    limit
+}
+
+/// Percent-encodes UTF-8 bytes while retaining RFC 3986 unreserved characters.
+pub fn modrinth_percent_encode(text: str) -> str {
+    let encoded: str = ""
+    let hex = "0123456789ABCDEF"
+    for i in 0..text.len() {
+        let byte = text.byte(i).to_u64()
+        let unreserved = (byte >= 48 && byte <= 57)
+            || (byte >= 65 && byte <= 90)
+            || (byte >= 97 && byte <= 122)
+            || byte == 45 || byte == 46 || byte == 95 || byte == 126
+        if unreserved {
+            encoded = "${encoded}${text[i..(i + 1)]}"
+        } else {
+            let high = byte / 16
+            let low = byte % 16
+            encoded = "${encoded}%${hex[high..(high + 1)]}${hex[low..(low + 1)]}"
+        }
+    }
+    encoded
+}
+
+priv fn json_string(text: str) -> str {
+    std.json.encode<std.json.Value>(std.json.Value.Str { value: text.clone() })
+}
+
+/// Creates Modrinth's nested facet array from the selected query filters.
+pub fn build_modrinth_facets(q: ModrinthQuery) -> str {
+    let groups: Vec<str> = []
+    if !q.project_type.trim().is_empty() {
+        groups.push("[${json_string("project_type:${q.project_type}")}]")
+    }
+    if !q.mc_version.trim().is_empty() {
+        groups.push("[${json_string("versions:${q.mc_version}")}]")
+    }
+    if !q.loader.trim().is_empty() {
+        groups.push("[${json_string("categories:${q.loader}")}]")
+    }
+
+    let facets: str = "["
+    for i in 0..groups.len() {
+        if i > 0 { facets = "${facets}," }
+        facets = "${facets}${groups[i]}"
+    }
+    "${facets}]"
+}
+
+/// Builds a deterministic Modrinth v2 search URL without performing network I/O.
+pub fn build_modrinth_search_url(q: ModrinthQuery) -> str {
+    let facets = modrinth_percent_encode(build_modrinth_facets(q))
+    let limit = clamp_modrinth_limit(q.limit)
+    "https://api.modrinth.com/v2/search?query=${modrinth_percent_encode(q.text)}&facets=$facets&index=${modrinth_percent_encode(q.sort_index)}&limit=$limit&offset=${q.offset}"
+}
