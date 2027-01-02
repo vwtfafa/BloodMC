@@ -1,0 +1,162 @@
+namespace bloodmc
+
+pub const ALERT_FEED_CAPACITY: u64 = 100
+
+@derive(Copy, Eq)
+pub enum AlertSeverity {
+    Info
+    Warn
+    Error
+    Critical
+}
+
+pub struct Alert {
+    pub server_id: u64
+    pub code: str
+    pub severity: AlertSeverity
+    pub message: str
+    pub timestamp_unix: i64
+    pub occurrence_count: u64
+    pub dismissed: bool
+}
+
+pub struct AlertFeed {
+    pub alerts: Vec<Alert>
+}
+
+pub fn new_alert_feed() -> AlertFeed {
+    AlertFeed { alerts: [] }
+}
+
+priv fn alert_severity_rank(severity: AlertSeverity) -> u8 {
+    match severity {
+        .Info => 0
+        .Warn => 1
+        .Error => 2
+        .Critical => 3
+    }
+}
+
+priv fn alert_eviction_index(alerts: Vec<Alert>) -> u64 {
+    let dismissed_index: Option<u64> = .None
+    for i in 0..alerts.len() {
+        if alerts[i].dismissed {
+            match dismissed_index {
+                .None => dismissed_index = .Some(i)
+                .Some(best) => {
+                    if alerts[i].timestamp_unix < alerts[best].timestamp_unix {
+                        dismissed_index = .Some(i)
+                    }
+                }
+            }
+        }
+    }
+    match dismissed_index {
+        .Some(index) => index,
+        .None => {
+            let best: u64 = 0
+            for i in 1..alerts.len() {
+                let rank = alert_severity_rank(alerts[i].severity)
+                let best_rank = alert_severity_rank(alerts[best].severity)
+                if rank < best_rank
+                    || (rank == best_rank && alerts[i].timestamp_unix < alerts[best].timestamp_unix) {
+                    best = i
+                }
+            }
+            best
+        }
+    }
+}
+
+/// Adds an alert, coalescing an active alert with the same server and code.
+/// A full feed first evicts its oldest dismissed alert; otherwise it evicts
+/// the lowest-severity alert, breaking ties by age and then insertion order.
+pub fn push_alert(feed: AlertFeed, alert: Alert) -> AlertFeed {
+    let alerts = feed.alerts.clone()
+    let duplicate: Option<u64> = .None
+    for i in 0..alerts.len() {
+        if !alerts[i].dismissed
+            && alerts[i].server_id == alert.server_id
+            && alerts[i].code == alert.code {
+            duplicate = .Some(i)
+            break
+        }
+    }
+    match duplicate {
+        .Some(i) => {
+            alerts[i].occurrence_count += 1
+            alerts[i].timestamp_unix = alert.timestamp_unix
+            alerts[i].severity = alert.severity
+            alerts[i].message = alert.message.clone()
+            return AlertFeed { alerts: alerts }
+        }
+        .None => {}
+    }
+
+    while alerts.len() >= ALERT_FEED_CAPACITY {
+        let evict = alert_eviction_index(alerts.clone())
+        let kept: Vec<Alert> = []
+        for i in 0..alerts.len() {
+            if i != evict { kept.push(alerts[i].clone()) }
+        }
+        alerts = kept
+    }
+
+    alerts.push(Alert {
+        server_id: alert.server_id,
+        code: alert.code.clone(),
+        severity: alert.severity,
+        message: alert.message.clone(),
+        timestamp_unix: alert.timestamp_unix,
+        occurrence_count: if alert.occurrence_count == 0 { 1 } else { alert.occurrence_count },
+        dismissed: alert.dismissed,
+    })
+    AlertFeed { alerts: alerts }
+}
+
+/// Marks the active alert identified by its server and code as dismissed.
+pub fn dismiss_alert(feed: AlertFeed, server_id: u64, code: str) -> AlertFeed {
+    let alerts = feed.alerts.clone()
+    let found: Option<u64> = .None
+    for i in 0..alerts.len() {
+        if !alerts[i].dismissed && alerts[i].server_id == server_id && alerts[i].code == code {
+            found = .Some(i)
+            break
+        }
+    }
+    match found {
+        .Some(i) => alerts[i].dismissed = true,
+        .None => {}
+    }
+    AlertFeed { alerts: alerts }
+}
+
+pub fn unread_count(feed: AlertFeed) -> u64 {
+    let count: u64 = 0
+    for alert in feed.alerts {
+        if !alert.dismissed { count += 1 }
+    }
+    count
+}
+
+/// Returns a copy ordered by severity descending, then timestamp descending.
+/// Insertion order breaks exact ties deterministically.
+pub fn sorted_alerts(feed: AlertFeed) -> Vec<Alert> {
+    let sorted = feed.alerts.clone()
+    sorted.sort_by { a, b =>
+        let a_rank = alert_severity_rank(a.severity)
+        let b_rank = alert_severity_rank(b.severity)
+        if a_rank > b_rank {
+            Ordering.Less
+        } else if a_rank < b_rank {
+            Ordering.Greater
+        } else if a.timestamp_unix > b.timestamp_unix {
+            Ordering.Less
+        } else if a.timestamp_unix < b.timestamp_unix {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    sorted
+}
