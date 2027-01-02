@@ -1,0 +1,64 @@
+namespace bloodmc
+
+test "net curl exit hints cover common and unknown codes" {
+    assert curl_exit_hint(3).contains("malformed")
+    assert curl_exit_hint(5).contains("proxy")
+    assert curl_exit_hint(6).contains("DNS")
+    assert curl_exit_hint(7).contains("connect")
+    assert curl_exit_hint(22).contains("HTTP")
+    assert curl_exit_hint(28).contains("timed out")
+    assert curl_exit_hint(35).contains("TLS")
+    assert curl_exit_hint(47).contains("redirects")
+    assert curl_exit_hint(60).contains("certificate")
+    assert curl_exit_hint(63).contains("maximum file size")
+    assert curl_exit_hint(999).contains("curl error output")
+}
+
+test "net stderr summary strips controls and sensitive values" {
+    let raw = "Authorization: Bearer secret-token\npassword=hunter2\nerror 10.0.0.12\u{85}\r\nplain proxy failure"
+    let summary = summarize_curl_stderr(raw)
+    assert !summary.contains("secret-token")
+    assert !summary.contains("hunter2")
+    assert !summary.contains("10.0.0.12")
+    assert !summary.contains("\r")
+    assert !summary.contains("\u{85}")
+    assert summary.len() <= 400
+
+    let many = "line0\nline1\nline2\nline3\nline4\nline5\nline6\n"
+    let tail = summarize_curl_stderr(many)
+    assert tail.contains("line6")
+    assert tail.contains("line2")
+    assert !tail.contains("line1")
+}
+
+test "net progress parsing is bounded and percentage-safe" {
+    assert clamp_download_bytes(100, 50) == 50
+    assert clamp_download_bytes(25, 50) == 25
+    assert clamp_download_bytes(25, 0) == 0
+    assert download_progress_percent(25, 100) == 25
+    assert download_progress_percent(150, 100) == 100
+    assert download_progress_percent(10, 0) == 0
+    assert download_progress_percent(9_223_372_036_854_775_807, 18_446_744_073_709_551_615) == 49
+    assert validate_download_size(100, 100)
+    assert !validate_download_size(101, 100)
+    assert !validate_download_size(100, 0)
+    assert !validate_download_size(MAX_HTTP_DOWNLOAD_BYTES + 1, MAX_HTTP_DOWNLOAD_BYTES + 1)
+}
+
+test "net URL checks reject unsafe and non-HTTPS URLs" {
+    assert validate_https_url("https://example.com/file.jar")
+    assert validate_https_url("https://example.com:443/file.jar?build=42")
+    assert is_safe_https_url("https://example.invalid/a")
+    assert !validate_https_url("")
+    assert !validate_https_url("http://example.com/file.jar")
+    assert !validate_https_url("HTTPS://example.com/file.jar")
+    assert !validate_https_url("https://")
+    assert !validate_https_url("https:///file.jar")
+    assert !validate_https_url(" https://example.com/file.jar")
+    assert !validate_https_url("https://user:pass@example.com/file.jar")
+    assert validate_https_url("https://example.com/file@name.jar")
+    assert validate_https_url("https://example.com?x=@value")
+    assert !validate_https_url("https://example.com/file jar")
+    assert !validate_https_url("https://example.com/file.jar#fragment")
+    assert !validate_https_url("https://example.com\\file.jar")
+}
