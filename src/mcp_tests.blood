@@ -49,11 +49,17 @@ test "IMP-33 MCP expanded tool listing includes safe read and restart tools" {
     assert mcp_tool_known("plugin_check_updates")
     assert mcp_tool_known("server.restart")
     assert mcp_tool_known("server_restart")
+    assert mcp_tool_known("server.log_summary")
+    assert mcp_tool_known("server_log_summary")
+    assert mcp_tool_known("server.cleanup_preview")
+    assert mcp_tool_known("cleanup_preview")
 
     assert mcp_canonical_name("backup_list") == "backup.list"
     assert mcp_canonical_name("server_logs") == "server.logs"
     assert mcp_canonical_name("plugin_check_updates") == "content.check_updates"
     assert mcp_canonical_name("server_restart") == "server.restart"
+    assert mcp_canonical_name("server_log_summary") == "server.log_summary"
+    assert mcp_canonical_name("cleanup_preview") == "server.cleanup_preview"
 
     let listing = mcp_encode(mcp_tools_list_result())
     assert listing.contains("\"backup.list\"")
@@ -64,6 +70,10 @@ test "IMP-33 MCP expanded tool listing includes safe read and restart tools" {
     assert listing.contains("\"plugin_check_updates\"")
     assert listing.contains("\"server.restart\"")
     assert listing.contains("\"server_restart\"")
+    assert listing.contains("\"server.log_summary\"")
+    assert listing.contains("\"server_log_summary\"")
+    assert listing.contains("\"server.cleanup_preview\"")
+    assert listing.contains("\"cleanup_preview\"")
 }
 
 test "IMP-33 MCP restart confirmation is mandatory" {
@@ -129,5 +139,53 @@ test "IMP-33 MCP registered directory and backup happy path" {
         let result = mcp_tool_backup_list(directory)?
         assert result.contains("\"count\":1")
         assert result.contains("\"file_name\":\"manual-test.zip\"")
+    }
+}
+
+test "MCP observability rejects unregistered paths and reads registered server safely" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let directory = "servers/observability"
+        std.sys.Fs.make_dir_all(directory)?
+        let directory_for_profile = data_dir()
+        std.sys.Fs.make_dir_all(directory_for_profile)?
+        let registry_path = std.path.join(directory_for_profile, "servers.json")
+        register_server_at(registry_path, "Observability", directory)?
+
+        let log_path = std.path.join(directory, "logs/latest.log")
+        std.sys.Fs.make_dir_all(std.path.join(directory, "logs"))?
+        std.sys.Fs.write(
+            log_path,
+            mcp_test_bytes("[12:00:00] [Server thread/ERROR]: Failed to enable plugin example\n[12:00:01] [Server thread/WARN]: Can't keep up!"),
+        )?
+        std.sys.Fs.write(std.path.join(directory, ".bloodmc-tmp"), mcp_test_bytes("tmp"))?
+        std.sys.Fs.make_dir_all(std.path.join(directory, "cache"))?
+        std.sys.Fs.write(std.path.join(directory, "cache/data.bin"), mcp_test_bytes("data"))?
+        std.sys.Fs.write(std.path.join(directory, "server.properties"), mcp_test_bytes("keep"))?
+
+        let log_rejected = try {
+            let _ = mcp_tool_server_log_summary("servers/unregistered")?
+            false
+        } catch { Fail { .. } => true }
+        assert log_rejected
+        let cleanup_rejected = try {
+            let _ = mcp_tool_cleanup_preview("servers/unregistered")?
+            false
+        } catch { Fail { .. } => true }
+        assert cleanup_rejected
+
+        let log_summary = mcp_tool_server_log_summary(directory)?
+        assert log_summary.contains("\"error\":1")
+        assert log_summary.contains("\"warn\":1")
+        assert log_summary.contains("plugin-load-enable-failure")
+        assert log_summary.contains("watchdog-or-lag")
+
+        let preview = mcp_tool_cleanup_preview(directory)?
+        assert preview.contains("\"safe_bytes\":3")
+        assert preview.contains("\"regenerable_bytes\":4")
+        assert preview.contains("\"protected_bytes\":")
+        assert preview.contains("\"read_only\":true")
+        assert std.text.from_utf8_lossy(std.sys.Fs.read(std.path.join(directory, ".bloodmc-tmp"))?.view_of()) == "tmp"
+        assert std.text.from_utf8_lossy(std.sys.Fs.read(std.path.join(directory, "cache/data.bin"))?.view_of()) == "data"
+        assert std.text.from_utf8_lossy(std.sys.Fs.read(std.path.join(directory, "server.properties"))?.view_of()) == "keep"
     }
 }

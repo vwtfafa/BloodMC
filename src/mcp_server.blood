@@ -23,6 +23,8 @@ pub const MCP_ERR_INTERNAL: i64 = -32603
 
 pub const MCP_LOG_MAX_LINES: u64 = 200
 pub const MCP_LOG_MAX_BYTES: u64 = 65_536
+pub const MCP_CLEANUP_MAX_ENTRIES: u64 = 500
+pub const MCP_CLEANUP_MAX_DEPTH: u64 = 3
 
 // ---------------------------------------------------------------------------
 // Small JSON construction helpers. Responses are built as std.json.Value so
@@ -350,6 +352,16 @@ priv fn mcp_tools_list_result() -> std.json.Value {
         mcp_logs_schema(),
     ))
     tools.push(mcp_tool_descriptor(
+        "server.log_summary",
+        "Analyze a bounded tail of a registered server's latest Paper log and return severity totals and deduplicated notable issues. Read-only.",
+        mcp_directory_schema("Absolute path to a registered server folder."),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "server.cleanup_preview",
+        "Preview disk usage classifications for bounded paths in a registered server folder. Read-only; never deletes files.",
+        mcp_directory_schema("Absolute path to a registered server folder."),
+    ))
+    tools.push(mcp_tool_descriptor(
         "content.check_updates",
         "Check managed plugins and datapacks for updates for a registered server directory. Read-only network request.",
         mcp_directory_schema("Absolute path to a registered server folder."),
@@ -390,6 +402,16 @@ priv fn mcp_tools_list_result() -> std.json.Value {
         "server_logs",
         "Alias of server.logs.",
         mcp_logs_schema(),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "server_log_summary",
+        "Alias of server.log_summary.",
+        mcp_directory_schema("Absolute path to a registered server folder."),
+    ))
+    tools.push(mcp_tool_descriptor(
+        "cleanup_preview",
+        "Alias of server.cleanup_preview; read-only and never deletes files.",
+        mcp_directory_schema("Absolute path to a registered server folder."),
     ))
     tools.push(mcp_tool_descriptor(
         "plugin_check_updates",
@@ -454,6 +476,8 @@ priv fn mcp_canonical_name(name: str) -> str {
     if name == "plugin_list" { return "content.inventory" }
     if name == "backup_list" { return "backup.list" }
     if name == "server_logs" { return "server.logs" }
+    if name == "server_log_summary" { return "server.log_summary" }
+    if name == "cleanup_preview" { return "server.cleanup_preview" }
     if name == "plugin_check_updates" { return "content.check_updates" }
     if name == "server_restart" { return "server.restart" }
     name.clone()
@@ -473,6 +497,8 @@ priv fn mcp_tool_known(name: str) -> bool {
         || canonical == "backup.create"
         || canonical == "backup.list"
         || canonical == "server.logs"
+        || canonical == "server.log_summary"
+        || canonical == "server.cleanup_preview"
         || canonical == "content.check_updates"
         || canonical == "server.restart"
 }
@@ -727,6 +753,140 @@ priv fn mcp_tool_server_logs(directory: str, source: str) -> str needs { std.sys
     mcp_encode(result.finish())
 }
 
+priv fn mcp_tool_server_log_summary(directory: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Fail } {
+    let profile = mcp_registered_profile(directory)?
+    let path = paper_log_path(profile.directory.clone())
+    let (text, truncated, bytes_read) = mcp_read_bounded_tail(path.clone())
+    let lines: Vec<str> = []
+    for line in text.lines() { lines.push(line.clone()) }
+    let analysis = analyze_log_lines(lines.view_of())
+
+    let issues: Vec<std.json.Value> = []
+    for issue in analysis.issues {
+        let value = mcp_object()
+        value.push("id", mcp_s(issue.id))
+        value.push("title", mcp_s(issue.title))
+        value.push("count", mcp_u64(issue.count))
+        value.push("hint", mcp_s(issue.hint))
+        issues.push(value.finish())
+    }
+
+    let severity = mcp_object()
+    severity.push("info", mcp_u64(analysis.info_count))
+    severity.push("warn", mcp_u64(analysis.warn_count))
+    severity.push("error", mcp_u64(analysis.error_count))
+    severity.push("fatal", mcp_u64(analysis.fatal_count))
+
+    let result = mcp_object()
+    result.push("directory", mcp_s(profile.directory))
+    result.push("path", mcp_s(path.clone()))
+    result.push("exists", mcp_bool(is_file(path)))
+    result.push("bytes_read", mcp_u64(bytes_read))
+    result.push("max_bytes", mcp_u64(MCP_LOG_MAX_BYTES))
+    result.push("max_lines", mcp_u64(MCP_LOG_MAX_LINES))
+    result.push("truncated", mcp_bool(truncated || analysis.truncated))
+    result.push("severity", severity.finish())
+    result.push("issues", mcp_array(issues))
+    mcp_encode(result.finish())
+}
+
+priv fn mcp_collect_cleanup_files(
+    directory: str,
+    prefix: str,
+    depth: u64,
+    mut files: Vec<CleanupFile>,
+    mut scanned: u64,
+    mut truncated: bool,
+) needs { std.sys.Fs } fails { Fail } {
+    let entries = try {
+        std.sys.Fs.list(directory)?
+    } catch {
+        e => fail failure("Could not read '$directory' for cleanup preview: $e")
+    }
+    for entry in entries {
+        if scanned >= MCP_CLEANUP_MAX_ENTRIES {
+            truncated = true
+            break
+        }
+        scanned += 1
+        let absolute = std.path.join(directory.clone(), entry.name.clone())
+        let relative = if prefix.is_empty() {
+            entry.name.clone()
+        } else {
+            "$prefix/${entry.name}"
+        }
+        if entry.kind == std.sys.FileKind.File {
+            let metadata = try {
+                std.sys.Fs.stat(absolute.clone())?
+            } catch {
+                e => fail failure("Could not inspect '$relative' for cleanup preview: $e")
+            }
+            files.push(CleanupFile {
+                path: relative,
+                size_bytes: metadata.len,
+                old: false,
+            })
+        } else if entry.kind == std.sys.FileKind.Dir {
+            if depth < MCP_CLEANUP_MAX_DEPTH {
+                mcp_collect_cleanup_files(absolute, relative, depth + 1, mut files, mut scanned, mut truncated)?
+            } else {
+                truncated = true
+            }
+        }
+    }
+}
+
+priv fn mcp_cleanup_safety_name(safety: CleanupSafety) -> str {
+    match safety {
+        .Safe => "safe",
+        .Regenerable => "regenerable",
+        .Review => "review",
+        .Protected => "protected",
+    }
+}
+
+priv fn mcp_tool_cleanup_preview(directory: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Fail } {
+    let profile = mcp_registered_profile(directory)?
+    let files: Vec<CleanupFile> = []
+    let scanned: u64 = 0
+    let truncated = false
+    mcp_collect_cleanup_files(profile.directory.clone(), "", 0, mut files, mut scanned, mut truncated)?
+
+    let protected_bytes: u64 = 0
+    for file in files.view_of() {
+        if classify_cleanup_path(file.path.clone(), file.old) == CleanupSafety.Protected {
+            protected_bytes += file.size_bytes
+        }
+    }
+    let summary = estimate_cleanup(files)
+    let candidates: Vec<std.json.Value> = []
+    for candidate in summary.candidates {
+        let value = mcp_object()
+        value.push("path", mcp_s(candidate.path))
+        value.push("size_bytes", mcp_u64(candidate.size_bytes))
+        value.push("safety", mcp_s(mcp_cleanup_safety_name(candidate.safety)))
+        candidates.push(value.finish())
+    }
+
+    let totals = mcp_object()
+    totals.push("safe_bytes", mcp_u64(summary.safe_bytes))
+    totals.push("regenerable_bytes", mcp_u64(summary.regenerable_bytes))
+    totals.push("review_bytes", mcp_u64(summary.review_bytes))
+    totals.push("protected_bytes", mcp_u64(protected_bytes))
+
+    let result = mcp_object()
+    result.push("directory", mcp_s(profile.directory))
+    result.push("scanned_entries", mcp_u64(scanned))
+    result.push("max_entries", mcp_u64(MCP_CLEANUP_MAX_ENTRIES))
+    result.push("max_depth", mcp_u64(MCP_CLEANUP_MAX_DEPTH))
+    result.push("truncated", mcp_bool(truncated))
+    result.push("totals", totals.finish())
+    result.push("candidates", mcp_array(candidates))
+    result.push("candidate_count", mcp_u64(summary.candidates.len()))
+    result.push("read_only", mcp_bool(true))
+    mcp_encode(result.finish())
+}
+
 priv fn mcp_loader_for(server_type: str) -> Option<str> {
     if server_type == "Paper" { .Some("paper") }
     else if server_type == "Purpur" { .Some("purpur") }
@@ -943,6 +1103,16 @@ priv fn mcp_dispatch(mut manager: ServerManager, name: str, arguments: std.json.
         let directory = mcp_require_string(arguments, "directory")?
         let source = json_str(arguments, "source") ?? ""
         let text = mcp_tool_server_logs(directory, source)?
+        return text
+    }
+    if canonical == "server.log_summary" {
+        let directory = mcp_require_string(arguments, "directory")?
+        let text = mcp_tool_server_log_summary(directory)?
+        return text
+    }
+    if canonical == "server.cleanup_preview" {
+        let directory = mcp_require_string(arguments, "directory")?
+        let text = mcp_tool_cleanup_preview(directory)?
         return text
     }
     if canonical == "content.check_updates" {

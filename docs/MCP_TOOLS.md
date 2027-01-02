@@ -17,6 +17,8 @@ fixed, safe tool set:
 - `backup.create` - confirmed ZIP backup for a stopped registered server
 - `backup.list` - list ZIP backups for a registered server (alias `backup_list`)
 - `server.logs` - bounded read-only tail of `logs/latest.log` or BloodMC console log (alias `server_logs`)
+- `server.log_summary` - bounded read-only severity totals and deduplicated notable issues from `logs/latest.log` (alias `server_log_summary`)
+- `server.cleanup_preview` - bounded read-only disk usage classification for safe, regenerable, review, and protected paths (alias `cleanup_preview`); never deletes files
 - `content.check_updates` - check managed content updates for a registered server (alias `plugin_check_updates`)
 - `server.restart` - confirmed stop/start lifecycle action for a registered server (alias `server_restart`)
 
@@ -32,7 +34,7 @@ terminal, or arbitrary process-execution tool.
 
 ### Read-only aliases
 
-- `server_status`, `server_logs`, `plugin_check_updates`, `backup_list`
+- `server_status`, `server_logs`, `server_log_summary`, `cleanup_preview`, `plugin_check_updates`, `backup_list`
 
 ### Tools requiring confirmation
 
