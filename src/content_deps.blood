@@ -94,6 +94,19 @@ pub fn build_installed_plugins(records: [ContentRecord], plugin_files: [str]) ->
     installed
 }
 
+/// Parses installed plugin metadata and reports compatibility issues without
+/// file-system or network effects.
+pub fn installed_plugin_compatibility(
+    metadata_texts: Vec<str>,
+    server_mc_version: str,
+) -> Vec<PluginCompatibilityIssue> {
+    let plugins: Vec<PluginMetadata> = []
+    for text in metadata_texts {
+        plugins.push(parse_plugin_metadata(text))
+    }
+    check_plugin_compatibility(plugins, server_mc_version)
+}
+
 /// True when a managed record already carries this Modrinth project id.
 pub fn project_id_installed(project_id: str, installed: [InstalledPlugin]) -> bool {
     for plugin in installed {

@@ -173,6 +173,34 @@ test "IMP-17 optional dependency refs keep only optional identities" {
     assert optional_dependency_count(refs.view_of()) == 2
 }
 
+test "IMP-17 installed plugin compatibility bridges metadata findings" {
+    let metadata: Vec<str> = []
+    metadata.push("name: Alpha\ndepend: [Core, Missing]\napi-version: '1.20'\n")
+    metadata.push("name: alpha\napi-version: '1.21'\n")
+    metadata.push("name: Core\napi-version: '1.21'\n")
+    let issues = installed_plugin_compatibility(metadata, "1.21.4")
+    let missing_required: u64 = 0
+    let duplicates: u64 = 0
+    let api_warnings: u64 = 0
+    for issue in issues {
+        if issue.kind == .MissingRequiredDependency {
+            missing_required += 1
+            assert issue.plugin_name == "Alpha"
+            assert issue.dependency_name == "Missing"
+        } else if issue.kind == .DuplicateName {
+            duplicates += 1
+            assert issue.severity == .Warning
+        } else if issue.kind == .ApiVersionMismatch {
+            api_warnings += 1
+            assert issue.plugin_name == "Alpha"
+            assert issue.severity == .Warning
+        }
+    }
+    assert missing_required == 1
+    assert duplicates == 1
+    assert api_warnings == 1
+}
+
 test "IMP-17 dependency worklist terminates cycles and ignores duplicate edges" {
     let queue: Vec<str> = []
     queue.push("root")
