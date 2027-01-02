@@ -1,0 +1,87 @@
+namespace bloodmc
+
+test "world_info path classification recognizes dimensions and world data folders" {
+    assert classify_world_path("world/level.dat", "world") == .Overworld
+    assert classify_world_path("custom_world/level.dat", "custom_world") == .Overworld
+    assert classify_world_path("world_nether/level.dat", "world") == .Nether
+    assert classify_world_path("world/DIM-1/level.dat", "world") == .Nether
+    assert classify_world_path("world_the_end/level.dat", "world") == .End
+    assert classify_world_path("world/DIM1/level.dat", "world") == .End
+    assert classify_world_path("world/datapacks/example/data.json", "world") == .Datapacks
+    assert classify_world_path("world/playerdata/player.dat", "world") == .PlayerData
+    assert classify_world_path("world/region/r.0.0.mca", "world") == .Region
+    assert classify_world_path("world/poi/r.0.0.mca", "world") == .Poi
+    assert classify_world_path("world/entities/r.0.0.mca", "world") == .Entities
+    assert classify_world_path("world/session.lock", "world") == .SessionLock
+    assert classify_world_path("plugins/example.jar", "world") == .Other
+}
+
+test "world_info path classification rejects unsafe paths and normalizes separators" {
+    assert classify_world_path("world\\region\\r.0.0.mca", "world") == .Region
+    assert classify_world_path("../world/region/r.0.0.mca", "world") == .Other
+    assert classify_world_path("world/../other/region/file", "world") == .Other
+    assert classify_world_path("/world/level.dat", "world") == .Other
+    assert classify_world_path("C:/world/level.dat", "world") == .Other
+    assert classify_world_path("world/level.dat", "../world") == .Other
+}
+
+test "world_info safe datapack candidates require the configured world and safe relative paths" {
+    let paths: Vec<str> = []
+    paths.push("world/region/r.0.0.mca")
+    paths.push("../world/datapacks/bad/data.json")
+    paths.push("world/datapacks-old/data.json")
+    paths.push("/world/datapacks/absolute.json")
+    paths.push("C:/world/datapacks/drive.json")
+    paths.push("world\\datapacks\\example\\pack.mcmeta")
+    let candidates = safe_datapack_folder_candidates(paths, "world")
+    assert candidates.len() == 1
+    assert candidates[0] == "world/datapacks"
+
+    let missing: Vec<str> = []
+    missing.push("other/datapacks/example/pack.mcmeta")
+    assert safe_datapack_folder_candidates(missing, "world").is_empty()
+    assert safe_datapack_folder_candidates(["world/datapacks/pack.zip"], "../world").is_empty()
+}
+
+test "world_info size estimate aggregates categories and separates regenerable files" {
+    let files: Vec<WorldFileSize> = []
+    files.push(WorldFileSize { relative_path: "world/region/r.0.0.mca", bytes: 100 })
+    files.push(WorldFileSize { relative_path: "world/session.lock", bytes: 4 })
+    files.push(WorldFileSize { relative_path: "world/cache/index", bytes: 60 })
+    files.push(WorldFileSize { relative_path: "server.jar", bytes: 50 })
+    files.push(WorldFileSize { relative_path: "world/datapacks/pack.zip", bytes: 12 })
+    files.push(WorldFileSize { relative_path: "world/playerdata/player.dat", bytes: 2 })
+    files.push(WorldFileSize { relative_path: "world_nether/level.dat", bytes: 5 })
+    files.push(WorldFileSize { relative_path: "world/poi/r.0.0.mca", bytes: 7 })
+    files.push(WorldFileSize { relative_path: "world/entities/r.0.0.mca", bytes: 8 })
+    files.push(WorldFileSize { relative_path: "../outside", bytes: 1 })
+
+    let estimate = estimate_world_sizes(files, "world")
+    assert estimate.total_bytes == 249
+    assert estimate.essential_bytes == 185
+    assert estimate.regenerable_bytes == 64
+
+    let region_bytes: u64 = 0
+    let lock_bytes: u64 = 0
+    let datapack_bytes: u64 = 0
+    let nether_bytes: u64 = 0
+    let other_bytes: u64 = 0
+    for item in estimate.per_category {
+        match item.category {
+            .Region => region_bytes = item.bytes,
+            .SessionLock => lock_bytes = item.bytes,
+            .Datapacks => datapack_bytes = item.bytes,
+            .Nether => nether_bytes = item.bytes,
+            .Other => other_bytes = item.bytes,
+            _ => (),
+        }
+    }
+    assert region_bytes == 100
+    assert lock_bytes == 4
+    assert datapack_bytes == 12
+    assert nether_bytes == 5
+    assert other_bytes == 51
+    assert world_file_disposition("world/poi/r.0.0.mca", "world") == .Essential
+    assert world_file_disposition("world/cache/index", "world") == .Regenerable
+    assert world_file_disposition("world/session.lock", "world") == .Regenerable
+}

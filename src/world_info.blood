@@ -1,0 +1,193 @@
+namespace bloodmc
+
+/// Exclusive classification of a server-relative world path.
+@derive(Copy, Eq)
+pub enum WorldPathCategory {
+    Overworld
+    Nether
+    End
+    Datapacks
+    PlayerData
+    Region
+    Poi
+    Entities
+    SessionLock
+    Other
+}
+
+/// Whether a file should be preserved as world/server state or can be recreated.
+@derive(Copy, Eq)
+pub enum WorldFileDisposition {
+    Essential
+    Regenerable
+}
+
+pub struct WorldFileSize {
+    pub relative_path: str
+    pub bytes: u64
+}
+
+pub struct WorldCategorySize {
+    pub category: WorldPathCategory
+    pub bytes: u64
+}
+
+pub struct WorldSizeEstimate {
+    pub per_category: Vec<WorldCategorySize>
+    pub total_bytes: u64
+    pub essential_bytes: u64
+    pub regenerable_bytes: u64
+}
+
+priv fn safe_world_relative_path(path: str) -> bool {
+    let normalized = path.replace("\\", "/")
+    if normalized.is_empty() || normalized.starts_with("/") { return false }
+    let parts = normalized.split("/")
+    if parts.is_empty() { return false }
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part == "." || part == ".." { return false }
+        if part.is_empty() && (i == 0 || i + 1 != parts.len()) { return false }
+        if i == 0 && part.contains(":") { return false }
+    }
+    true
+}
+
+priv fn safe_world_name(level_name: str) -> bool {
+    if level_name.is_empty() || level_name == "." || level_name == ".." { return false }
+    if level_name.contains("/") || level_name.contains("\\") || level_name.contains(":") {
+        return false
+    }
+    true
+}
+
+/// Classifies a path relative to the server directory without touching the filesystem.
+///
+/// The configured level-name identifies the overworld directory. Conventional
+/// `world_nether`/`world_the_end` sibling directories and `DIM-1`/`DIM1` inside
+/// the overworld are also recognized. More specific world data folders take
+/// precedence over their containing dimension.
+pub fn classify_world_path(relative_path: str, level_name: str) -> WorldPathCategory {
+    if !safe_world_relative_path(relative_path) { return .Other }
+    let parts = lower(relative_path.replace("\\", "/")).split("/")
+    if parts.is_empty() { return .Other }
+
+    let root = parts[0]
+    let category = if root == "world_nether" {
+        .Nether
+    } else if root == "world_the_end" {
+        .End
+    } else if safe_world_name(level_name) && root == lower(level_name) {
+        .Overworld
+    } else {
+        return .Other
+    }
+
+    if parts[parts.len() - 1] == "session.lock" { return .SessionLock }
+
+    for i in 1..parts.len() {
+        match parts[i] {
+            "datapacks" => return .Datapacks,
+            "playerdata" => return .PlayerData,
+            "region" => return .Region,
+            "poi" => return .Poi,
+            "entities" => return .Entities,
+            _ => (),
+        }
+    }
+
+    if category == .Overworld {
+        for i in 1..parts.len() {
+            if parts[i] == "dim-1" { return .Nether }
+            if parts[i] == "dim1" { return .End }
+        }
+    }
+    category
+}
+
+/// Returns the configured overworld's datapacks folder when the path listing
+/// contains that folder or one of its descendants. Unsafe and unrelated paths
+/// are ignored; the result is empty when no safe candidate exists.
+pub fn safe_datapack_folder_candidates(relative_paths: Vec<str>, level_name: str) -> Vec<str> {
+    let candidates: Vec<str> = []
+    if !safe_world_name(level_name) { return candidates }
+    let folder = "${level_name}/datapacks"
+    let folder_key = lower(folder)
+    let prefix = "${folder_key}/"
+    for relative_path in relative_paths {
+        if !safe_world_relative_path(relative_path) { continue }
+        let path = lower(relative_path.replace("\\", "/"))
+        if path == folder_key || path.starts_with(prefix) {
+            candidates.push(folder)
+            return candidates
+        }
+    }
+    candidates
+}
+
+/// Marks only known transient locks and cache/log directories as regenerable.
+/// Other files, including region, entity, POI, and player data, are essential.
+pub fn world_file_disposition(relative_path: str, level_name: str) -> WorldFileDisposition {
+    if !safe_world_relative_path(relative_path) { return .Essential }
+    if classify_world_path(relative_path.clone(), level_name.clone()) == .SessionLock {
+        return .Regenerable
+    }
+
+    let parts = lower(relative_path.replace("\\", "/")).split("/")
+    for part in parts {
+        match part {
+            "cache" | "caches" | ".cache" | "logs" | "crash-reports" | "tmp" | "temp" => {
+                return .Regenerable
+            }
+            _ => (),
+        }
+    }
+    .Essential
+}
+
+priv fn add_world_bytes(current: u64, amount: u64) -> u64 {
+    let max: u64 = 18_446_744_073_709_551_615
+    if amount > max - current { max } else { current + amount }
+}
+
+/// Aggregates file sizes by path category and by essential/regenerable status.
+/// Each total saturates at the largest representable `u64` on overflow.
+pub fn estimate_world_sizes(files: Vec<WorldFileSize>, level_name: str) -> WorldSizeEstimate {
+    let per_category: Vec<WorldCategorySize> = []
+    per_category.push(WorldCategorySize { category: .Overworld, bytes: 0 })
+    per_category.push(WorldCategorySize { category: .Nether, bytes: 0 })
+    per_category.push(WorldCategorySize { category: .End, bytes: 0 })
+    per_category.push(WorldCategorySize { category: .Datapacks, bytes: 0 })
+    per_category.push(WorldCategorySize { category: .PlayerData, bytes: 0 })
+    per_category.push(WorldCategorySize { category: .Region, bytes: 0 })
+    per_category.push(WorldCategorySize { category: .Poi, bytes: 0 })
+    per_category.push(WorldCategorySize { category: .Entities, bytes: 0 })
+    per_category.push(WorldCategorySize { category: .SessionLock, bytes: 0 })
+    per_category.push(WorldCategorySize { category: .Other, bytes: 0 })
+
+    let total_bytes: u64 = 0
+    let essential_bytes: u64 = 0
+    let regenerable_bytes: u64 = 0
+    for file in files {
+        let category = classify_world_path(file.relative_path.clone(), level_name.clone())
+        for i in 0..per_category.len() {
+            if per_category[i].category == category {
+                per_category[i].bytes = add_world_bytes(per_category[i].bytes, file.bytes)
+                break
+            }
+        }
+
+        total_bytes = add_world_bytes(total_bytes, file.bytes)
+        match world_file_disposition(file.relative_path, level_name.clone()) {
+            .Essential => essential_bytes = add_world_bytes(essential_bytes, file.bytes),
+            .Regenerable => regenerable_bytes = add_world_bytes(regenerable_bytes, file.bytes),
+        }
+    }
+
+    WorldSizeEstimate {
+        per_category,
+        total_bytes,
+        essential_bytes,
+        regenerable_bytes,
+    }
+}
