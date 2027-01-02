@@ -1,0 +1,104 @@
+namespace bloodmc
+
+test "audit_log JSONL redacts secrets and escapes line-breaking and JSON characters" {
+    let line = format_audit_jsonl(AuditEntry {
+        timestamp_unix: 1_700_000_000,
+        actor: "Bearer raw-token\nname",
+        server_name: "server\"one",
+        action: "start",
+        success: true,
+        detail: "password=hunter2\r\ntoken=abc123 path",
+    })
+
+    assert line.starts_with("{\"timestamp_unix\":1700000000,")
+    assert line.contains("\"actor\":\"Bearer [redacted] name\"")
+    assert line.contains("\"server_name\":\"server\\\"one\"")
+    assert line.contains("\"success\":true")
+    assert line.contains("[redacted]")
+    assert !line.contains("raw-token")
+    assert !line.contains("hunter2")
+    assert !line.contains("abc123")
+    assert !line.contains("\n")
+    assert !line.contains("\r")
+}
+
+test "audit_log ring retains newest entries and caps requested capacity" {
+    let buffer = new_audit_buffer(MAX_AUDIT_ENTRIES + 10)
+    assert audit_buffer_capacity(buffer) == MAX_AUDIT_ENTRIES
+
+    let buffer = new_audit_buffer(2)
+    let buffer = push_audit_entry(buffer, AuditEntry {
+        timestamp_unix: 1,
+        actor: "a",
+        server_name: "one",
+        action: "start",
+        success: true,
+        detail: "",
+    })
+    let buffer = push_audit_entry(buffer, AuditEntry {
+        timestamp_unix: 2,
+        actor: "b",
+        server_name: "two",
+        action: "stop",
+        success: true,
+        detail: "",
+    })
+    let buffer = push_audit_entry(buffer, AuditEntry {
+        timestamp_unix: 3,
+        actor: "c",
+        server_name: "one",
+        action: "restart",
+        success: false,
+        detail: "",
+    })
+
+    assert buffer.entries.len() == 2
+    assert buffer.entries[0].timestamp_unix == 2
+    assert buffer.entries[1].timestamp_unix == 3
+}
+
+test "audit_log zero-capacity buffer stores no entries" {
+    let buffer = push_audit_entry(new_audit_buffer(0), AuditEntry {
+        timestamp_unix: 1,
+        actor: "operator",
+        server_name: "server",
+        action: "stop",
+        success: true,
+        detail: "",
+    })
+    assert buffer.entries.is_empty()
+}
+
+test "audit_log entries can be filtered by exact server name" {
+    let entries: Vec<AuditEntry> = []
+    entries.push(AuditEntry {
+        timestamp_unix: 1,
+        actor: "alice",
+        server_name: "alpha",
+        action: "start",
+        success: true,
+        detail: "",
+    })
+    entries.push(AuditEntry {
+        timestamp_unix: 2,
+        actor: "bob",
+        server_name: "beta",
+        action: "stop",
+        success: false,
+        detail: "",
+    })
+    entries.push(AuditEntry {
+        timestamp_unix: 3,
+        actor: "carol",
+        server_name: "alpha",
+        action: "restart",
+        success: true,
+        detail: "",
+    })
+
+    let filtered = filter_audit_entries_by_server(entries, "alpha")
+    assert filtered.len() == 2
+    assert filtered[0].timestamp_unix == 1
+    assert filtered[1].timestamp_unix == 3
+    assert filter_audit_entries_by_server(filtered, "Alpha").is_empty()
+}

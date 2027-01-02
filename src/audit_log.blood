@@ -1,0 +1,128 @@
+namespace bloodmc
+
+pub const MAX_AUDIT_ENTRIES: u64 = 1_000
+pub const MAX_AUDIT_FIELD_BYTES: u64 = 4_096
+
+pub struct AuditEntry {
+    pub timestamp_unix: i64
+    pub actor: str
+    pub server_name: str
+    pub action: str
+    pub success: bool
+    pub detail: str
+}
+
+pub struct AuditBuffer {
+    pub entries: Vec<AuditEntry>
+    capacity: u64
+}
+
+/// Creates an empty audit buffer with a capacity capped at MAX_AUDIT_ENTRIES.
+pub fn new_audit_buffer(capacity: u64) -> AuditBuffer {
+    AuditBuffer {
+        entries: [],
+        capacity: if capacity > MAX_AUDIT_ENTRIES { MAX_AUDIT_ENTRIES } else { capacity },
+    }
+}
+
+pub fn audit_buffer_capacity(buffer: AuditBuffer) -> u64 {
+    buffer.capacity
+}
+
+/// Adds an entry, dropping the oldest one when the configured capacity is full.
+pub fn push_audit_entry(buffer: AuditBuffer, entry: AuditEntry) -> AuditBuffer {
+    if buffer.capacity == 0 {
+        return AuditBuffer { entries: [], capacity: 0 }
+    }
+
+    let retained: Vec<AuditEntry> = []
+    let start = if buffer.entries.len() >= buffer.capacity {
+        buffer.entries.len() - buffer.capacity + 1
+    } else {
+        0
+    }
+    for i in start..buffer.entries.len() {
+        let old = buffer.entries[i]
+        retained.push(AuditEntry {
+            timestamp_unix: old.timestamp_unix,
+            actor: old.actor.clone(),
+            server_name: old.server_name.clone(),
+            action: old.action.clone(),
+            success: old.success,
+            detail: old.detail.clone(),
+        })
+    }
+    retained.push(AuditEntry {
+        timestamp_unix: entry.timestamp_unix,
+        actor: entry.actor.clone(),
+        server_name: entry.server_name.clone(),
+        action: entry.action.clone(),
+        success: entry.success,
+        detail: entry.detail.clone(),
+    })
+    AuditBuffer {
+        entries: retained,
+        capacity: buffer.capacity,
+    }
+}
+
+/// Returns entries whose server name exactly matches `server_name`.
+pub fn filter_audit_entries_by_server(entries: [AuditEntry], server_name: str) -> Vec<AuditEntry> {
+    let filtered: Vec<AuditEntry> = []
+    for entry in entries {
+        if entry.server_name == server_name {
+            filtered.push(AuditEntry {
+                timestamp_unix: entry.timestamp_unix,
+                actor: entry.actor.clone(),
+                server_name: entry.server_name.clone(),
+                action: entry.action.clone(),
+                success: entry.success,
+                detail: entry.detail.clone(),
+            })
+        }
+    }
+    filtered
+}
+
+priv fn append_audit_text(mut out: Vec<u8>, text: str) {
+    let i: u64 = 0
+    while i < text.len() {
+        out.push(text.byte(i))
+        i += 1
+    }
+}
+
+priv fn append_audit_json_string(mut out: Vec<u8>, raw: str) {
+    let redacted = truncate_utf8(redact_log_line(raw), MAX_AUDIT_FIELD_BYTES)
+    out.push('"')
+    let i: u64 = 0
+    while i < redacted.len() {
+        let b = redacted.byte(i)
+        if b == '"' {
+            append_audit_text(mut out, "\\\"")
+        } else if b == '\\' {
+            append_audit_text(mut out, "\\\\")
+        } else if b < 32u8 {
+            out.push(' ')
+        } else {
+            out.push(b)
+        }
+        i += 1
+    }
+    out.push('"')
+}
+
+/// Formats one redacted JSONL record without its terminating line break.
+pub fn format_audit_jsonl(entry: AuditEntry) -> str {
+    let out: Vec<u8> = []
+    append_audit_text(mut out, "{\"timestamp_unix\":${entry.timestamp_unix},\"actor\":")
+    append_audit_json_string(mut out, entry.actor)
+    append_audit_text(mut out, ",\"server_name\":")
+    append_audit_json_string(mut out, entry.server_name)
+    append_audit_text(mut out, ",\"action\":")
+    append_audit_json_string(mut out, entry.action)
+    append_audit_text(mut out, ",\"success\":${if entry.success { "true" } else { "false" }},\"detail\":")
+    append_audit_json_string(mut out, entry.detail)
+    append_audit_text(mut out, "}")
+    std.text.from_utf8_lossy(out.view_of())
+}
