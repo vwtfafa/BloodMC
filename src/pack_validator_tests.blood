@@ -1,0 +1,66 @@
+namespace bloodmc
+
+test "pack_validator parses required metadata and supported format variants" {
+    let single = parse_pack_mcmeta("{\"pack\":{\"pack_format\":15,\"description\":\"A datapack\",\"supported_formats\":15}}")?
+    assert single.pack_format == 15
+    assert single.description == "A datapack"
+    assert single.supported_formats is .Some(range) && range.min_inclusive == 15 && range.max_inclusive == 15
+    assert single.filter_blocks.is_empty()
+
+    let object_range = parse_pack_mcmeta("{\"pack\":{\"pack_format\":18,\"description\":{\"text\":\"Main\",\"extra\":[\" + \",{\"text\":\"extra\"}]},\"supported_formats\":{\"min_inclusive\":15,\"max_inclusive\":20}},\"filter\":{\"block\":[{\"namespace\":\"example\"},{\"path\":\"hidden/.*\"}]}}")?
+    assert object_range.description == "Main + extra"
+    assert object_range.supported_formats is .Some(range) && range.min_inclusive == 15 && range.max_inclusive == 20
+    assert object_range.filter_blocks.len() == 2
+    assert object_range.filter_blocks[0].namespace_name == .Some("example")
+    assert object_range.filter_blocks[1].path == .Some("hidden/.*")
+
+    let array_range = parse_pack_mcmeta("{\"pack\":{\"pack_format\":10,\"description\":[\"First\",{\"text\":\"Second\"}],\"supported_formats\":[9,12]}}")?
+    assert array_range.description == "FirstSecond"
+    assert array_range.supported_formats is .Some(range) && range.min_inclusive == 9 && range.max_inclusive == 12
+}
+
+test "pack_validator emits exact partial and incompatible format diagnostics" {
+    let metadata = parse_pack_mcmeta("{\"pack\":{\"pack_format\":18,\"description\":\"Test\",\"supported_formats\":{\"min_inclusive\":15,\"max_inclusive\":20}}}")?
+    let exact = validate_pack_format(metadata.clone(), 18)
+    assert exact.compatible
+    assert exact.diagnostics[0].contains("Compatible")
+
+    let full_range = validate_pack_format_range(metadata.clone(), 16, 19)
+    assert full_range.compatible
+    assert full_range.diagnostics[0].contains("full target format range")
+
+    let partial = validate_pack_format_range(metadata.clone(), 12, 17)
+    assert !partial.compatible
+    assert partial.diagnostics[0].contains("Partially compatible")
+    assert partial.diagnostics[0].contains("15-17")
+
+    let incompatible = validate_pack_format_range(metadata, 21, 22)
+    assert !incompatible.compatible
+    assert incompatible.diagnostics[0].contains("does not overlap")
+}
+
+test "pack_validator treats omitted supported formats as the pack format only" {
+    let metadata = parse_pack_mcmeta("{\"pack\":{\"pack_format\":9,\"description\":\"Legacy\"}}")?
+    assert validate_pack_format(metadata.clone(), 9).compatible
+    assert !validate_pack_format(metadata.clone(), 10).compatible
+    let range = validate_pack_format_range(metadata, 9, 10)
+    assert !range.compatible
+    assert range.diagnostics[0].contains("Partially compatible")
+}
+
+test "pack_validator archive entry validation normalizes separators and blocks unsafe paths" {
+    assert validate_archive_entry("data\\example\\function.mcfunction")? == "data/example/function.mcfunction"
+    assert validate_archive_entry("./data//example/")? == "data/example"
+
+    assert (try { validate_archive_entry("../outside")?; false } catch { _e => true })
+    assert (try { validate_archive_entry("data/../../outside")?; false } catch { _e => true })
+    assert (try { validate_archive_entry("/absolute/file")?; false } catch { _e => true })
+    assert (try { validate_archive_entry("\\\\server\\share\\file")?; false } catch { _e => true })
+    assert (try { validate_archive_entry("C:\\outside")?; false } catch { _e => true })
+}
+
+test "pack_validator archive entry validation rejects case-folded duplicate paths" {
+    let entries = try { validate_archive_entries(["Data/file.txt", "data/FILE.txt"])?; false } catch { _e => true }
+    assert entries
+    assert (validate_archive_entries(["Data/file.txt", "data/other.txt"])?).len() == 2
+}
