@@ -1,0 +1,69 @@
+namespace bloodmc
+
+/// A game listener must use a non-privileged TCP/UDP port.
+pub fn is_valid_game_port(port: u64) -> bool {
+    port >= 1024 && port <= 65535
+}
+
+priv fn port_is_used(used_ports: [u64], candidate: u64) -> bool {
+    for port in used_ports {
+        if port == candidate { return true }
+    }
+    false
+}
+
+/// Returns the first available game port at or above `preferred`, wrapping
+/// back to 1024 at the end of the valid port range. `used_ports` should include
+/// every reserved listener, including any configured RCON or Geyser ports.
+pub fn suggest_free_port(used_ports: [u64], preferred: u64, max_tries: u64) -> Option<u64> {
+    let candidate = if preferred < 1024 || preferred > 65535 { 1024 } else { preferred }
+    let tries: u64 = 0
+    while tries < max_tries {
+        if is_valid_game_port(candidate) && !port_is_used(used_ports, candidate) {
+            return .Some(candidate)
+        }
+        candidate = if candidate == 65535 { 1024 } else { candidate + 1 }
+        tries += 1
+    }
+    .None
+}
+
+pub struct ServerPorts {
+    pub game: u64
+    pub rcon: Option<u64>
+    pub geyser: Option<u64>
+}
+
+pub struct PortConflict {
+    pub port: u64
+    pub suggestion: str
+}
+
+/// Finds the first duplicate among a server's game, RCON, and Geyser ports.
+pub fn detect_port_conflict(ports: ServerPorts) -> Option<PortConflict> {
+    match ports.rcon {
+        .Some(port) if ports.game == port => return .Some(PortConflict {
+            port,
+            suggestion: "Choose a different game or RCON port."
+        }),
+        _ => {}
+    }
+    match ports.geyser {
+        .Some(port) if ports.game == port => return .Some(PortConflict {
+            port,
+            suggestion: "Choose a different game or Geyser port."
+        }),
+        _ => {}
+    }
+    match ports.rcon {
+        .Some(rcon_port) => match ports.geyser {
+            .Some(geyser_port) if rcon_port == geyser_port => return .Some(PortConflict {
+                port: rcon_port,
+                suggestion: "Choose a different RCON or Geyser port."
+            }),
+            _ => {}
+        },
+        .None => {}
+    }
+    .None
+}
