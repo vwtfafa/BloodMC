@@ -1,0 +1,174 @@
+namespace bloodmc
+
+// IMP-38: pure policy for the optional Modrinth project-icon cache.
+pub const MAX_ICON_BYTES: u64 = 2_097_152
+pub const ICON_CACHE_TTL_SECONDS: i64 = 86_400
+
+@derive(std.Eq)
+pub enum IconImageKind {
+    Png,
+    Jpeg,
+    Webp,
+    Gif,
+}
+
+/// One cache item for the pure eviction planner. `filename` is an opaque name,
+/// not a path; callers should construct it with [[icon_cache_filename]].
+pub struct IconCacheEntry {
+    pub filename: str,
+    pub size_bytes: u64,
+    pub last_accessed_at: i64,
+}
+
+/// Project identifiers become cache keys only when they use the conservative
+/// Modrinth slug alphabet. No path separators, dots, whitespace or controls.
+pub fn icon_cache_key_from_project_id(project_id: str) -> Option<str> {
+    if project_id.is_empty() || project_id.len() > 128 { return .None }
+    for i in 0..project_id.len() {
+        let c = project_id.byte(i)
+        let valid = (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9')
+            || c == '-'
+            || c == '_'
+        if !valid { return .None }
+    }
+    .Some("project-${lower(project_id)}")
+}
+
+/// URL-derived keys never include URL text in a filename.
+pub fn icon_cache_key_from_url(url: str) -> Option<str> {
+    if url.trim().is_empty() { return .None }
+    let bytes: [u8] = url
+    .Some("url-${sha256_hex(bytes)}")
+}
+
+pub fn icon_cache_key(project_id: Option<str>, url: str) -> Option<str> {
+    match project_id {
+        .Some(id) => {
+            match icon_cache_key_from_project_id(id) {
+                .Some(key) => return .Some(key),
+                .None => return .None,
+            }
+        }
+        .None => icon_cache_key_from_url(url),
+    }
+}
+
+/// Adds a validated image extension to a key made by one of the key helpers.
+pub fn icon_cache_filename(key: str, kind: IconImageKind) -> Option<str> {
+    if !(key.starts_with("project-") || key.starts_with("url-")) { return .None }
+    let body = if key.starts_with("project-") { key[8..key.len()] } else { key[4..key.len()] }
+    if body.is_empty() { return .None }
+    for i in 0..body.len() {
+        let c = body.byte(i)
+        let valid = (c >= 'a' && c <= 'z')
+            || (c >= '0' && c <= '9')
+            || c == '-'
+            || c == '_'
+        if !valid { return .None }
+    }
+    let extension = match kind {
+        .Png => "png",
+        .Jpeg => "jpg",
+        .Webp => "webp",
+        .Gif => "gif",
+    }
+    .Some("${key}.${extension}")
+}
+
+/// Returns a detected raster image type; HTML, SVG and unknown data are rejected.
+pub fn sniff_icon_image(bytes: [u8]) -> Option<IconImageKind> {
+    if bytes.len() >= 8
+        && bytes[0] == 0x89
+        && bytes[1] == 0x50
+        && bytes[2] == 0x4e
+        && bytes[3] == 0x47
+        && bytes[4] == 0x0d
+        && bytes[5] == 0x0a
+        && bytes[6] == 0x1a
+        && bytes[7] == 0x0a
+    {
+        return .Some(.Png)
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xff && bytes[1] == 0xd8 && bytes[2] == 0xff {
+        return .Some(.Jpeg)
+    }
+    if bytes.len() >= 12
+        && bytes[0] == 'R'
+        && bytes[1] == 'I'
+        && bytes[2] == 'F'
+        && bytes[3] == 'F'
+        && bytes[8] == 'W'
+        && bytes[9] == 'E'
+        && bytes[10] == 'B'
+        && bytes[11] == 'P'
+    {
+        return .Some(.Webp)
+    }
+    if bytes.len() >= 6
+        && bytes[0] == 'G'
+        && bytes[1] == 'I'
+        && bytes[2] == 'F'
+        && bytes[3] == '8'
+        && (bytes[4] == '7' || bytes[4] == '9')
+        && bytes[5] == 'a'
+    {
+        return .Some(.Gif)
+    }
+    .None
+}
+
+pub fn icon_bytes_within_limit(size_bytes: u64) -> bool {
+    size_bytes > 0 && size_bytes <= MAX_ICON_BYTES
+}
+
+/// A timestamp in the future or a negative TTL is never considered fresh.
+/// The expiry boundary is inclusive: an item exactly `ttl_seconds` old is fresh.
+pub fn icon_cache_is_fresh(fetched_at: i64, now: i64, ttl_seconds: i64) -> bool {
+    if fetched_at < 0 || now < fetched_at || ttl_seconds < 0 { return false }
+    now - fetched_at <= ttl_seconds
+}
+
+priv fn cache_exceeds_byte_cap(entries: [IconCacheEntry], max_bytes: u64) -> bool {
+    let total: u64 = 0
+    for entry in entries {
+        if entry.size_bytes > max_bytes - total { return true }
+        total += entry.size_bytes
+    }
+    false
+}
+
+priv fn older_entry(a: IconCacheEntry, b: IconCacheEntry) -> bool {
+    if a.last_accessed_at != b.last_accessed_at {
+        return a.last_accessed_at < b.last_accessed_at
+    }
+    if a.filename != b.filename { return a.filename < b.filename }
+    a.size_bytes < b.size_bytes
+}
+
+/// Plans oldest-first deletions until both byte and count caps are satisfied.
+/// Ties use filename, then size, so output order is stable for the same entries.
+pub fn plan_icon_cache_evictions(
+    entries: [IconCacheEntry],
+    max_bytes: u64,
+    max_count: u64,
+) -> Vec<IconCacheEntry> {
+    let remaining: Vec<IconCacheEntry> = []
+    for entry in entries { remaining.push(entry.clone()) }
+    let deletions: Vec<IconCacheEntry> = []
+    while remaining.len() > max_count || cache_exceeds_byte_cap(remaining.view_of(), max_bytes) {
+        if remaining.is_empty() { break }
+        let oldest_index: u64 = 0
+        for i in 1..remaining.len() {
+            if older_entry(remaining[i], remaining[oldest_index]) { oldest_index = i }
+        }
+        deletions.push(remaining[oldest_index].clone())
+        let next: Vec<IconCacheEntry> = []
+        for i in 0..remaining.len() {
+            if i != oldest_index { next.push(remaining[i].clone()) }
+        }
+        remaining = next
+    }
+    deletions
+}

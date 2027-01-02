@@ -1,0 +1,118 @@
+namespace bloodmc
+
+test "IMP-38 iconcache project and URL keys are safe and deterministic" {
+    let .Some(project_key) = icon_cache_key_from_project_id("AbC_123-x") else {
+        assert false
+        return
+    }
+    assert project_key == "project-abc_123-x"
+    assert icon_cache_key_from_project_id("").is_none()
+    assert icon_cache_key_from_project_id("../icon").is_none()
+    assert icon_cache_key_from_project_id("id/../../evil").is_none()
+    assert icon_cache_key_from_project_id("bad name").is_none()
+    assert icon_cache_key_from_project_id("id.svg").is_none()
+    assert icon_cache_key_from_project_id("x".repeat(129)).is_none()
+
+    let .Some(url_key) = icon_cache_key_from_url("https://cdn.example/icon?a=../b") else {
+        assert false
+        return
+    }
+    assert url_key.starts_with("url-")
+    assert url_key.len() == 68
+    assert icon_cache_key_from_url(" \t ").is_none()
+    assert icon_cache_key(.Some("valid_id"), "ignored") == .Some("project-valid_id")
+    assert icon_cache_key(.None, "https://cdn.example/icon") == icon_cache_key_from_url("https://cdn.example/icon")
+    assert icon_cache_key(.Some("../bad"), "https://cdn.example/icon").is_none()
+}
+
+test "IMP-38 iconcache filenames accept only cache keys and known image extensions" {
+    assert icon_cache_filename("project-a1_b-c", .Png) == .Some("project-a1_b-c.png")
+    assert icon_cache_filename("url-0123456789abcdef", .Jpeg) == .Some("url-0123456789abcdef.jpg")
+    assert icon_cache_filename("url-abc", .Webp) == .Some("url-abc.webp")
+    assert icon_cache_filename("project-id", .Gif) == .Some("project-id.gif")
+    assert icon_cache_filename("../escape", .Png).is_none()
+    assert icon_cache_filename("project-../escape", .Png).is_none()
+    assert icon_cache_filename("other-id", .Png).is_none()
+}
+
+test "IMP-38 iconcache image sniffing accepts PNG JPEG WebP and GIF signatures only" {
+    let png: Vec<u8> = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    let jpeg: Vec<u8> = [0xff, 0xd8, 0xff, 0xe0]
+    let webp: Vec<u8> = [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]
+    let gif87: Vec<u8> = [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]
+    let gif89: Vec<u8> = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]
+    assert sniff_icon_image(png.view_of()) == .Some(.Png)
+    assert sniff_icon_image(jpeg.view_of()) == .Some(.Jpeg)
+    assert sniff_icon_image(webp.view_of()) == .Some(.Webp)
+    assert sniff_icon_image(gif87.view_of()) == .Some(.Gif)
+    assert sniff_icon_image(gif89.view_of()) == .Some(.Gif)
+
+    let short_png: Vec<u8> = [0x89, 0x50, 0x4e, 0x47]
+    let html: [u8] = "<!doctype html><title>not an icon</title>"
+    let svg: [u8] = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+    let unknown: Vec<u8> = [0, 1, 2, 3, 4, 5]
+    let empty: Vec<u8> = []
+    assert sniff_icon_image(short_png.view_of()).is_none()
+    assert sniff_icon_image(html).is_none()
+    assert sniff_icon_image(svg).is_none()
+    assert sniff_icon_image(unknown.view_of()).is_none()
+    assert sniff_icon_image(empty.view_of()).is_none()
+}
+
+test "IMP-38 iconcache size and TTL boundaries are explicit" {
+    assert !icon_bytes_within_limit(0)
+    assert icon_bytes_within_limit(1)
+    assert icon_bytes_within_limit(MAX_ICON_BYTES)
+    assert !icon_bytes_within_limit(MAX_ICON_BYTES + 1)
+
+    assert icon_cache_is_fresh(100, 100, 0)
+    assert icon_cache_is_fresh(100, 200, 100)
+    assert !icon_cache_is_fresh(100, 201, 100)
+    assert !icon_cache_is_fresh(100, 99, 100)
+    assert !icon_cache_is_fresh(-1, 100, 100)
+    assert !icon_cache_is_fresh(100, 100, -1)
+    assert icon_cache_is_fresh(0, 1, ICON_CACHE_TTL_SECONDS)
+}
+
+test "IMP-38 iconcache eviction removes oldest entries until both caps fit" {
+    let entries: Vec<IconCacheEntry> = [
+        IconCacheEntry { filename: "new.png", size_bytes: 5, last_accessed_at: 30 },
+        IconCacheEntry { filename: "old.png", size_bytes: 6, last_accessed_at: 10 },
+        IconCacheEntry { filename: "mid.png", size_bytes: 4, last_accessed_at: 20 },
+    ]
+    let by_bytes = plan_icon_cache_evictions(entries.view_of(), 5, 10)
+    assert by_bytes.len() == 2
+    assert by_bytes[0].filename == "old.png"
+    assert by_bytes[1].filename == "mid.png"
+
+    let by_count = plan_icon_cache_evictions(entries.view_of(), 100, 2)
+    assert by_count.len() == 1
+    assert by_count[0].filename == "old.png"
+
+    let both = plan_icon_cache_evictions(entries.view_of(), 5, 1)
+    assert both.len() == 2
+    assert both[0].filename == "old.png"
+    assert both[1].filename == "mid.png"
+
+    assert plan_icon_cache_evictions(entries.view_of(), 15, 3).is_empty()
+    let empty: Vec<IconCacheEntry> = []
+    assert plan_icon_cache_evictions(empty.view_of(), 0, 0).is_empty()
+}
+
+test "IMP-38 iconcache eviction ties are filename ordered and handles zero caps" {
+    let entries: Vec<IconCacheEntry> = [
+        IconCacheEntry { filename: "z.png", size_bytes: 1, last_accessed_at: 7 },
+        IconCacheEntry { filename: "b.png", size_bytes: 2, last_accessed_at: 7 },
+        IconCacheEntry { filename: "a.png", size_bytes: 3, last_accessed_at: 7 },
+    ]
+    let result = plan_icon_cache_evictions(entries.view_of(), 2, 3)
+    assert result.len() == 2
+    assert result[0].filename == "a.png"
+    assert result[1].filename == "b.png"
+
+    let all = plan_icon_cache_evictions(entries.view_of(), 0, 0)
+    assert all.len() == 3
+    assert all[0].filename == "a.png"
+    assert all[1].filename == "b.png"
+    assert all[2].filename == "z.png"
+}
