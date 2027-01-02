@@ -9,7 +9,7 @@ A local-first Minecraft Paper server manager written 100% in **Blood** (0.0.30).
 ## Features
 
 - Seven-page desktop app: **Home**, **Servers**, **Content**, **Console**, **Backups**, **Players**, and **Settings**.
-- **Create or update a Paper server** – pick versions and builds from the official Paper API; download progress and cancellation are reported, downloads are SHA-256 and size verified, installed atomically, and servers start with `eula=false` until you explicitly accept the EULA.
+- **Create or update a Paper server** – pick versions and builds from the official Paper API; name and target conflicts are checked before downloading, download progress and cancellation are reported, and downloads are SHA-256 and size verified before installation. New installs record the selected Paper build, start with `eula=false` until you explicitly accept the EULA, and attempt to roll back provisioned files if profile registration fails, reporting any leftovers.
 - **Import an existing server** – scans the JAR, manifest, Paper build, `latest.log`, `server.properties`, plugins, worlds, and EULA state; metadata scans are cached in `meta-cache.json` and invalidated by file fingerprints.
 - **Update Paper** – installs the latest stable build for the same Minecraft version with a JAR backup, rollback path, and build marker.
 - **Server list and detail view** - search registered profiles and open a per-server detail view with Overview, `server.properties` and Players tabs plus quick actions to jump to Console, Backups, Content or Players with that server selected.

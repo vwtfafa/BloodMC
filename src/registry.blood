@@ -175,7 +175,7 @@ pub fn save_registry_file(registry: Registry, path: str) needs { std.sys.Fs } fa
     try { std.sys.Fs.write_atomic(path, bytes)? } catch { e => fail failure("Could not save the server registry: $e") }
 }
 
-pub fn register_profile(mut registry: Registry, name: str, directory: str) -> ServerProfile needs { std.sys.Fs } fails { Fail } {
+pub fn validate_registration(registry: Registry, name: str, directory: str) needs { std.sys.Fs } fails { Fail } {
     if name.trim().is_empty() || directory.trim().is_empty() {
         fail failure("name and directory must not be empty")
     }
@@ -187,6 +187,10 @@ pub fn register_profile(mut registry: Registry, name: str, directory: str) -> Se
             fail failure("that directory is already registered")
         }
     }
+}
+
+pub fn register_profile(mut registry: Registry, name: str, directory: str) -> ServerProfile needs { std.sys.Fs } fails { Fail } {
+    validate_registration(registry.clone(), name.clone(), directory.clone())?
     let profile = ServerProfile {
         id: registry.next_id,
         name: name.trim().clone(),

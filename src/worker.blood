@@ -125,6 +125,25 @@ priv fn register_in(dir: str, name: str, directory: str) -> (Vec<ServerProfile>,
     } catch { Fail { msg } => (Vec<ServerProfile>.new(), "$msg") }
 }
 
+/// Checks all local creation conflicts before Paper downloads or filesystem changes.
+priv fn preflight_create_server(data_dir: str, name: str, directory: str) -> bool needs { std.sys.Fs } fails { Fail } {
+    if !safe_to_delete_files(directory) {
+        fail failure("Refusing to create a server in a drive or system root.")
+    }
+    let target_key = canonical_existing_key(directory)
+    let data_key = canonical_existing_key(data_dir)
+    if target_key == data_key || target_key.starts_with("$data_key/") || data_key.starts_with("$target_key/") {
+        fail failure("The selected server folder must be separate from BloodMC's data folder.")
+    }
+    if path_exists(directory) {
+        if !is_dir(directory) { fail failure("The selected server path is not a directory.") }
+        if list_names(directory)?.len() > 0 { fail failure("Choose an empty directory to create a new server.") }
+    }
+    let registry = load_registry_file(registry_file(data_dir))?
+    validate_registration(registry, name, directory)?
+    !path_exists(directory)
+}
+
 /// IMP-29: reads server.properties and plugin JAR names from a server folder
 /// and derives the pure configuration/network hints for the scanned metadata.
 pub fn server_hints(directory: str, metadata: ServerMetadata) -> Vec<ServerHint> needs { std.sys.Fs } {
@@ -366,23 +385,50 @@ pub fn run_job(
             .Builds { builds: paper_builds(version)?, error: "" }
         } catch { Fail { msg } => .Builds { builds: [], error: msg } }
         .Create { name, directory, version, build } => {
-            let failed = try {
-                let _ = create_server_files(version, build, directory, cancel, download_cancel) { active, received, total =>
-                    let _ = results.try_send(.DownloadProgress {
-                        active,
-                        label: "Paper server download",
-                        received,
-                        total,
-                    })
-                }?
-                invalidate_meta_cache(dir, directory)
-                ""
-            } catch { Fail { msg } => "$msg" }
-            if !failed.is_empty() {
-                .Created { directory, version, build, servers: [], installed: false, error: failed }
-            } else {
-                let (servers, error) = register_in(dir, name, directory)
-                .Created { directory, version, build, servers, installed: true, error }
+            let (created_directory, preflight_error) = try {
+                (Option<bool>.Some(preflight_create_server(dir, name.clone(), directory.clone())?), "")
+            } catch { Fail { msg } => (Option<bool>.None, msg) }
+            match created_directory {
+                .None => .Created { directory, version, build, servers: [], installed: false, error: preflight_error }
+                .Some(owned_directory) => {
+                    let (installed_build, create_error) = try {
+                        let paper_build = create_server_files(version.clone(), build, directory.clone(), cancel, download_cancel) { active, received, total =>
+                            let _ = results.try_send(.DownloadProgress {
+                                active,
+                                label: "Paper server download",
+                                received,
+                                total,
+                            })
+                        }?
+                        (Option<PaperBuild>.Some(paper_build), "")
+                    } catch { Fail { msg } => (Option<PaperBuild>.None, msg) }
+                    match installed_build {
+                        .None => .Created { directory, version, build, servers: [], installed: false, error: create_error }
+                        .Some(paper_build) => {
+                            let (servers, error) = register_in(dir.clone(), name, directory.clone())
+                            if !error.is_empty() {
+                                let rollback_note = rollback_created_server(directory.clone(), paper_build.name, owned_directory)
+                                invalidate_meta_cache(dir, directory.clone())
+                                let failure = if rollback_note.is_empty() {
+                                    "Profile registration failed: $error. Provisioned Paper files were rolled back."
+                                } else {
+                                    "Profile registration failed: $error.$rollback_note"
+                                }
+                                .Created {
+                                    directory,
+                                    version,
+                                    build,
+                                    servers: [],
+                                    installed: false,
+                                    error: failure,
+                                }
+                            } else {
+                                invalidate_meta_cache(dir, directory.clone())
+                                .Created { directory, version, build, servers, installed: true, error: "" }
+                            }
+                        }
+                    }
+                }
             }
         }
         .Import { name, directory } => try {

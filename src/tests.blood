@@ -76,6 +76,67 @@ test "server registry persists and rejects duplicate or empty profiles" {
     }
 }
 
+test "Paper creation preflight rejects registry and target conflicts before mutation" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("data")?
+        let _ = register_server_at("data/servers.json", "One", "servers/one")?
+
+        let duplicate_name = try { let _ = preflight_create_server("data", "one", "servers/two")?; ""; }
+            catch { Fail { msg } => msg }
+        assert duplicate_name == "that profile name is already in use"
+        assert !path_exists("servers")
+
+        let duplicate_directory = try { let _ = preflight_create_server("data", "Two", "servers/one")?; ""; }
+            catch { Fail { msg } => msg }
+        assert duplicate_directory == "that directory is already registered"
+        assert !path_exists("servers")
+
+        let inside_data = try { let _ = preflight_create_server("data", "Two", "data/new-server")?; ""; }
+            catch { Fail { msg } => msg }
+        assert inside_data.contains("separate from BloodMC")
+        assert !path_exists("data/new-server")
+
+        std.sys.Fs.make_dir_all("busy")?
+        put("busy/keep.txt", "existing")?
+        let occupied = try { let _ = preflight_create_server("data", "Two", "busy")?; ""; }
+            catch { Fail { msg } => msg }
+        assert occupied == "Choose an empty directory to create a new server."
+        assert std.sys.Fs.read_text("busy/keep.txt")? == "existing"
+
+        let root = try { let _ = preflight_create_server("data", "Two", "C:/")?; ""; }
+            catch { Fail { msg } => msg }
+        assert root.contains("drive or system root")
+    }
+}
+
+test "Paper creation rollback removes only provisioned files and reports retained data" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("server")?
+        put("server/paper.jar", "jar")?
+        put("server/eula.txt", "eula=false")?
+        put("server/.bloodmc-paper-build", "paper.jar|42")?
+        put("server/keep.txt", "external")?
+
+        let warning = rollback_created_server("server", "paper.jar", true)
+        assert !path_exists("server/paper.jar")
+        assert !path_exists("server/eula.txt")
+        assert !path_exists("server/.bloodmc-paper-build")
+        assert std.sys.Fs.read_text("server/keep.txt")? == "external"
+        assert is_dir("server")
+        assert warning.contains("remains at server")
+
+        let clean = rollback_created_server("server", "paper.jar", false)
+        assert clean.is_empty()
+
+        std.sys.Fs.make_dir_all("new-server")?
+        put("new-server/paper.jar", "jar")?
+        put("new-server/eula.txt", "eula=false")?
+        let removed = rollback_created_server("new-server", "paper.jar", true)
+        assert removed.is_empty()
+        assert !path_exists("new-server")
+    }
+}
+
 test "paper versions sort numerically and builds need a checksum" {
     let versions = parse_versions("{\"versions\":{\"1.21\":[\"1.21.9\",\"1.21.10\"],\"1.20\":[\"1.20.6\"]}}")?
     assert versions[0] == "1.21.10"

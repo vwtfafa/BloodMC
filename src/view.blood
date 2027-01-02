@@ -434,22 +434,29 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     label_semi(mut v, "heading", page_title(s.page), C_TEXT, 24.0)
                     label(mut v, "description", page_description(s.page), C_MUTED, 13.0)
                 }
-                let pill = v.style(ui.Style {
-                    bg: .Some(rgb(C_CARD_HEAD)),
-                    border: .Some(rgb(C_BORDER)),
-                    border_w: 1.0,
-                    radius: 999.0,
-                    pad: ui.Insets.xy(12.0, 7.0),
-                })
-                let dot_color = if s.online { C_SUCCESS } else { C_DANGER }
-                let text_color = if s.online { C_SUCCESS } else { C_DANGER }
-                v.row("connection", ui.Box { style: pill, w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-                    let dot_st = ink(mut v, dot_color, 8.0)
-                    let text_st = ink_med(mut v, text_color, 12.0)
-                    v.text("dot", "●", dot_st)
-                    v.text("text", s.connection, text_st)
+                v.row("header-actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                    let pill = v.style(ui.Style {
+                        bg: .Some(rgb(C_CARD_HEAD)),
+                        border: .Some(rgb(C_BORDER)),
+                        border_w: 1.0,
+                        radius: 999.0,
+                        pad: ui.Insets.xy(12.0, 7.0),
+                    })
+                    let dot_color = if s.online { C_SUCCESS } else { C_DANGER }
+                    let text_color = if s.online { C_SUCCESS } else { C_DANGER }
+                    v.row("connection", ui.Box { style: pill, w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                        let dot_st = ink(mut v, dot_color, 8.0)
+                        let text_st = ink_med(mut v, text_color, 12.0)
+                        v.text("dot", "●", dot_st)
+                        v.text("text", s.connection, text_st)
+                    }
+                    if s.page == Page.Home || (s.page == Page.Servers && s.selected_server.is_some()) {
+                        let primary = btn_primary(mut v)
+                        v.button_styled("new-server", "New Server", primary, Msg.NewServer)
+                    }
                 }
             }
+            divider(mut v, "header-divider")
             if s.quitting {
                 banner(
                     mut v,

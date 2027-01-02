@@ -129,3 +129,11 @@ test "Paper server filenames cannot escape paths or corrupt build markers" {
         catch { Fail { .. } => true }
     assert invalid
 }
+
+test "Paper build metadata marker records the installed JAR and build" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("server")?
+        write_build_marker("server", "paper.jar", 42)?
+        assert std.sys.Fs.read_text("server/.bloodmc-paper-build")? == "paper.jar|42\n"
+    }
+}

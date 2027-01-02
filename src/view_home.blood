@@ -147,7 +147,7 @@ priv fn onboarding_card(s: State, mut v: ui.View<Msg>) {
                 badge(mut v, "where", "Forms below", C_ACCENT_TEXT, C_ACCENT_SOFT, C_ACCENT_BORDER)
             } else {
                 let primary = btn_primary(mut v)
-                v.button_styled("open-setup", "Open server setup", primary, Msg.Nav { page: .Servers })
+                v.button_styled("open-setup", "New Server", primary, Msg.NewServer)
             }
         }
         v.row("step-start", ui.Box { style: item, gap: 12.0, align: .Center, pad: ui.Insets.all(14.0) }) { mut v =>
@@ -169,51 +169,60 @@ priv fn onboarding_card(s: State, mut v: ui.View<Msg>) {
 priv fn home_page(s: State, mut v: ui.View<Msg>) {
     let panel = panel_style(mut v)
     let item = item_style(mut v)
-    let running_text = "0"
-    let attention_text = "0"
-    let attention_color = C_SUCCESS
-    let attention_caption = "No attention items"
+    let running_text = "—"
+    let attention_text = "—"
+    let attention_color = C_MUTED
+    let attention_caption = if s.dashboard_loading { "Checking server health..." } else { "Check server health for current status" }
+    let running_caption = if s.dashboard_loading { "Checking registered servers..." } else { "Dashboard status not loaded" }
     if s.dashboard is .Some(found) {
         running_text = "${found.running_servers}"
         attention_text = "${found.servers_needing_attention}"
+        running_caption = "Servers started under BloodMC"
+        attention_color = C_SUCCESS
         if found.servers_needing_attention > 0 {
             attention_color = if found.critical_count > 0 { C_DANGER } else { C_WARN }
             attention_caption = "${found.critical_count} critical · ${found.warning_count} warning · ${found.info_count} info"
+        } else {
+            attention_caption = "No attention items"
         }
     }
-    v.row("stats", ui.Box { gap: 14.0 }) { mut v =>
-        stat_card(
-            mut v,
-            "count",
-            "REGISTERED SERVERS",
-            "${s.servers.len()}",
-            C_TEXT,
-            if s.servers.is_empty() { "No servers registered yet" } else { "Local Paper server profiles" },
-        )
-        stat_card(
-            mut v,
-            "running",
-            "RUNNING NOW",
-            running_text,
-            if running_text == "0" { C_MUTED } else { C_SUCCESS },
-            "Servers started under BloodMC",
-        )
-        stat_card(
-            mut v,
-            "attention",
-            "NEEDS ATTENTION",
-            attention_text,
-            attention_color,
-            attention_caption,
-        )
-        stat_card(
-            mut v,
-            "backend",
-            "BACKEND STATUS",
-            if s.online { "Connected" } else { "Offline" },
-            if s.online { C_SUCCESS } else { C_DANGER },
-            if s.online { "Local worker is ready" } else { "Check the connection details below" },
-        )
+    v.col("stats", ui.Box { gap: 12.0 }) { mut v =>
+        v.row("server-stats", ui.Box { gap: 12.0 }) { mut v =>
+            stat_card(
+                mut v,
+                "count",
+                "REGISTERED SERVERS",
+                "${s.servers.len()}",
+                C_TEXT,
+                if s.servers.is_empty() { "No servers registered yet" } else { "Local Paper server profiles" },
+            )
+            stat_card(
+                mut v,
+                "running",
+                "RUNNING NOW",
+                running_text,
+                if s.dashboard.is_some() && running_text != "0" { C_SUCCESS } else { C_MUTED },
+                running_caption,
+            )
+        }
+        v.row("health-stats", ui.Box { gap: 12.0 }) { mut v =>
+            stat_card(
+                mut v,
+                "attention",
+                "NEEDS ATTENTION",
+                attention_text,
+                attention_color,
+                attention_caption,
+            )
+            stat_card(
+                mut v,
+                "backend",
+                "BACKEND STATUS",
+                if s.online { "Connected" } else { "Offline" },
+                if s.online { C_SUCCESS } else { C_DANGER },
+                if s.online { "Local worker is ready" } else { "Check the connection details below" },
+            )
+        }
     }
     if s.servers.is_empty() {
         onboarding_card(s, mut v)
@@ -294,7 +303,7 @@ priv fn home_page(s: State, mut v: ui.View<Msg>) {
             label(mut v, "text", "Create a Paper server or import an existing folder.", C_MUTED, 12.5)
             v.row("action", ui.Box {}) { mut v =>
                 let secondary = btn_secondary(mut v)
-                v.button_styled("open", "Open server setup", secondary, Msg.Nav { page: .Servers })
+                v.button_styled("open", "New Server", secondary, Msg.NewServer)
             }
         }
     }
