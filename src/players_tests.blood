@@ -7,6 +7,7 @@ namespace bloodmc
 const NOTCH_UUID: str = "069a79f4-44e9-4726-a5be-fca90c029aa1"
 const NOTCH_UUID_UPPER: str = "069A79F4-44E9-4726-A5BE-FCA90C029AA1"
 const ALEX_UUID: str = "11111111-2222-3333-4444-555555555555"
+const LOW_UUID: str = "66666666-7777-8888-9999-aaaaaaaaaaaa"
 
 test "players: Minecraft names accept 1-16 ASCII word characters only" {
     assert is_valid_mc_name("Notch")
@@ -37,7 +38,28 @@ test "players: UUID validation and normalization" {
     assert !is_valid_uuid("069a79f4-44e9-4726-a5be-fca90c029aa1 ")
     assert normalize_uuid(NOTCH_UUID_UPPER) == NOTCH_UUID
     assert normalize_uuid(NOTCH_UUID) == NOTCH_UUID
+    assert normalize_uuid(" $NOTCH_UUID_UPPER ") == NOTCH_UUID
     assert normalize_uuid("ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB") == "abcdefab-cdef-abcd-efab-cdefabcdefab"
+    assert validate_uuid(NOTCH_UUID_UPPER).is_none()
+    assert (validate_uuid("not-a-uuid") ?? "").contains("UUID")
+}
+
+test "players: IP validation accepts IPv4 and IPv6 and rejects malformed addresses" {
+    assert is_valid_ip("0.0.0.0")
+    assert is_valid_ip("255.255.255.255")
+    assert is_valid_ip("::1")
+    assert is_valid_ip("2001:db8:0:1:2:3:4:5")
+    assert is_valid_ip("::ffff:192.0.2.1")
+    assert !is_valid_ip("")
+    assert !is_valid_ip("256.0.0.1")
+    assert !is_valid_ip("1.2.3")
+    assert !is_valid_ip("1.2.3.4.5")
+    assert !is_valid_ip("2001:db8::gg")
+    assert !is_valid_ip("1:2:3:4:5:6:7:8:9")
+    assert !is_valid_ip("1::2::3")
+    assert !is_valid_ip(":::1")
+    assert validate_ip(" 127.0.0.1 ").is_none()
+    assert (validate_ip("localhost") ?? "").contains("IPv4 or IPv6")
 }
 
 test "players: op levels are validated and clamped to 1..=4" {
@@ -52,7 +74,7 @@ test "players: op levels are validated and clamped to 1..=4" {
 }
 
 test "players: ops parse tolerates optional fields and clamps invalid levels" {
-    let text = "[{\"uuid\":\"$NOTCH_UUID_UPPER\",\"name\":\"Notch\",\"level\":2,\"bypassesPlayerLimit\":true},{\"uuid\":\"$ALEX_UUID\",\"name\":\"Alex\",\"level\":99},{\"uuid\":\"$ALEX_UUID\",\"name\":\"Low\",\"level\":0,\"bypassesPlayerLimit\":false}]"
+    let text = "[{\"uuid\":\"$NOTCH_UUID_UPPER\",\"name\":\"Notch\",\"level\":2,\"bypassesPlayerLimit\":true},{\"uuid\":\"$ALEX_UUID\",\"name\":\"Alex\",\"level\":99},{\"uuid\":\"$LOW_UUID\",\"name\":\"Low\",\"level\":0,\"bypassesPlayerLimit\":false}]"
     let ops = parse_ops(text.clone())?
     assert ops.len() == 3
     assert ops[0].uuid == NOTCH_UUID
@@ -74,7 +96,7 @@ test "players: ops parse tolerates optional fields and clamps invalid levels" {
 }
 
 test "players: ops parse skips malformed entries and rejects invalid JSON" {
-    let mixed = "[42,{\"name\":\"NoUuid\"},{\"uuid\":\"$NOTCH_UUID\"},{\"uuid\":\"$NOTCH_UUID\",\"name\":\"\"},{\"uuid\":\"$NOTCH_UUID\",\"name\":\"Notch\",\"level\":3}]"
+    let mixed = "[42,{\"name\":\"NoUuid\"},{\"uuid\":\"$NOTCH_UUID\"},{\"uuid\":\"$NOTCH_UUID\",\"name\":\"\"},{\"uuid\":\"bad\",\"name\":\"BadUuid\"},{\"uuid\":\"$NOTCH_UUID\",\"name\":\"Notch!\"},{\"uuid\":\"$NOTCH_UUID\",\"name\":\"Notch\",\"level\":3}]"
     let ops = parse_ops(mixed)?
     assert ops.len() == 1
     assert ops[0].name == "Notch"
@@ -91,6 +113,14 @@ test "players: ops parse skips malformed entries and rejects invalid JSON" {
         false
     } catch { Fail { .. } => true }
     assert not_array
+}
+
+test "players: parsing duplicate ops keeps the last valid entry" {
+    let text = "[{\"uuid\":\"$NOTCH_UUID\",\"name\":\"Notch\",\"level\":2},{\"uuid\":\"$NOTCH_UUID_UPPER\",\"name\":\"NOTCH\",\"level\":4}]"
+    let ops = parse_ops(text)?
+    assert ops.len() == 1
+    assert ops[0].name == "NOTCH"
+    assert ops[0].level == 4
 }
 
 test "players: ops serialization round trips with camelCase Paper field" {
@@ -142,6 +172,13 @@ test "players: whitelist parse and serialize round trip" {
     assert wrong_shape
 }
 
+test "players: whitelist parsing validates identities and collapses duplicates" {
+    let text = "[{\"uuid\":\"$NOTCH_UUID\",\"name\":\"Notch\"},{\"uuid\":\"$NOTCH_UUID_UPPER\",\"name\":\"NOTCH\"},{\"uuid\":\"bad\",\"name\":\"Bad\"},{\"uuid\":\"$ALEX_UUID\",\"name\":\"Bad Name\"}]"
+    let list = parse_whitelist(text)?
+    assert list.len() == 1
+    assert list[0].name == "NOTCH"
+}
+
 test "players: banned players parse tolerates missing optional fields" {
     let text = "[{\"uuid\":\"$NOTCH_UUID_UPPER\",\"name\":\"Notch\",\"created\":\"2026-01-01 00:00:00 +0000\",\"source\":\"Server\",\"expires\":\"forever\",\"reason\":\"griefing\"},{\"uuid\":\"$ALEX_UUID\",\"name\":\"Alex\"}]"
     let bans = parse_banned_players(text)?
@@ -174,6 +211,14 @@ test "players: banned players parse tolerates missing optional fields" {
         false
     } catch { Fail { .. } => true }
     assert wrong_shape
+}
+
+test "players: banned-player parsing validates identities and collapses duplicates" {
+    let text = "[{\"uuid\":\"$NOTCH_UUID\",\"name\":\"Notch\",\"reason\":\"first\"},{\"uuid\":\"$NOTCH_UUID_UPPER\",\"name\":\"NOTCH\",\"reason\":\"last\"},{\"uuid\":\"bad\",\"name\":\"Bad\"}]"
+    let bans = parse_banned_players(text)?
+    assert bans.len() == 1
+    assert bans[0].name == "NOTCH"
+    assert bans[0].reason == .Some("last".clone())
 }
 
 test "players: banned players serialize fills defaults and escapes strings" {
@@ -355,11 +400,52 @@ test "players: banned player upsert and remove by UUID and case-insensitive name
     assert remove_banned_player(bans, NOTCH_UUID.clone()).is_empty()
 }
 
+test "players: banned IP parsing serialization and case-insensitive mutation" {
+    assert parse_banned_ips("")?.is_empty()
+    assert parse_banned_ips(" \r\n")?.is_empty()
+    let parsed = parse_banned_ips("[{\"ip\":\"192.0.2.1\",\"reason\":\"first\"},{\"ip\":\"192.0.2.1\",\"reason\":\"last\"},{\"ip\":\"bad\"},42]")?
+    assert parsed.len() == 1
+    assert parsed[0].reason == .Some("last".clone())
+
+    let original = BannedIpEntry {
+        ip: "2001:db8::1".clone(),
+        created: .Some("now".clone()),
+        source: .Some("Server".clone()),
+        expires: .Some("forever".clone()),
+        reason: .Some("rule \"x\"\nnext".clone()),
+    }
+    let serialized = serialize_banned_ips([original.clone()])
+    assert parse_banned_ips(serialized)? == [original]
+
+    let replaced = upsert_banned_ip(parsed, BannedIpEntry {
+        ip: "192.0.2.1".clone(),
+        created: .None,
+        source: .None,
+        expires: .None,
+        reason: .Some("updated".clone()),
+    })
+    assert replaced.len() == 1
+    assert replaced[0].reason == .Some("updated".clone())
+    assert remove_banned_ip(replaced, "192.0.2.1").is_empty()
+
+    let malformed = try {
+        let _ = parse_banned_ips("{")?
+        false
+    } catch { Fail { .. } => true }
+    assert malformed
+    let wrong_shape = try {
+        let _ = parse_banned_ips("{}")?
+        false
+    } catch { Fail { .. } => true }
+    assert wrong_shape
+}
+
 test "players: access-list paths live directly under the server root" {
     assert ops_path("G:/srv") == "G:/srv/ops.json"
     assert ops_path("G:/srv/") == "G:/srv/ops.json"
     assert ops_path("") == "ops.json"
     assert whitelist_path("G:/srv") == "G:/srv/whitelist.json"
     assert banned_players_path("G:/srv") == "G:/srv/banned-players.json"
+    assert banned_ips_path("G:/srv") == "G:/srv/banned-ips.json"
     assert banned_players_path("C:\\mc\\srv") == "C:\\mc\\srv/banned-players.json"
 }

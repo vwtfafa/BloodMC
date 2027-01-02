@@ -1,11 +1,10 @@
 namespace bloodmc
 
 // IMP-21 foundation: pure helpers for the Minecraft/Paper player access lists
-// (`ops.json`, `whitelist.json`, `banned-players.json`). Parsing is tolerant of
-// missing optional fields and malformed individual entries, while invalid JSON
-// or a non-array document fails cleanly with `Fail`. The file loaders use
-// `read_optional` (missing file = empty list) and `atomic_write_text` so a
-// crash never leaves half-written JSON behind.
+// (`ops.json`, `whitelist.json`, `banned-players.json`, `banned-ips.json`).
+// Parsing is tolerant of malformed individual entries, while invalid JSON or a
+// non-array document fails cleanly with `Fail`. Loaders treat missing files as
+// empty lists and saves use `atomic_write_text`.
 
 pub const OP_LEVEL_MIN: u64 = 1
 pub const OP_LEVEL_MAX: u64 = 4
@@ -13,6 +12,7 @@ pub const OP_LEVEL_MAX: u64 = 4
 pub const OPS_FILE_NAME: str = "ops.json"
 pub const WHITELIST_FILE_NAME: str = "whitelist.json"
 pub const BANNED_PLAYERS_FILE_NAME: str = "banned-players.json"
+pub const BANNED_IPS_FILE_NAME: str = "banned-ips.json"
 
 // ---------------------------------------------------------------------------
 // Validation helpers
@@ -49,8 +49,119 @@ pub fn is_valid_uuid(uuid: str) -> bool {
     true
 }
 
+/// IPv4 or IPv6 address accepted by Minecraft's IP-ban list.
+pub fn is_valid_ip(ip: str) -> bool {
+    is_valid_ipv4(ip) || is_valid_ipv6(ip)
+}
+
+priv fn is_valid_ipv4(ip: str) -> bool {
+    let segments: u64 = 0
+    let segment_start: u64 = 0
+    for i in 0..ip.len() {
+        let c = ip.byte(i)
+        if c == '.' {
+            if !valid_ipv4_octet("${ip[segment_start..i]}") { return false }
+            segments += 1
+            segment_start = i + 1
+        } else if c < '0' || c > '9' {
+            return false
+        }
+    }
+    if !valid_ipv4_octet("${ip[segment_start..ip.len()]}") { return false }
+    segments == 3
+}
+
+priv fn valid_ipv4_octet(text: str) -> bool {
+    if text.is_empty() || text.len() > 3 { return false }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return false }
+        value = value * 10 + (c - '0').to_u64()
+    }
+    value <= 255
+}
+
+priv fn ipv6_group_count(part: str) -> Option<u64> {
+    if part.is_empty() { return Option<u64>.Some(0) }
+    let groups: u64 = 0
+    let start: u64 = 0
+    for i in 0..part.len() {
+        if part.byte(i) != ':' { continue }
+        let group = "${part[start..i]}"
+        if group.contains(".") {
+            if i + 1 != part.len() || !is_valid_ipv4(group) { return .None }
+            groups += 2
+        } else {
+            if group.is_empty() || group.len() > 4 { return .None }
+            for j in 0..group.len() {
+                if !is_hex_digit(group.byte(j)) { return .None }
+            }
+            groups += 1
+        }
+        start = i + 1
+    }
+    let group = "${part[start..part.len()]}"
+    if group.contains(".") {
+        if !is_valid_ipv4(group) { return .None }
+        groups += 2
+    } else {
+        if group.is_empty() || group.len() > 4 { return .None }
+        for j in 0..group.len() {
+            if !is_hex_digit(group.byte(j)) { return .None }
+        }
+        groups += 1
+    }
+    Option<u64>.Some(groups)
+}
+
+priv fn is_valid_ipv6(ip: str) -> bool {
+    if !ip.contains(":") { return false }
+    let first_compression: Option<u64> = .None
+    let i: u64 = 0
+    while i + 1 < ip.len() {
+        if ip.byte(i) == ':' && ip.byte(i + 1) == ':' {
+            if first_compression.is_some() { return false }
+            first_compression = .Some(i)
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    match first_compression {
+        .Some(at) => {
+            let left = "${ip[0..at]}"
+            let right = "${ip[(at + 2)..ip.len()]}"
+            match (ipv6_group_count(left), ipv6_group_count(right)) {
+                (.Some(a), .Some(b)) => a + b < 8,
+                _ => false,
+            }
+        }
+        .None => match ipv6_group_count(ip) {
+            .Some(count) => count == 8,
+            .None => false,
+        },
+    }
+}
+
+pub fn validate_uuid(uuid: str) -> Option<str> {
+    if is_valid_uuid(uuid.trim()) {
+        .None
+    } else {
+        .Some("must be a UUID in 8-4-4-4-12 hexadecimal format".clone())
+    }
+}
+
+pub fn validate_ip(ip: str) -> Option<str> {
+    if is_valid_ip(ip.trim()) {
+        .None
+    } else {
+        .Some("must be a valid IPv4 or IPv6 address".clone())
+    }
+}
+
 /// Lowercase form used to compare UUIDs independent of how a file spells them.
-pub fn normalize_uuid(uuid: str) -> str { lower(uuid.clone()) }
+pub fn normalize_uuid(uuid: str) -> str { lower(uuid.trim().clone()) }
 
 /// Op permission level clamped to the vanilla range 1..=4.
 pub fn clamp_op_level(level: u64) -> u64 {
@@ -91,6 +202,15 @@ pub struct BannedPlayerEntry {
     pub reason: Option<str>
 }
 
+@derive(Eq)
+pub struct BannedIpEntry {
+    pub ip: str
+    pub created: Option<str>
+    pub source: Option<str>
+    pub expires: Option<str>
+    pub reason: Option<str>
+}
+
 // JSON shapes mirroring Paper's field names exactly. `bypassesPlayerLimit` is
 // camelCase on disk even though the Blood field is snake_case.
 @derive(std.Json)
@@ -117,6 +237,15 @@ priv struct BanJson {
     reason: str
 }
 
+@derive(std.Json)
+priv struct BanIpJson {
+    ip: str
+    created: str
+    source: str
+    expires: str
+    reason: str
+}
+
 // ---------------------------------------------------------------------------
 // Paths
 // ---------------------------------------------------------------------------
@@ -124,6 +253,7 @@ priv struct BanJson {
 pub fn ops_path(root: str) -> str { join_data_path(root, OPS_FILE_NAME) }
 pub fn whitelist_path(root: str) -> str { join_data_path(root, WHITELIST_FILE_NAME) }
 pub fn banned_players_path(root: str) -> str { join_data_path(root, BANNED_PLAYERS_FILE_NAME) }
+pub fn banned_ips_path(root: str) -> str { join_data_path(root, BANNED_IPS_FILE_NAME) }
 
 // ---------------------------------------------------------------------------
 // JSON helpers
@@ -157,12 +287,12 @@ pub fn parse_ops(text: str) -> Vec<OpEntry> fails { Fail } {
         if !item.is_object() { continue }
         let .Some(uuid) = json_str(item, "uuid") else { continue }
         let .Some(name) = json_str(item, "name") else { continue }
-        if uuid.trim().is_empty() || name.trim().is_empty() { continue }
+        if !is_valid_uuid(uuid.trim()) || !is_valid_mc_name(name.trim()) { continue }
         let raw_level = json_u64(item, "level") ?? OP_LEVEL_MIN
         let bypass = json_bool(item, "bypassesPlayerLimit") ?? json_bool(item, "bypasses_player_limit") ?? false
-        out.push(OpEntry {
+        out = upsert_op(out, OpEntry {
             uuid: normalize_uuid(uuid.clone()),
-            name,
+            name: name.trim().clone(),
             level: clamp_op_level(raw_level),
             bypasses_player_limit: bypass,
         })
@@ -209,10 +339,10 @@ pub fn parse_whitelist(text: str) -> Vec<WhitelistEntry> fails { Fail } {
         if !item.is_object() { continue }
         let .Some(uuid) = json_str(item, "uuid") else { continue }
         let .Some(name) = json_str(item, "name") else { continue }
-        if uuid.trim().is_empty() || name.trim().is_empty() { continue }
-        out.push(WhitelistEntry {
+        if !is_valid_uuid(uuid.trim()) || !is_valid_mc_name(name.trim()) { continue }
+        out = upsert_whitelist(out, WhitelistEntry {
             uuid: normalize_uuid(uuid.clone()),
-            name,
+            name: name.trim().clone(),
         })
     }
     out
@@ -255,10 +385,10 @@ pub fn parse_banned_players(text: str) -> Vec<BannedPlayerEntry> fails { Fail } 
         if !item.is_object() { continue }
         let uuid = json_str(item, "uuid") ?? ""
         let name = json_str(item, "name") ?? ""
-        if uuid.trim().is_empty() && name.trim().is_empty() { continue }
-        out.push(BannedPlayerEntry {
+        if !is_valid_uuid(uuid.trim()) || !is_valid_mc_name(name.trim()) { continue }
+        out = upsert_banned_player(out, BannedPlayerEntry {
             uuid: normalize_uuid(uuid.clone()),
-            name,
+            name: name.trim().clone(),
             created: json_str(item, "created"),
             source: json_str(item, "source"),
             expires: json_str(item, "expires"),
@@ -266,6 +396,57 @@ pub fn parse_banned_players(text: str) -> Vec<BannedPlayerEntry> fails { Fail } 
         })
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// Banned IPs
+// ---------------------------------------------------------------------------
+
+pub fn parse_banned_ips(text: str) -> Vec<BannedIpEntry> fails { Fail } {
+    let out: Vec<BannedIpEntry> = []
+    if text.trim().is_empty() { return out }
+    let value = parse_json(text, "banned-ips.json")?
+    if !value.is_array() { fail failure("banned-ips.json must contain a JSON array.") }
+    for i in 0..value.len() {
+        let .Some(item) = value.at_view(i) else { continue }
+        if !item.is_object() { continue }
+        let .Some(ip) = json_str(item, "ip") else { continue }
+        if !is_valid_ip(ip.trim()) { continue }
+        out = upsert_banned_ip(out, BannedIpEntry {
+            ip: ip.trim().clone(),
+            created: json_str(item, "created"),
+            source: json_str(item, "source"),
+            expires: json_str(item, "expires"),
+            reason: json_str(item, "reason"),
+        })
+    }
+    out
+}
+
+pub fn serialize_banned_ips(entries: [BannedIpEntry]) -> str {
+    let items: Vec<BanIpJson> = []
+    for entry in entries {
+        items.push(BanIpJson {
+            ip: entry.ip.trim().clone(),
+            created: optional_str_or(entry.created.clone(), ""),
+            source: optional_str_or(entry.source.clone(), ""),
+            expires: optional_str_or(entry.expires.clone(), "forever"),
+            reason: optional_str_or(entry.reason.clone(), "Banned by an operator."),
+        })
+    }
+    std.json.encode_pretty<Vec<BanIpJson>>(items)
+}
+
+pub fn load_banned_ips(root: str) -> Vec<BannedIpEntry> needs { std.sys.Fs } fails { Fail } {
+    let path = banned_ips_path(root)
+    if !path_exists(path.clone()) { return [] }
+    let .Some(text) = read_optional(path) else { fail failure("Could not read banned-ips.json.") }
+    parse_banned_ips(text)?
+}
+
+pub fn save_banned_ips(root: str, entries: [BannedIpEntry]) needs { std.sys.Fs } fails { Fail } {
+    ensure_root_dir(root)?
+    atomic_write_text(banned_ips_path(root), serialize_banned_ips(entries))?
 }
 
 pub fn serialize_banned_players(entries: [BannedPlayerEntry]) -> str {
@@ -421,6 +602,41 @@ pub fn remove_banned_player(entries: [BannedPlayerEntry], selector: str) -> Vec<
     let out: Vec<BannedPlayerEntry> = []
     for existing in entries {
         if !selector_matches(existing.uuid.clone(), existing.name.clone(), selector.clone()) {
+            out.push(existing.clone())
+        }
+    }
+    out
+}
+
+pub fn upsert_banned_ip(entries: [BannedIpEntry], entry: BannedIpEntry) -> Vec<BannedIpEntry> {
+    let out: Vec<BannedIpEntry> = []
+    let incoming = BannedIpEntry {
+        ip: entry.ip.trim().clone(),
+        created: entry.created.clone(),
+        source: entry.source.clone(),
+        expires: entry.expires.clone(),
+        reason: entry.reason.clone(),
+    }
+    let placed = false
+    for existing in entries {
+        if lower(existing.ip.trim()) == lower(incoming.ip.clone()) {
+            if !placed {
+                out.push(incoming.clone())
+                placed = true
+            }
+        } else {
+            out.push(existing.clone())
+        }
+    }
+    if !placed { out.push(incoming) }
+    out
+}
+
+pub fn remove_banned_ip(entries: [BannedIpEntry], selector: str) -> Vec<BannedIpEntry> {
+    let out: Vec<BannedIpEntry> = []
+    let wanted = lower(selector.trim())
+    for existing in entries {
+        if lower(existing.ip.trim()) != wanted {
             out.push(existing.clone())
         }
     }

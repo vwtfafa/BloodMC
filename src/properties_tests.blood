@@ -44,6 +44,32 @@ test "IMP-20 properties parse get set preserve comments order and CRLF" {
     assert set_property("", "motd", "Fresh") == "motd=Fresh\n"
 }
 
+test "IMP-20 properties handle escaped separators duplicates and line endings" {
+    let text = "  # comment\r\nserver-port : 25565 \r\nmotd = Say \\= and \\\\ now\r\nbare-key\r\nwhite\t: trimmed\r\nserver-port=25566\r\n"
+    assert (get_property(text.clone(), "server-port") ?? "") == "25565"
+    assert (get_property(text.clone(), "motd") ?? "") == "Say = and \\ now"
+    assert (get_property(text.clone(), "bare-key") ?? "") == ""
+    assert (get_property(text.clone(), "white") ?? "") == "trimmed"
+
+    let updated = set_property(text.clone(), "server-port", "25567")
+    assert updated.contains("server-port=25567\r\n")
+    assert !updated.contains("server-port :")
+    assert !updated.contains("server-port=25566")
+    assert updated.starts_with("  # comment\r\n")
+
+    let with_backslash = set_property("motd=old\n", "motd", "literal \\ value")
+    assert (get_property(with_backslash.clone(), "motd") ?? "") == "literal \\ value"
+    let appended = set_property("", "motd", "literal \\ value")
+    assert (get_property(appended, "motd") ?? "") == "literal \\ value"
+    let leading = set_property("", "motd", "  padded")
+    assert (get_property(leading, "motd") ?? "") == "  padded"
+    let multiline = set_property("motd=old\n", "motd", "line1\nline2")
+    assert !multiline.contains("line1\nline2")
+    assert validate_properties_text(multiline).is_some()
+    assert (get_property("motd=\\ leading\\tvalue", "motd") ?? "") == " leading\tvalue"
+    assert validate_properties_text("motd=one\\ntwo").is_some()
+}
+
 test "IMP-20 property validation accepts good values and rejects bad ones" {
     assert validate_property("server-port", "25565").is_none()
     assert validate_property("server-port", "1").is_none()
@@ -60,9 +86,15 @@ test "IMP-20 property validation accepts good values and rejects bad ones" {
     assert validate_property("max-players", "0").is_none()
     assert validate_property("max-players", "-2").is_some()
     assert validate_property("view-distance", "10").is_none()
+    assert validate_property("view-distance", "2").is_none()
+    assert validate_property("view-distance", "1").is_some()
+    assert validate_property("view-distance", "33").is_some()
     assert validate_property("simulation-distance", "12").is_none()
+    assert validate_property("simulation-distance", "33").is_some()
     assert validate_property("spawn-protection", "16").is_none()
     assert validate_property("spawn-protection", "x").is_some()
+    assert validate_property("spawn-protection", "2147483648").is_some()
+    assert validate_property("max-players", "2147483648").is_some()
 
     assert validate_property("difficulty", "peaceful").is_none()
     assert validate_property("difficulty", "easy").is_none()
