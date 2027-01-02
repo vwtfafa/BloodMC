@@ -1,0 +1,129 @@
+namespace bloodmc
+
+// IMP-31 pure manifest signing-payload and cryptographic verification helpers.
+//
+// The canonical payload is:
+// `bloodmc-update-v1\ncommit=<commit>\nsha256=<sha256>\nsize=<size>\nseq=<seq or empty>\n`
+// Field values must not contain LF or CR; this prevents ambiguous newline-delimited payloads.
+
+/// Returns true when text is exactly 64 characters of hexadecimal.
+pub fn is_valid_sha256_hex(text: str) -> bool {
+    if text.len() != 64 { return false }
+    is_hex_chars(text)
+}
+
+/// Returns true when text is exactly 32 bytes of hexadecimal Ed25519 public-key material.
+pub fn is_valid_ed25519_public_key_hex(text: str) -> bool {
+    if text.len() != 64 { return false }
+    is_hex_chars(text)
+}
+
+/// Returns true when text is exactly 64 bytes of hexadecimal Ed25519 signature material.
+pub fn is_valid_ed25519_signature_hex(text: str) -> bool {
+    if text.len() != 128 { return false }
+    is_hex_chars(text)
+}
+
+/// Alias helpers for concise manifest validation call sites.
+pub fn validate_sha256_hex(text: str) -> bool { is_valid_sha256_hex(text) }
+pub fn validate_ed25519_public_key_hex(text: str) -> bool { is_valid_ed25519_public_key_hex(text) }
+pub fn validate_ed25519_signature_hex(text: str) -> bool { is_valid_ed25519_signature_hex(text) }
+
+/// Formats a deterministic Ed25519 signing payload.
+/// `.None` is returned for newline-containing commit or digest values, or an invalid digest.
+pub fn canonical_manifest_payload(
+    commit: str,
+    sha256: str,
+    size: u64,
+    seq: Option<u64>,
+) -> Option<str> {
+    if commit.contains("\n") || commit.contains("\r") { return .None }
+    if sha256.contains("\n") || sha256.contains("\r") { return .None }
+    let digest = std.text.ascii_lower_str(sha256)
+    if !is_valid_sha256_hex(digest) { return .None }
+    let seq_value = match seq {
+        .Some(n) => "$n",
+        .None => "",
+    }
+    .Some("bloodmc-update-v1\ncommit=$commit\nsha256=$digest\nsize=$size\nseq=$seq_value\n")
+}
+
+/// Formatting alias with the same deterministic and reject-on-newline behavior.
+pub fn canonical_manifest_signing_payload(
+    commit: str,
+    sha256: str,
+    size: u64,
+    seq: Option<u64>,
+) -> Option<str> {
+    canonical_manifest_payload(commit, sha256, size, seq)
+}
+
+/// True only when both sequences are present and the offered sequence is older.
+pub fn check_anti_rollback(current_seq: Option<u64>, offered_seq: Option<u64>) -> bool {
+    match current_seq {
+        .Some(current) => match offered_seq {
+            .Some(offered) => offered < current,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+/// Verifies a hex-encoded Ed25519 signature over a UTF-8 message.
+///
+/// Blood 0.0.30 provides `std.crypto.ed25519_verify_bytes(key, message, signature)`;
+/// this wrapper validates lengths and hex before decoding and using that API.
+pub fn verify_ed25519_signature_hex(public_key_hex: str, message: str, signature_hex: str) -> bool {
+    if !is_valid_ed25519_public_key_hex(public_key_hex) { return false }
+    if !is_valid_ed25519_signature_hex(signature_hex) { return false }
+
+    let key: [u8; 32] = [0u8; 32]
+    let signature: [u8; 64] = [0u8; 64]
+    let key_ok = try {
+        let _ = std.enc.hex_decode(public_key_hex, mut key)?
+        true
+    } catch { _e => false }
+    if !key_ok { return false }
+    let sig_ok = try {
+        let _ = std.enc.hex_decode(signature_hex, mut signature)?
+        true
+    } catch { _e => false }
+    if !sig_ok { return false }
+
+    let message_bytes: [u8] = message
+    match std.crypto.ed25519_verify_bytes(key, message_bytes, signature) {
+        .Valid => true,
+        .Invalid => false,
+    }
+}
+
+/// Verifies the signature for a manifest entry, when key and signature are both present.
+/// Missing key or signature returns true for backwards-compatible unsigned releases.
+pub fn verify_manifest_signature_hex(
+    commit: str,
+    sha256: str,
+    size: u64,
+    seq: Option<u64>,
+    signature_hex: str,
+    public_key_hex: str,
+) -> bool {
+    let key = public_key_hex.trim()
+    let signature = signature_hex.trim()
+    if key.is_empty() || signature.is_empty() { return true }
+    let payload = match canonical_manifest_payload(commit, sha256, size, seq) {
+        .Some(value) => value,
+        .None => return false,
+    }
+    verify_ed25519_signature_hex(key, payload, signature)
+}
+
+priv fn is_hex_chars(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let hex = (c >= '0' && c <= '9')
+            || (c >= 'a' && c <= 'f')
+            || (c >= 'A' && c <= 'F')
+        if !hex { return false }
+    }
+    true
+}
