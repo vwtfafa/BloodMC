@@ -1,0 +1,199 @@
+namespace bloodmc
+
+@derive(Copy, Eq)
+pub enum JvmPreset {
+    Balanced
+    Aikar
+    GenerationalZgc
+    Lightweight
+}
+
+pub struct JvmPresetResult {
+    pub flags: Vec<str>
+    pub warnings: Vec<str>
+}
+
+pub struct ExtraJvmValidation {
+    pub flags: Vec<str>
+    pub error: Option<str>
+    pub warnings: Vec<str>
+}
+
+/// Builds the JVM arguments for a preset, including heap bounds. The ZGC
+/// preset remains selectable on older Java versions but reports its minimum.
+pub fn jvm_preset_flags(preset: JvmPreset, heap_mb: u64, java_major: u64) -> JvmPresetResult {
+    let flags: Vec<str> = []
+    let warnings: Vec<str> = []
+
+    if heap_mb == 0 {
+        warnings.push("Heap size must be greater than 0 MiB.".clone())
+        return JvmPresetResult { flags, warnings }
+    }
+
+    let half = heap_mb / 2u64
+    let xms = if half < 512u64 { half } else { 512u64 }
+    flags.push("-Xms${xms}M")
+    flags.push("-Xmx${heap_mb}M")
+
+    match preset {
+        .Balanced => {
+            flags.push("-XX:+UseG1GC")
+            flags.push("-XX:MaxGCPauseMillis=200")
+            flags.push("-XX:+ParallelRefProcEnabled")
+        }
+        .Aikar => {
+            flags.push("-XX:+UseG1GC")
+            flags.push("-XX:+ParallelRefProcEnabled")
+            flags.push("-XX:MaxGCPauseMillis=200")
+            flags.push("-XX:+UnlockExperimentalVMOptions")
+            flags.push("-XX:+DisableExplicitGC")
+            flags.push("-XX:+AlwaysPreTouch")
+            flags.push("-XX:G1MaxNewSizePercent=40")
+            flags.push("-XX:G1HeapRegionSize=8M")
+            flags.push("-XX:G1HeapWastePercent=5")
+            flags.push("-XX:G1MixedGCCountTarget=4")
+            flags.push("-XX:G1MixedGCLiveThresholdPercent=90")
+            flags.push("-XX:G1RSetUpdatingPauseTimePercent=5")
+            flags.push("-XX:SurvivorRatio=32")
+            flags.push("-XX:+PerfDisableSharedMem")
+            flags.push("-XX:MaxTenuringThreshold=1")
+            if heap_mb > 12_288u64 {
+                flags.push("-XX:G1NewSizePercent=40")
+                flags.push("-XX:G1ReservePercent=15")
+                flags.push("-XX:InitiatingHeapOccupancyPercent=20")
+            } else {
+                flags.push("-XX:G1NewSizePercent=30")
+                flags.push("-XX:G1ReservePercent=20")
+                flags.push("-XX:InitiatingHeapOccupancyPercent=15")
+            }
+        }
+        .GenerationalZgc => {
+            flags.push("-XX:+UseZGC")
+            flags.push("-XX:+ZGenerational")
+            if java_major < 21 {
+                warnings.push("Generational ZGC requires Java 21 or newer.".clone())
+            }
+        }
+        .Lightweight => {
+            flags.push("-XX:+UseG1GC")
+            flags.push("-XX:MaxGCPauseMillis=250")
+        }
+    }
+
+    JvmPresetResult { flags, warnings }
+}
+
+/// Splits free-form JVM arguments into argv tokens and reports unsafe syntax,
+/// duplicate heap bounds, and flags that may be unknown or operationally risky.
+pub fn validate_extra_jvm_flags(raw: str) -> ExtraJvmValidation {
+    let flags: Vec<str> = []
+    let warnings: Vec<str> = []
+
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c == 0 {
+            return invalid_jvm_flags("JVM arguments must not contain null bytes.")
+        }
+        if c < 32 || c == 127 {
+            return invalid_jvm_flags("JVM arguments must not contain control characters.")
+        }
+        if is_shell_token(c) {
+            return invalid_jvm_flags("JVM arguments must not contain shell metacharacters.")
+        }
+    }
+
+    let seen_xmx = false
+    let seen_xms = false
+    for token in raw.split(" ") {
+        if token.is_empty() { continue }
+        let valid_prefix = token.starts_with("-D") || token.starts_with("-X") || token.starts_with("-XX:")
+        if !valid_prefix || token == "-D" || token == "-X" || token == "-XX:" {
+            return invalid_jvm_flags("Invalid JVM argument '$token'. Use individual -D, -X or -XX: arguments.")
+        }
+
+        if token.starts_with("-Xmx") {
+            if seen_xmx {
+                return invalid_jvm_flags("Specify -Xmx at most once.")
+            }
+            if token.len() == 4 {
+                return invalid_jvm_flags("-Xmx requires a heap size.")
+            }
+            seen_xmx = true
+        } else if token.starts_with("-Xms") {
+            if seen_xms {
+                return invalid_jvm_flags("Specify -Xms at most once.")
+            }
+            if token.len() == 4 {
+                return invalid_jvm_flags("-Xms requires a heap size.")
+            }
+            seen_xms = true
+        }
+
+        if is_risky_jvm_flag(token) {
+            warnings.push("JVM flag '$token' can cause compatibility or stability issues.".clone())
+        } else if token.starts_with("-XX:") && !is_known_xx_flag(token) {
+            warnings.push("Unrecognized JVM flag '$token'; verify it is supported by your Java version.".clone())
+        } else if token.starts_with("-X") && !token.starts_with("-XX:") && !is_known_x_flag(token) {
+            warnings.push("Unrecognized JVM flag '$token'; verify it is supported by your Java version.".clone())
+        }
+        flags.push(token.clone())
+    }
+
+    ExtraJvmValidation { flags, error: .None, warnings }
+}
+
+priv fn invalid_jvm_flags(message: str) -> ExtraJvmValidation {
+    ExtraJvmValidation {
+        flags: [],
+        error: .Some(message.clone()),
+        warnings: [],
+    }
+}
+
+priv fn is_shell_token(c: u8) -> bool {
+    c == 34 || c == 36 || c == 37 || c == 38 || c == 39
+        || c == 40 || c == 41 || c == 59 || c == 60 || c == 62
+        || c == 94 || c == 96 || c == 124
+}
+
+priv fn is_risky_jvm_flag(token: str) -> bool {
+    token.starts_with("-XX:+UseSerialGC")
+        || token.starts_with("-XX:+UseParallelGC")
+        || token.starts_with("-XX:+UseConcMarkSweepGC")
+        || token.starts_with("-XX:+AggressiveOpts")
+        || token.starts_with("-XX:+UnlockDiagnosticVMOptions")
+        || token.starts_with("-XX:+DisableExplicitGC")
+        || token.starts_with("-Xmn")
+}
+
+priv fn is_known_xx_flag(token: str) -> bool {
+    token == "-XX:+UseG1GC"
+        || token == "-XX:+UseZGC"
+        || token == "-XX:+ZGenerational"
+        || token == "-XX:+ParallelRefProcEnabled"
+        || token == "-XX:+UnlockExperimentalVMOptions"
+        || token == "-XX:+DisableExplicitGC"
+        || token == "-XX:+AlwaysPreTouch"
+        || token == "-XX:+PerfDisableSharedMem"
+        || has_option_value(token, "-XX:MaxGCPauseMillis=")
+        || has_option_value(token, "-XX:G1NewSizePercent=")
+        || has_option_value(token, "-XX:G1MaxNewSizePercent=")
+        || has_option_value(token, "-XX:G1HeapRegionSize=")
+        || has_option_value(token, "-XX:G1ReservePercent=")
+        || has_option_value(token, "-XX:G1HeapWastePercent=")
+        || has_option_value(token, "-XX:G1MixedGCCountTarget=")
+        || has_option_value(token, "-XX:InitiatingHeapOccupancyPercent=")
+        || has_option_value(token, "-XX:G1MixedGCLiveThresholdPercent=")
+        || has_option_value(token, "-XX:G1RSetUpdatingPauseTimePercent=")
+        || has_option_value(token, "-XX:SurvivorRatio=")
+        || has_option_value(token, "-XX:MaxTenuringThreshold=")
+}
+
+priv fn has_option_value(token: str, prefix: str) -> bool {
+    token.starts_with(prefix) && token.len() > prefix.len()
+}
+
+priv fn is_known_x_flag(token: str) -> bool {
+    token.starts_with("-Xms") || token.starts_with("-Xmx") || token.starts_with("-Xss")
+        || token.starts_with("-Xmn") || token.starts_with("-Xlog")
+}

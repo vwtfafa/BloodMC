@@ -1,0 +1,83 @@
+namespace bloodmc
+
+test "batch_ops start skips ineligible servers and reports all reasons" {
+    let items: Vec<BatchItem> = []
+    items.push(BatchItem { server_name: "ready", is_running: false, has_eula: true, has_port_conflict: false })
+    items.push(BatchItem { server_name: "running", is_running: true, has_eula: true, has_port_conflict: false })
+    items.push(BatchItem { server_name: "no-eula", is_running: false, has_eula: false, has_port_conflict: false })
+    items.push(BatchItem { server_name: "conflict", is_running: false, has_eula: true, has_port_conflict: true })
+    items.push(BatchItem { server_name: "blocked", is_running: true, has_eula: false, has_port_conflict: true })
+
+    let plan = build_batch_plan(.Start, items, 4)
+    assert plan.eligible.len() == 1
+    assert plan.eligible[0].server_name == "ready"
+    assert plan.skipped.len() == 4
+    assert plan.skipped[0].item.server_name == "running"
+    assert plan.skipped[0].reasons.len() == 1
+    assert plan.skipped[0].reasons[0] == "already running"
+    assert plan.skipped[1].reasons[0] == "EULA not accepted"
+    assert plan.skipped[2].reasons[0] == "port conflict"
+    assert plan.skipped[3].reasons.len() == 3
+    assert plan.skipped[3].reasons.contains("already running")
+    assert plan.skipped[3].reasons.contains("EULA not accepted")
+    assert plan.skipped[3].reasons.contains("port conflict")
+    assert plan.max_concurrent == 1
+    assert plan.confirmation_summary == "Start 1 server; 4 servers skipped; concurrency limit 1."
+}
+
+test "batch_ops stop and restart skip servers that are not running" {
+    let items: Vec<BatchItem> = []
+    items.push(BatchItem { server_name: "online", is_running: true, has_eula: true, has_port_conflict: false })
+    items.push(BatchItem { server_name: "offline", is_running: false, has_eula: true, has_port_conflict: false })
+
+    let stop = build_batch_plan(.Stop, items, 8)
+    assert stop.eligible.len() == 1
+    assert stop.skipped.len() == 1
+    assert stop.skipped[0].reasons[0] == "not running"
+    assert stop.max_concurrent == 1
+
+    let restart_items: Vec<BatchItem> = []
+    restart_items.push(BatchItem { server_name: "online", is_running: true, has_eula: true, has_port_conflict: false })
+    restart_items.push(BatchItem { server_name: "offline", is_running: false, has_eula: true, has_port_conflict: false })
+    let restart = build_batch_plan(.Restart, restart_items, 2)
+    assert restart.eligible.len() == 1
+    assert restart.skipped[0].reasons[0] == "not running"
+}
+
+test "batch_ops backup and update checks accept every item and cap concurrency" {
+    let items: Vec<BatchItem> = []
+    items.push(BatchItem { server_name: "one", is_running: true, has_eula: false, has_port_conflict: true })
+    items.push(BatchItem { server_name: "two", is_running: false, has_eula: false, has_port_conflict: false })
+    items.push(BatchItem { server_name: "three", is_running: false, has_eula: true, has_port_conflict: true })
+
+    let backup = build_batch_plan(.Backup, items, 2)
+    assert backup.eligible.len() == 3
+    assert backup.skipped.is_empty()
+    assert backup.max_concurrent == 2
+    assert backup.confirmation_summary == "Backup 3 servers; 0 servers skipped; concurrency limit 2."
+
+    let update_items: Vec<BatchItem> = []
+    update_items.push(BatchItem { server_name: "one", is_running: true, has_eula: false, has_port_conflict: true })
+    update_items.push(BatchItem { server_name: "two", is_running: false, has_eula: false, has_port_conflict: false })
+    let updates = build_batch_plan(.CheckUpdates, update_items, 10)
+    assert updates.eligible.len() == 2
+    assert updates.max_concurrent == 2
+    assert updates.confirmation_summary == "Check updates 2 servers; 0 servers skipped; concurrency limit 2."
+}
+
+test "batch_ops concurrency handles zero limits and empty plans" {
+    let items: Vec<BatchItem> = []
+    items.push(BatchItem { server_name: "one", is_running: true, has_eula: true, has_port_conflict: false })
+    items.push(BatchItem { server_name: "two", is_running: true, has_eula: true, has_port_conflict: false })
+
+    let zero_limit = build_batch_plan(.Stop, items, 0)
+    assert zero_limit.max_concurrent == 1
+    assert zero_limit.confirmation_summary.contains("concurrency limit 1")
+
+    let empty: Vec<BatchItem> = []
+    let no_work = build_batch_plan(.Start, empty, 5)
+    assert no_work.eligible.is_empty()
+    assert no_work.skipped.is_empty()
+    assert no_work.max_concurrent == 0
+    assert no_work.confirmation_summary == "Start 0 servers; 0 servers skipped; concurrency limit 0."
+}

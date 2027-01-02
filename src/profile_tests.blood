@@ -16,6 +16,72 @@ priv fn profile_registry() -> Registry {
     Registry { servers, next_id: 3 }
 }
 
+test "profile bundle export uses registry name and excludes registry and runtime metadata" {
+    let profile = ServerProfile { id: 73, name: "  Survival  ", directory: "G:/private/server-path" }
+    let bundle = ProfileBundle {
+        schema_version: PROFILE_BUNDLE_SCHEMA_VERSION,
+        name: "Stale bundle name",
+        mc_version: "1.21.4",
+        paper_build: 123,
+        heap_mb: 4096,
+        jvm_preset: "aikar",
+        extra_flags: "-XX:+UseG1GC",
+        backup_profile: ProfileBundleBackupProfile { slim: true },
+        retention: 10,
+        properties: [
+            ProfileBundleProperty { key: "motd", value: "A portable server" },
+            ProfileBundleProperty { key: "rcon.password", value: "bundle-secret" },
+        ],
+    }
+
+    let json = export_profile_bundle(profile, bundle)?
+    assert json.contains("Survival")
+    assert !json.contains("Stale bundle name")
+    assert !json.contains("G:/private/server-path")
+    assert !json.contains("bundle-secret")
+    assert !json.contains("rcon.password")
+    assert !json.contains("73")
+    assert !json.contains("pid")
+}
+
+test "profile bundle import decodes settings and applies caller registry metadata" {
+    let source = ServerProfile { id: 73, name: "Survival", directory: "G:/private/server-path" }
+    let bundle = ProfileBundle {
+        schema_version: PROFILE_BUNDLE_SCHEMA_VERSION,
+        name: "Stale bundle name",
+        mc_version: "1.21.4",
+        paper_build: 123,
+        heap_mb: 4096,
+        jvm_preset: "aikar",
+        extra_flags: "-XX:+UseG1GC",
+        backup_profile: ProfileBundleBackupProfile { slim: true },
+        retention: 10,
+        properties: [ProfileBundleProperty { key: "motd", value: "A portable server" }],
+    }
+    let json = export_profile_bundle(source, bundle)?
+    let (profile, imported) = import_profile_bundle(json, 9, "  D:/selected/server  ")?
+
+    assert profile.id == 9
+    assert profile.name == "Survival"
+    assert profile.directory == "D:/selected/server"
+    assert imported.name == profile.name
+    assert imported.mc_version == "1.21.4"
+    assert imported.paper_build == 123
+    assert imported.heap_mb == 4096
+    assert imported.jvm_preset == "aikar"
+    assert imported.extra_flags == "-XX:+UseG1GC"
+    assert imported.backup_profile.slim
+    assert imported.retention == 10
+    assert imported.properties.len() == 1
+    assert imported.properties[0].value == "A portable server"
+
+    let empty_directory = try {
+        let _ = import_profile_bundle(json, 10, "  ")?
+        false
+    } catch { Fail { msg } => msg == "name and directory must not be empty" }
+    assert empty_directory
+}
+
 test "IMP-13 registry rename trims, rejects empty names and unknown IDs" {
     let registry = profile_registry()
     rename_profile(mut registry, 1, "  Survival 2026  ")?
@@ -74,6 +140,39 @@ test "IMP-13 copy names stay unique" {
     duplicate_profile(mut registry, 1, "Survival copy 2")?
     assert suggest_copy_name(registry.clone(), "Survival") == "Survival copy 3"
     assert suggest_copy_name(registry, "Fresh") == "Fresh copy"
+}
+
+test "registry duplicate names and directories are case-insensitively validated" {
+    let registry = profile_registry()
+    let renamed = try { rename_profile(mut registry, 1, "creative")?
+        "" } catch { Fail { msg } => "$msg" }
+    assert renamed == "that profile name is already in use"
+    let duplicated = try { duplicate_profile(mut registry, 1, " CREATIVE ")?
+        "" } catch { Fail { msg } => "$msg" }
+    assert duplicated == "that profile name is already in use"
+    assert canonical_key("g:\\mc\\SURVIVAL") == canonical_key("G:/mc/survival")
+}
+
+test "registry JSON parser skips malformed and duplicate id entries but keeps shared directories" {
+    let parsed = parse_registry_text("{\"servers\":[
+        {\"id\":1,\"name\":\"  Survival  \",\"directory\":\"G:\\\\mc\\\\survival\"},
+        {\"id\":1,\"name\":\"Duplicate id\",\"directory\":\"G:/mc/other\"},
+        {\"id\":2,\"name\":\"Survival copy\",\"directory\":\"g:/MC/SURVIVAL.\"},
+        {\"id\":3,\"name\":\"\",\"directory\":\"G:/mc/empty-name\"},
+        {\"id\":4,\"name\":\"Broken\",\"directory\":5},
+        {\"name\":\"Missing id\",\"directory\":\"G:/mc/missing\"}
+    ],\"next_id\":2}")?
+    assert parsed.servers.len() == 2
+    assert parsed.servers[0].id == 1
+    assert parsed.servers[0].name == "Survival"
+    assert parsed.servers[0].directory == "G:\\mc\\survival"
+    assert parsed.servers[1].id == 2
+    assert parsed.servers[1].name == "Survival copy"
+    assert parsed.next_id == 3
+
+    let malformed = try { let _ = parse_registry_text("{broken")?
+        "" } catch { Fail { msg } => "$msg" }
+    assert malformed == "The server registry is invalid JSON."
 }
 
 test "IMP-13 delete confirmation requires the exact profile or folder name" {

@@ -1,0 +1,198 @@
+namespace bloodmc
+
+pub const MCP_HTTP_DEFAULT_PORT: u64 = 8765
+pub const MCP_HTTP_DEFAULT_MAX_BODY_BYTES: u64 = 1_048_576
+pub const MCP_HTTP_MAX_BODY_BYTES: u64 = 10_485_760
+
+pub struct McpHttpConfig {
+    pub host: str,
+    pub port: u64,
+    pub bearer_token: str,
+    pub max_body_bytes: u64,
+}
+
+/// Returns loopback defaults with authentication unset; validation fails until a token is configured.
+pub fn default_mcp_http_config() -> McpHttpConfig {
+    McpHttpConfig {
+        host: "127.0.0.1",
+        port: MCP_HTTP_DEFAULT_PORT,
+        bearer_token: "",
+        max_body_bytes: MCP_HTTP_DEFAULT_MAX_BODY_BYTES,
+    }
+}
+
+pub fn is_loopback_host(host: str) -> bool {
+    http_ascii_eq(host, "127.0.0.1")
+        || http_ascii_eq(host, "localhost")
+        || http_ascii_eq(host, "::1")
+}
+
+pub fn is_valid_http_port(port: u64) -> bool {
+    port >= 1 && port <= 65_535
+}
+
+pub fn constant_time_token_eq(left: str, right: str) -> bool {
+    let left_len = left.len()
+    let right_len = right.len()
+    let max_len = if left_len > right_len { left_len } else { right_len }
+    let difference: u64 = left_len ^ right_len
+    for i in 0..max_len {
+        let a: u64 = if i < left_len { left.byte(i).to_u64() } else { 0 }
+        let b: u64 = if i < right_len { right.byte(i).to_u64() } else { 0 }
+        difference = difference | (a ^ b)
+    }
+    difference == 0
+}
+
+pub fn authorization_bearer_matches(header: str, expected_token: str) -> bool {
+    if expected_token.is_empty() || header.len() <= 7 { return false }
+    if !http_ascii_eq("${header[0..7]}", "Bearer ") { return false }
+    let token = "${header[7..header.len()]}"
+    if !http_valid_header_token(token) { return false }
+    constant_time_token_eq(token, expected_token)
+}
+
+pub fn validate_origin(origin: Option<str>, port: u64) -> bool {
+    if !is_valid_http_port(port) { return false }
+    match origin {
+        .None => true,
+        .Some(value) => http_loopback_origin_matches(value, port),
+    }
+}
+
+pub fn is_json_content_type(content_type: str) -> bool {
+    let trimmed = content_type.trim()
+    let separator = http_find_byte(trimmed, ';')
+    let media_type = match separator {
+        .Some(index) => "${trimmed[0..index]}".trim(),
+        .None => trimmed,
+    }
+    http_ascii_eq(media_type, "application/json")
+}
+
+pub fn is_body_size_allowed(body_bytes: u64, max_body_bytes: u64) -> bool {
+    max_body_bytes > 0 && max_body_bytes <= MCP_HTTP_MAX_BODY_BYTES && body_bytes <= max_body_bytes
+}
+
+pub fn validate_config(config: McpHttpConfig) -> bool {
+    is_loopback_host(config.host)
+        && is_valid_http_port(config.port)
+        && http_valid_header_token(config.bearer_token)
+        && config.max_body_bytes > 0
+        && config.max_body_bytes <= MCP_HTTP_MAX_BODY_BYTES
+}
+
+priv fn http_ascii_eq(left: str, right: str) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        let a = left.byte(i)
+        let b = right.byte(i)
+        if a >= 65 && a <= 90 { a = a + 32 }
+        if b >= 65 && b <= 90 { b = b + 32 }
+        if a != b { return false }
+    }
+    true
+}
+
+priv fn http_valid_header_token(token: str) -> bool {
+    if token.is_empty() { return false }
+    for i in 0..token.len() {
+        let b = token.byte(i)
+        if b == '=' {
+            if i == 0 { return false }
+            for j in i..token.len() {
+                if token.byte(j) != '=' { return false }
+            }
+            return true
+        }
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            || b == '-' || b == '.' || b == '_' || b == '~' || b == '+' || b == '/') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn http_find_byte(text: str, wanted: u8) -> Option<u64> {
+    for i in 0..text.len() {
+        if text.byte(i) == wanted { return .Some(i) }
+    }
+    .None
+}
+
+priv fn http_parse_port(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 48 || b > 57 { return .None }
+        let digit = (b - 48).to_u64()
+        if value > 65_535 / 10 { return .None }
+        value = value * 10 + digit
+        if value > 65_535 { return .None }
+    }
+    if is_valid_http_port(value) { .Some(value) } else { .None }
+}
+
+priv fn http_loopback_origin_matches(origin: str, expected_port: u64) -> bool {
+    let scheme_end = match http_find_byte(origin, ':') {
+        .Some(index) => index,
+        .None => return false,
+    }
+    if !http_ascii_eq("${origin[0..scheme_end]}", "http")
+        && !http_ascii_eq("${origin[0..scheme_end]}", "https") {
+        return false
+    }
+    if scheme_end + 2 >= origin.len()
+        || origin.byte(scheme_end + 1) != '/'
+        || origin.byte(scheme_end + 2) != '/' {
+        return false
+    }
+
+    let authority_start = scheme_end + 3
+    if authority_start >= origin.len() { return false }
+    let authority = "${origin[authority_start..origin.len()]}"
+    if authority.contains("/") || authority.contains("?") || authority.contains("#")
+        || authority.contains("@") || authority.contains(" ") {
+        return false
+    }
+
+    let default_port = if http_ascii_eq("${origin[0..scheme_end]}", "https") { 443 } else { 80 }
+    http_authority_matches_port(authority, expected_port, default_port)
+}
+
+priv fn http_authority_matches_port(authority: str, expected_port: u64, default_port: u64) -> bool {
+    if authority.is_empty() { return false }
+    if authority.byte(0) == '[' {
+        let close = match http_find_byte(authority, ']') {
+            .Some(index) => index,
+            .None => return false,
+        }
+        let host = "${authority[1..close]}"
+        let actual_port = if close + 1 == authority.len() {
+            default_port
+        } else {
+            if authority.byte(close + 1) != ':' { return false }
+            match http_parse_port("${authority[(close + 2)..authority.len()]}") {
+                .Some(value) => value,
+                .None => return false,
+            }
+        }
+        return is_loopback_host(host) && actual_port == expected_port
+    }
+
+    match http_find_byte(authority, ':') {
+        .Some(index) => {
+            if http_find_byte("${authority[(index + 1)..authority.len()]}", ':').is_some() {
+                return false
+            }
+            let host = "${authority[0..index]}"
+            let actual_port = match http_parse_port("${authority[(index + 1)..authority.len()]}") {
+                .Some(value) => value,
+                .None => return false,
+            }
+            is_loopback_host(host) && actual_port == expected_port
+        },
+        .None => is_loopback_host(authority) && default_port == expected_port,
+    }
+}

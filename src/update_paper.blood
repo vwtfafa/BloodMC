@@ -12,6 +12,14 @@ priv fn reset_start_script(mut s: State) {
     s.start_script_extra_args = ""
 }
 
+priv fn reset_paper_download_progress(mut s: State) {
+    s.download_active = false
+    s.download_label = ""
+    s.download_received = 0
+    s.download_total = 0
+    s.download_cancel_requested = false
+}
+
 priv fn handle_paper(mut s: State, move msg: Msg) -> Option<Job> {
     match move msg {
         .LoadVersions => {
@@ -26,6 +34,7 @@ priv fn handle_paper(mut s: State, move msg: Msg) -> Option<Job> {
             if s.paper_loading { return .None }
             s.selected_version = .Some(version.clone())
             s.selected_build = .None
+            s.pending_build_version = .None
             s.builds = []
             s.version_menu_open = false
             s.paper_loading = true
@@ -33,6 +42,7 @@ priv fn handle_paper(mut s: State, move msg: Msg) -> Option<Job> {
             return .Some(.Builds { version })
         }
         .PickBuild { build } => {
+            if s.paper_loading { return .None }
             s.selected_build = .Some(build)
             s.paper_message = "Selected Paper build $build."
         }
@@ -52,6 +62,7 @@ priv fn handle_paper(mut s: State, move msg: Msg) -> Option<Job> {
                 s.paper_message = "Enter a server name and an empty target directory."
                 return .None
             }
+            reset_paper_download_progress(mut s)
             s.paper_loading = true
             s.paper_message = "Downloading and verifying Paper $version build $build..."
             return .Some(.Create { name, directory, version, build })
@@ -140,6 +151,7 @@ priv fn handle_paper(mut s: State, move msg: Msg) -> Option<Job> {
                 s.paper_message = "Scan a Paper server before updating it."
                 return .None
             }
+            reset_paper_download_progress(mut s)
             s.paper_loading = true
             s.paper_message = "Downloading and verifying the latest stable Paper build for $version..."
             s.update_confirmed_stopped = false
@@ -196,7 +208,7 @@ priv fn apply_paper(mut s: State, move done: Done) {
                     s.paper_message = "No Paper versions are currently available."
                 }
             } else {
-                s.paper_message = "Paper API error: $error"
+                s.paper_message = "Could not load Paper versions: $error"
             }
         }
         .Builds { builds, error } => {
@@ -212,13 +224,18 @@ priv fn apply_paper(mut s: State, move done: Done) {
                 s.paper_message = "Loaded ${builds.len()} builds for $version.$note"
                 s.builds = builds
             } else {
-                s.paper_message = "Paper API error: $error"
+                s.paper_message = "Could not load Paper builds: $error"
             }
         }
         .Created { directory, version, build, servers, installed, error } => {
             s.paper_loading = false
+            reset_paper_download_progress(mut s)
             if !installed {
-                s.paper_message = "Server creation failed: $error"
+                s.paper_message = if error.is_empty() {
+                    "Paper server creation did not complete."
+                } else {
+                    "Paper server creation failed: $error"
+                }
                 return
             }
             s.created_directory = .Some(directory.clone())
@@ -245,7 +262,11 @@ priv fn apply_paper(mut s: State, move done: Done) {
                 s.hints_directory = .None
                 s.hints = []
                 reset_start_script(mut s)
-                s.paper_message = "Could not scan server directory: $error"
+                s.paper_message = if error.is_empty() {
+                    "Could not read server metadata from this directory."
+                } else {
+                    "Could not scan server directory: $error"
+                }
                 return
             }
             let summary = metadata_summary(found)
@@ -300,13 +321,25 @@ priv fn apply_paper(mut s: State, move done: Done) {
         }
         .ServerScanned { directory, metadata, hints, error } => {
             s.paper_loading = false
+            let current = match s.selected_server.clone() {
+                .Some(selected) => selected == directory
+                .None => true
+            }
+            if !current {
+                s.paper_message = "Scan finished for a server that is no longer selected; current server details were left unchanged."
+                return
+            }
             s.update_confirmed_stopped = false
             let .Some(found) = move metadata else {
                 s.metadata = .None
                 s.metadata_directory = .None
                 s.hints_directory = .None
                 s.hints = []
-                s.paper_message = "Could not scan server: $error"
+                s.paper_message = if error.is_empty() {
+                    "Could not read server metadata from this directory."
+                } else {
+                    "Could not scan server: $error"
+                }
                 return
             }
             let summary = metadata_summary(found)
@@ -319,6 +352,18 @@ priv fn apply_paper(mut s: State, move done: Done) {
         }
         .PaperUpdated { build, metadata, error } => {
             s.paper_loading = false
+            reset_paper_download_progress(mut s)
+            let current = match s.selected_server.clone() {
+                .Some(selected) => match s.metadata_directory.clone() {
+                    .Some(directory) => selected == directory
+                    .None => true
+                }
+                .None => true
+            }
+            if !current {
+                s.paper_message = "Update finished for a server that is no longer selected; current server details were left unchanged."
+                return
+            }
             if error.is_empty() {
                 s.metadata = metadata
                 s.paper_message = "Paper updated to build $build. The previous JAR was kept as a timestamped .bloodmc-backup file."

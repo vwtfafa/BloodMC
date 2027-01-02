@@ -1,0 +1,60 @@
+namespace bloodmc
+
+test "metadata world inspection excludes dimension siblings and finds safe datapacks" {
+    let folders: Vec<str> = []
+    folders.push("world")
+    folders.push("creative")
+    folders.push("world_nether")
+    folders.push("world_the_end")
+
+    let paths: Vec<str> = []
+    paths.push("world/region/r.0.0.mca")
+    paths.push("world/datapacks/example/pack.mcmeta")
+    paths.push("../world/datapacks/unsafe/pack.mcmeta")
+    paths.push("world_nether/datapacks/other/pack.mcmeta")
+
+    let inspection = inspect_server_worlds(.Some("world"), folders.view_of(), paths)
+    assert inspection.worlds.len() == 2
+    assert inspection.worlds[0] == "world"
+    assert inspection.worlds[1] == "creative"
+    assert inspection.datapack_folders.len() == 1
+    assert inspection.datapack_folders[0] == "world/datapacks"
+}
+
+test "metadata world inspection preserves discovered order without configured level" {
+    let folders: Vec<str> = []
+    folders.push("creative")
+    folders.push("world_nether")
+    folders.push("world")
+    folders.push("world_the_end")
+
+    let inspection = inspect_server_worlds(.None, folders.view_of(), [])
+    assert inspection.worlds.len() == 2
+    assert inspection.worlds[0] == "creative"
+    assert inspection.worlds[1] == "world"
+    assert inspection.datapack_folders.is_empty()
+}
+
+test "metadata world inspection rejects unsafe configured level and datapack paths" {
+    let folders: Vec<str> = []
+    folders.push("world")
+    let paths: Vec<str> = []
+    paths.push("../escape/datapacks/pack.mcmeta")
+    paths.push("/escape/datapacks/pack.mcmeta")
+
+    let inspection = inspect_server_worlds(.Some("../escape"), folders.view_of(), paths)
+    assert inspection.worlds.len() == 1
+    assert inspection.worlds[0] == "world"
+    assert inspection.datapack_folders.is_empty()
+}
+
+test "metadata merge keeps configured world first and removes duplicates" {
+    let folders: Vec<str> = []
+    folders.push("world")
+    folders.push("creative")
+
+    let worlds = merge_world_options(.Some("creative"), folders.view_of())
+    assert worlds.len() == 2
+    assert worlds[0] == "creative"
+    assert worlds[1] == "world"
+}

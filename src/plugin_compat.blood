@@ -1,0 +1,259 @@
+namespace bloodmc
+
+pub struct PluginMetadata {
+    pub name: Option<str>
+    pub version: Option<str>
+    pub main: Option<str>
+    pub api_version: Option<str>
+    pub depend: Vec<str>
+    pub softdepend: Vec<str>
+    pub loadbefore: Vec<str>
+}
+
+@derive(Copy, Eq)
+pub enum PluginCompatibilityKind {
+    MissingRequiredDependency
+    DuplicateName
+    MissingOptionalDependency
+    ApiVersionMismatch
+}
+
+@derive(Copy, Eq)
+pub enum PluginCompatibilitySeverity {
+    Info
+    Warning
+    Error
+}
+
+pub struct PluginCompatibilityIssue {
+    pub kind: PluginCompatibilityKind
+    pub severity: PluginCompatibilitySeverity
+    pub plugin_name: str
+    pub dependency_name: str
+    pub message: str
+}
+
+priv fn yaml_content(line: str) -> str {
+    let quote: u8 = 0
+    let escaped = false
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if escaped {
+            escaped = false
+            continue
+        }
+        if quote == '"' && c == '\\' {
+            escaped = true
+            continue
+        }
+        if quote != 0 {
+            if c == quote { quote = 0 }
+            continue
+        }
+        if c == '"' || c == '\'' {
+            quote = c
+            continue
+        }
+        if c == '#' && (i == 0 || line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t') {
+            return "${line[0..i]}".trim()
+        }
+    }
+    line.trim()
+}
+
+priv fn yaml_scalar(text: str) -> str {
+    let value = text.trim()
+    if value.len() >= 2 {
+        let first = value.byte(0)
+        if (first == '"' || first == '\'') && value.byte(value.len() - 1) == first {
+            return "${value[1..value.len() - 1]}".clone()
+        }
+    }
+    value.clone()
+}
+
+priv fn push_yaml_item(mut items: Vec<str>, text: str) {
+    let value = yaml_scalar(text).trim()
+    if !value.is_empty() { items.push(value.clone()) }
+}
+
+priv fn parse_yaml_list(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let value = text.trim()
+    let inline = value.starts_with("[") && value.ends_with("]")
+    if !inline {
+        push_yaml_item(mut out, value)
+        return out
+    }
+
+    let body = "${value[1..value.len() - 1]}"
+    let start: u64 = 0
+    let quote: u8 = 0
+    let escaped = false
+    for i in 0..body.len() {
+        let c = body.byte(i)
+        if escaped {
+            escaped = false
+            continue
+        }
+        if quote == '"' && c == '\\' {
+            escaped = true
+            continue
+        }
+        if quote != 0 {
+            if c == quote { quote = 0 }
+            continue
+        }
+        if c == '"' || c == '\'' {
+            quote = c
+        } else if c == ',' {
+            push_yaml_item(mut out, "${body[start..i]}")
+            start = i + 1
+        }
+    }
+    push_yaml_item(mut out, "${body[start..body.len()]}")
+    out
+}
+
+priv fn set_plugin_list(mut metadata: PluginMetadata, field: str, move values: Vec<str>) {
+    if field == "depend" { metadata.depend = move values }
+    else if field == "softdepend" { metadata.softdepend = move values }
+    else if field == "loadbefore" { metadata.loadbefore = move values }
+}
+
+/// Parses the lightweight plugin metadata subset shared by Bukkit and Paper.
+/// Unknown YAML fields and nested documents are ignored.
+pub fn parse_plugin_metadata(text: str) -> PluginMetadata {
+    let metadata = PluginMetadata {
+        name: .None,
+        version: .None,
+        main: .None,
+        api_version: .None,
+        depend: [],
+        softdepend: [],
+        loadbefore: [],
+    }
+    let active_list: str = ""
+    let active_indent: u64 = 0
+
+    for raw in text.lines() {
+        let line = yaml_content(raw)
+        if line.is_empty() { continue }
+
+        let indent: u64 = 0
+        while indent < raw.len() && (raw.byte(indent) == ' ' || raw.byte(indent) == '\t') {
+            indent += 1
+        }
+        let trimmed = line.trim()
+        if !active_list.is_empty() && indent > active_indent && trimmed.starts_with("-") {
+            let item = if trimmed.len() > 1 { "${trimmed[1..trimmed.len()]}".trim() } else { "" }
+            if active_list == "depend" { metadata.depend.push(yaml_scalar(item)) }
+            else if active_list == "softdepend" { metadata.softdepend.push(yaml_scalar(item)) }
+            else if active_list == "loadbefore" { metadata.loadbefore.push(yaml_scalar(item)) }
+            continue
+        }
+
+        active_list = ""
+        let colon = trimmed.find(":") ?? trimmed.len()
+        if colon == trimmed.len() { continue }
+        let key = "${trimmed[0..colon]}".trim()
+        let value = "${trimmed[colon + 1..trimmed.len()]}".trim()
+        if key == "name" { metadata.name = .Some(yaml_scalar(value)) }
+        else if key == "version" { metadata.version = .Some(yaml_scalar(value)) }
+        else if key == "main" { metadata.main = .Some(yaml_scalar(value)) }
+        else if key == "api-version" { metadata.api_version = .Some(yaml_scalar(value)) }
+        else if key == "depend" || key == "softdepend" || key == "loadbefore" {
+            if value.is_empty() {
+                active_list = key.clone()
+                active_indent = indent
+            } else {
+                set_plugin_list(mut metadata, key, move parse_yaml_list(yaml_content(value)))
+            }
+        }
+    }
+    metadata
+}
+
+priv fn version_pair(version: str) -> Option<str> {
+    let parts = version.split(".")
+    if parts.len() < 2 { return .None }
+    let major = try { std.num.parse_u64(parts[0])? } catch { _e => return .None }
+    let minor = try { std.num.parse_u64(parts[1])? } catch { _e => return .None }
+    .Some("$major.$minor")
+}
+
+priv fn has_plugin_name(plugins: [PluginMetadata], name: str) -> bool {
+    let wanted = lower(name)
+    for plugin in plugins {
+        let found: str = plugin.name.clone() ?? ""
+        if !found.is_empty() && lower(found) == wanted { return true }
+    }
+    false
+}
+
+/// Reports dependency and API-version compatibility findings without I/O.
+pub fn check_plugin_compatibility(
+    plugins: Vec<PluginMetadata>,
+    server_mc_version: str,
+) -> Vec<PluginCompatibilityIssue> {
+    let issues: Vec<PluginCompatibilityIssue> = []
+    let seen_names: Vec<str> = []
+    let server_pair = version_pair(server_mc_version)
+    let all_plugins = plugins.clone()
+
+    for i in 0..plugins.len() {
+        let plugin = plugins[i].clone()
+        let name: str = plugin.name.clone() ?? "(unknown plugin)"
+        let folded_name = lower(name.clone())
+        if !folded_name.is_empty() {
+            if seen_names.contains(folded_name.clone()) {
+                issues.push(PluginCompatibilityIssue {
+                    kind: .DuplicateName,
+                    severity: .Warning,
+                    plugin_name: name.clone(),
+                    dependency_name: "",
+                    message: "Plugin name '$name' duplicates another installed plugin (names are case-insensitive).",
+                })
+            } else {
+                seen_names.push(folded_name)
+            }
+        }
+
+        for dependency in plugin.depend {
+            if !has_plugin_name(all_plugins.view_of(), dependency) {
+                issues.push(PluginCompatibilityIssue {
+                    kind: .MissingRequiredDependency,
+                    severity: .Error,
+                    plugin_name: name.clone(),
+                    dependency_name: dependency.clone(),
+                    message: "Plugin '$name' requires missing plugin '$dependency'.",
+                })
+            }
+        }
+        for dependency in plugin.softdepend {
+            if !has_plugin_name(all_plugins.view_of(), dependency) {
+                issues.push(PluginCompatibilityIssue {
+                    kind: .MissingOptionalDependency,
+                    severity: .Info,
+                    plugin_name: name.clone(),
+                    dependency_name: dependency.clone(),
+                    message: "Plugin '$name' optionally depends on missing plugin '$dependency'.",
+                })
+            }
+        }
+        if plugin.api_version is .Some(api_version) {
+            if server_pair is .Some(expected) {
+                if version_pair(api_version) is .Some(actual) && actual != expected {
+                    issues.push(PluginCompatibilityIssue {
+                        kind: .ApiVersionMismatch,
+                        severity: .Warning,
+                        plugin_name: name.clone(),
+                        dependency_name: "",
+                        message: "Plugin '$name' targets API $api_version, which does not match server version $server_mc_version.",
+                    })
+                }
+            }
+        }
+    }
+    issues
+}

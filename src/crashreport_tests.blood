@@ -1,0 +1,69 @@
+namespace bloodmc
+
+priv fn crash_test_fill(count: u64) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(count)
+    let i: u64 = 0
+    while i < count {
+        bytes.push_byte('x')
+        i += 1
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+test "crash report parser extracts Paper fields and OOM category" {
+    let report = "---- Minecraft Crash Report ----\r\n// Uh... Did I do that?\r\n\r\nTime: 2025-03-08 12:34:56\r\nDescription: Exception in server tick loop\r\n\r\njava.lang.OutOfMemoryError: Java heap space\r\n\tat net.minecraft.server.MinecraftServer.tickServer(MinecraftServer.java:1012) ~[paper-1.21.4.jar:1.21.4-200]\r\n\r\n-- System Details --\r\nDetails:\r\n\tMinecraft Version: 1.21.4\r\n\tJava Version: 21.0.6, Eclipse Adoptium\r\n\tJVM Flags: 5 total; -Xms2G -Xmx4G -XX:+UseG1GC\r\n"
+    let summary = parse_crash_report(report)
+    assert summary.time == "2025-03-08 12:34:56"
+    assert summary.description == "Exception in server tick loop"
+    assert summary.exception_class == "java.lang.OutOfMemoryError"
+    assert summary.exception_message == "Java heap space"
+    assert summary.minecraft_version == "1.21.4"
+    assert summary.java_version == "21.0.6, Eclipse Adoptium"
+    assert summary.jvm_flags.contains("-Xmx4G")
+    assert summary.top_stack_frame.contains("MinecraftServer.tickServer")
+    assert summary.category == .OutOfMemoryError
+    assert format_crash_summary(summary).contains("Out of memory")
+}
+
+test "crash report parser detects plugin hint and exception category" {
+    let report = "---- Minecraft Crash Report ----\nTime: 2025-02-01 09:00:00\nDescription: Exception in server tick loop\n\njava.lang.IllegalStateException: bad plugin state\n    at com.example.mobs.MobListener.onSpawn(MobListener.java:42) ~[FancyMobs-2.4.0.jar:?]\n    at net.minecraft.server.MinecraftServer.tickServer(MinecraftServer.java:1000)\n-- System Details --\n\tMinecraft Version: 1.20.4\n\tJava Version: 17.0.10\n\tJVM Flags: 2 total; -Xms1G -Xmx2G"
+    let summary = parse_crash_report(report)
+    assert summary.exception_class == "java.lang.IllegalStateException"
+    assert summary.exception_message == "bad plugin state"
+    assert summary.category == .PluginException
+    assert summary.suspect_plugin_hint == "FancyMobs-2.4.0.jar"
+    assert format_crash_summary(summary).contains("possible plugin")
+}
+
+test "crash report parser classifies common runtime failures" {
+    let port = parse_crash_report("Description: Failed to start server\njava.net.BindException: Address already in use")
+    assert port.category == .PortInUse
+    let java = parse_crash_report("java.lang.UnsupportedClassVersionError: unsupported class file version")
+    assert java.category == .UnsupportedClassVersionError
+    let chunk = parse_crash_report("Description: Corrupted chunk found while loading world")
+    assert chunk.category == .CorruptedWorldChunk
+    let watchdog = parse_crash_report("Description: The server has stopped responding\nPaper Watchdog thread dump")
+    assert watchdog.category == .WatchdogTimeout
+}
+
+test "crash report parser handles truncated and empty input" {
+    let partial = parse_crash_report("---- Minecraft Crash Report ----\r\nDescription: Incomplete report\r\njava.lang.RuntimeException: unfinished")
+    assert partial.description == "Incomplete report"
+    assert partial.exception_class == "java.lang.RuntimeException"
+    assert partial.exception_message == "unfinished"
+    assert partial.category == .Unknown
+
+    let empty = parse_crash_report("")
+    assert empty.description == ""
+    assert empty.time == ""
+    assert empty.exception_class == ""
+    assert empty.top_stack_frame == ""
+    assert empty.category == .Unknown
+    assert format_crash_summary(empty) == "Unknown crash"
+}
+
+test "crash report parser caps oversized report input" {
+    let large = "Description: ${crash_test_fill(MAX_CRASH_REPORT_BYTES + 100)}"
+    let summary = parse_crash_report(large)
+    assert summary.description.len() <= MAX_CRASH_REPORT_BYTES
+}

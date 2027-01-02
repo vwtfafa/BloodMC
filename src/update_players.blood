@@ -177,9 +177,9 @@ priv fn handle_players(mut s: State, move msg: Msg) -> Option<Job> {
 priv fn apply_players(mut s: State, move done: Done) {
     match move done {
         .PlayersLoaded { server_id, ops, whitelist, banned, error } => {
-            s.players_loading = false
             let current_id = s.players_server_id ?? 0
             if server_id != current_id { return }
+            s.players_loading = false
             if error.is_empty() {
                 let op_count = ops.len()
                 let wl_count = whitelist.len()
@@ -193,9 +193,9 @@ priv fn apply_players(mut s: State, move done: Done) {
             }
         }
         .OpsSaved { server_id, ops, error } => {
-            s.players_loading = false
             let current_id = s.players_server_id ?? 0
             if server_id != current_id { return }
+            s.players_loading = false
             if error.is_empty() {
                 let count = ops.len()
                 s.players_ops = ops
@@ -205,9 +205,9 @@ priv fn apply_players(mut s: State, move done: Done) {
             }
         }
         .WhitelistSaved { server_id, whitelist, error } => {
-            s.players_loading = false
             let current_id = s.players_server_id ?? 0
             if server_id != current_id { return }
+            s.players_loading = false
             if error.is_empty() {
                 let count = whitelist.len()
                 s.players_whitelist = whitelist
@@ -217,9 +217,9 @@ priv fn apply_players(mut s: State, move done: Done) {
             }
         }
         .BannedPlayersSaved { server_id, banned, error } => {
-            s.players_loading = false
             let current_id = s.players_server_id ?? 0
             if server_id != current_id { return }
+            s.players_loading = false
             if error.is_empty() {
                 let count = banned.len()
                 s.players_banned = banned

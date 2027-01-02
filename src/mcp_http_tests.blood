@@ -1,0 +1,106 @@
+namespace bloodmc
+
+test "mcp_http IMP-34 host and port validation is loopback-only and bounded" {
+    assert is_loopback_host("127.0.0.1")
+    assert is_loopback_host("LOCALHOST")
+    assert is_loopback_host("::1")
+    assert !is_loopback_host("0.0.0.0")
+    assert !is_loopback_host("192.168.1.2")
+    assert !is_loopback_host("localhost.example")
+    assert !is_loopback_host("[::1]")
+    assert !is_loopback_host("127.0.0.1:8765")
+
+    assert !is_valid_http_port(0)
+    assert is_valid_http_port(1)
+    assert is_valid_http_port(65_535)
+    assert !is_valid_http_port(65_536)
+}
+
+test "mcp_http IMP-34 Bearer parsing matches tokens without accepting malformed headers" {
+    assert constant_time_token_eq("same-token", "same-token")
+    assert !constant_time_token_eq("same-token", "same-tokeN")
+    assert !constant_time_token_eq("short", "longer")
+    assert constant_time_token_eq("", "")
+
+    assert authorization_bearer_matches("Bearer abc123", "abc123")
+    assert authorization_bearer_matches("Bearer abc123==", "abc123==")
+    assert authorization_bearer_matches("bearer abc123", "abc123")
+    assert !authorization_bearer_matches("Basic abc123", "abc123")
+    assert !authorization_bearer_matches("Bearer ", "abc123")
+    assert !authorization_bearer_matches("Bearer abc 123", "abc 123")
+    assert !authorization_bearer_matches("Bearer abc123 ", "abc123")
+    assert !authorization_bearer_matches("Bearer abc,123", "abc,123")
+    assert !authorization_bearer_matches("Bearer abc123", "")
+}
+
+test "mcp_http IMP-34 Origin allows absent and matching loopback origins only" {
+    assert validate_origin(.None, 8765)
+    assert validate_origin(.Some("http://127.0.0.1:8765"), 8765)
+    assert validate_origin(.Some("http://localhost:8765"), 8765)
+    assert validate_origin(.Some("http://[::1]:8765"), 8765)
+    assert validate_origin(.Some("http://localhost"), 80)
+    assert validate_origin(.Some("https://[::1]"), 443)
+    assert !validate_origin(.Some("http://localhost:8766"), 8765)
+    assert !validate_origin(.Some("http://example.com:8765"), 8765)
+    assert !validate_origin(.Some("http://0.0.0.0:8765"), 8765)
+    assert !validate_origin(.Some("http://[::1]evil:8765"), 8765)
+    assert !validate_origin(.Some("http://localhost:8765/path"), 8765)
+    assert !validate_origin(.Some("http://user@localhost:8765"), 8765)
+    assert !validate_origin(.Some("http://localhost:0"), 8765)
+    assert !validate_origin(.Some("http://localhost"), 8765)
+    assert !validate_origin(.None, 0)
+}
+
+test "mcp_http IMP-34 JSON content type and body-size checks enforce limits" {
+    assert is_json_content_type("application/json")
+    assert is_json_content_type("Application/JSON; charset=utf-8")
+    assert is_json_content_type(" application/json ")
+    assert !is_json_content_type("text/json")
+    assert !is_json_content_type("application/jsonp")
+    assert !is_json_content_type("")
+
+    assert is_body_size_allowed(0, 100)
+    assert is_body_size_allowed(100, 100)
+    assert !is_body_size_allowed(101, 100)
+    assert !is_body_size_allowed(1, 0)
+    assert !is_body_size_allowed(1, MCP_HTTP_MAX_BODY_BYTES + 1)
+}
+
+test "mcp_http IMP-34 default config is loopback and validation fails closed without a token" {
+    let defaults = default_mcp_http_config()
+    assert defaults.host == "127.0.0.1"
+    assert defaults.port == MCP_HTTP_DEFAULT_PORT
+    assert defaults.max_body_bytes == MCP_HTTP_DEFAULT_MAX_BODY_BYTES
+    assert !validate_config(defaults)
+
+    assert validate_config(McpHttpConfig {
+        host: "localhost",
+        port: 8765,
+        bearer_token: "a-secure-local-token",
+        max_body_bytes: 4096,
+    })
+    assert !validate_config(McpHttpConfig {
+        host: "0.0.0.0",
+        port: 8765,
+        bearer_token: "a-secure-local-token",
+        max_body_bytes: 4096,
+    })
+    assert !validate_config(McpHttpConfig {
+        host: "127.0.0.1",
+        port: 65_536,
+        bearer_token: "a-secure-local-token",
+        max_body_bytes: 4096,
+    })
+    assert !validate_config(McpHttpConfig {
+        host: "127.0.0.1",
+        port: 8765,
+        bearer_token: "token with spaces",
+        max_body_bytes: 4096,
+    })
+    assert !validate_config(McpHttpConfig {
+        host: "127.0.0.1",
+        port: 8765,
+        bearer_token: "a-secure-local-token",
+        max_body_bytes: MCP_HTTP_MAX_BODY_BYTES + 1,
+    })
+}

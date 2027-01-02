@@ -52,6 +52,7 @@ test "IMP-21 selecting a server dispatches a player list load" {
 
 test "IMP-21 loaded lists and late answers are isolated per server" {
     let s = players_ui_test_state()
+    s.players_loading = true
     let ops: Vec<OpEntry> = []
     let whitelist: Vec<WhitelistEntry> = []
     let banned: Vec<BannedPlayerEntry> = []
@@ -64,6 +65,7 @@ test "IMP-21 loaded lists and late answers are isolated per server" {
         error: "",
     })
     assert s.players_ops.len() == 1
+    assert s.players_loading
 
     let loaded_ops: Vec<OpEntry> = []
     loaded_ops.push(OpEntry {

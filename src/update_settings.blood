@@ -10,6 +10,7 @@ priv fn handle_settings(mut s: State, move msg: Msg) -> Option<Job> {
         }
         .JavaOverrideInput { value } => s.java_override_input = value
         .ApplyJavaOverride => {
+            if s.java_checking { return .None }
             let trimmed = s.java_override_input.trim().clone()
             s.settings.java_exe_override = if trimmed.is_empty() {
                 Option<str>.None
@@ -26,6 +27,7 @@ priv fn handle_settings(mut s: State, move msg: Msg) -> Option<Job> {
             return .Some(.SaveSettings { settings: next })
         }
         .ClearJavaOverride => {
+            if s.java_checking { return .None }
             s.java_override_input = ""
             s.settings.java_exe_override = Option<str>.None
             s.java_checking = true
@@ -247,8 +249,8 @@ priv fn apply_settings(mut s: State, move done: Done) {
             }
         }
         .PropertiesLoaded { directory, text, exists, error } => {
-            s.properties_loading = false
             if directory != s.properties_directory { return }
+            s.properties_loading = false
             if !error.is_empty() {
                 s.properties_fields = []
                 s.properties_text = ""
@@ -266,8 +268,8 @@ priv fn apply_settings(mut s: State, move done: Done) {
             }
         }
         .PropertiesSaved { directory, backup_path, error } => {
-            s.properties_saving = false
             if directory != s.properties_directory { return }
+            s.properties_saving = false
             if error.is_empty() {
                 s.properties_text = s.properties_pending_text.clone()
                 s.properties_pending_text = ""

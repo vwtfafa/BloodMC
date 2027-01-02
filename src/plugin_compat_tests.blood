@@ -1,0 +1,81 @@
+namespace bloodmc
+
+test "plugin_compat parses plugin metadata fields, inline lists, and quoted comments" {
+    let metadata = parse_plugin_metadata(
+        "name: \"Example # One\" # comment\r\nversion: '1.2.3'\r\nmain: example.Main\r\napi-version: \"1.21\" # API\r\ndepend: [\"Core Plugin\", 'Metrics'] # inline\r\nsoftdepend: [WorldEdit]\r\nloadbefore:\r\n  - 'Other Plugin' # block list\r\n  - Last\r\n".clone(),
+    )
+    assert (metadata.name.clone() ?? "") == "Example # One"
+    assert (metadata.version.clone() ?? "") == "1.2.3"
+    assert (metadata.main.clone() ?? "") == "example.Main"
+    assert (metadata.api_version.clone() ?? "") == "1.21"
+    assert metadata.depend.len() == 2
+    assert metadata.depend[0] == "Core Plugin"
+    assert metadata.depend[1] == "Metrics"
+    assert metadata.softdepend.len() == 1
+    assert metadata.softdepend[0] == "WorldEdit"
+    assert metadata.loadbefore.len() == 2
+    assert metadata.loadbefore[0] == "Other Plugin"
+    assert metadata.loadbefore[1] == "Last"
+}
+
+test "plugin_compat compatibility reports missing required and optional dependencies" {
+    let plugins: Vec<PluginMetadata> = []
+    plugins.push(parse_plugin_metadata("name: Alpha\ndepend:\n  - Core\n  - Missing\nsoftdepend: [Metrics]\n".clone()))
+    plugins.push(parse_plugin_metadata("name: Core\n".clone()))
+    let issues = check_plugin_compatibility(plugins, "1.21.4")
+    let missing_required: u64 = 0
+    let missing_optional: u64 = 0
+    for issue in issues {
+        if issue.kind == .MissingRequiredDependency {
+            missing_required += 1
+            assert issue.severity == .Error
+            assert issue.plugin_name == "Alpha"
+            assert issue.dependency_name == "Missing"
+        }
+        if issue.kind == .MissingOptionalDependency {
+            missing_optional += 1
+            assert issue.severity == .Info
+            assert issue.dependency_name == "Metrics"
+        }
+    }
+    assert missing_required == 1
+    assert missing_optional == 1
+}
+
+test "plugin_compat detects missing required dependencies and duplicate names case-insensitively" {
+    let plugins: Vec<PluginMetadata> = []
+    plugins.push(parse_plugin_metadata("name: Alpha\ndepend: [Vault]\n".clone()))
+    plugins.push(parse_plugin_metadata("name: alpha\n".clone()))
+    let issues = check_plugin_compatibility(plugins, "1.21")
+    let missing_required: u64 = 0
+    let duplicate: u64 = 0
+    for issue in issues {
+        if issue.kind == .MissingRequiredDependency {
+            missing_required += 1
+            assert issue.severity == .Error
+            assert issue.dependency_name == "Vault"
+        }
+        if issue.kind == .DuplicateName {
+            duplicate += 1
+            assert issue.severity == .Warning
+        }
+    }
+    assert missing_required == 1
+    assert duplicate == 1
+}
+
+test "plugin_compat warns on major-minor API mismatch but accepts server patch versions" {
+    let plugins: Vec<PluginMetadata> = []
+    plugins.push(parse_plugin_metadata("name: Current\napi-version: '1.21'\n".clone()))
+    plugins.push(parse_plugin_metadata("name: Old\napi-version: 1.20\n".clone()))
+    let issues = check_plugin_compatibility(plugins, "1.21.4")
+    let mismatches: u64 = 0
+    for issue in issues {
+        if issue.kind == .ApiVersionMismatch {
+            mismatches += 1
+            assert issue.severity == .Warning
+            assert issue.plugin_name == "Old"
+        }
+    }
+    assert mismatches == 1
+}

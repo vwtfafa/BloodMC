@@ -1,0 +1,60 @@
+namespace bloodmc
+
+test "cron parses wildcard exact list range and stepped fields" {
+    let expression = parse_cron("*/15 9 1,15 1-5 0-6/2") ?? CronExpression { minute: 0, hour: 0, day_of_month: 0, month: 0, day_of_week: 0 }
+    assert cron_matches(expression, 0, 9, 1, 1, 0)
+    assert cron_matches(expression, 15, 9, 15, 5, 2)
+    assert cron_matches(expression, 30, 9, 1, 3, 4)
+    assert !cron_matches(expression, 14, 9, 1, 3, 4)
+    assert !cron_matches(expression, 30, 10, 1, 3, 4)
+    assert !cron_matches(expression, 30, 9, 2, 3, 4)
+    assert !cron_matches(expression, 30, 9, 1, 6, 4)
+    assert !cron_matches(expression, 30, 9, 1, 3, 3)
+
+    let ranged_step = parse_cron("0-30/10 * * * *") ?? CronExpression { minute: 0, hour: 0, day_of_month: 0, month: 0, day_of_week: 0 }
+    assert cron_matches(ranged_step, 0, 0, 1, 1, 0)
+    assert cron_matches(ranged_step, 10, 0, 1, 1, 0)
+    assert cron_matches(ranged_step, 20, 0, 1, 1, 0)
+    assert cron_matches(ranged_step, 30, 0, 1, 1, 0)
+    assert !cron_matches(ranged_step, 40, 0, 1, 1, 0)
+}
+
+test "cron supports repeated whitespace and sunday aliases" {
+    let expression = parse_cron("  5   0  1  12  7\t") ?? CronExpression { minute: 0, hour: 0, day_of_month: 0, month: 0, day_of_week: 0 }
+    assert cron_matches(expression, 5, 0, 1, 12, 0)
+    assert cron_matches(expression, 5, 0, 1, 12, 7)
+    assert !cron_matches(expression, 5, 0, 1, 12, 1)
+}
+
+test "cron rejects invalid field counts values and step syntax" {
+    assert parse_cron("").is_none()
+    assert parse_cron("* * * *").is_none()
+    assert parse_cron("* * * * * *").is_none()
+    assert parse_cron("60 * * * *").is_none()
+    assert parse_cron("* 24 * * *").is_none()
+    assert parse_cron("* * 0 * *").is_none()
+    assert parse_cron("* * * 13 *").is_none()
+    assert parse_cron("* * * * 8").is_none()
+    assert parse_cron("1,,2 * * * *").is_none()
+    assert parse_cron("*/0 * * * *").is_none()
+    assert parse_cron("5-2 * * * *").is_none()
+    assert parse_cron("1/2/3 * * * *").is_none()
+}
+
+test "cron descriptions identify selected and unrestricted fields" {
+    let expression = parse_cron("0,30 9 1-3 * 1") ?? CronExpression { minute: 0, hour: 0, day_of_month: 0, month: 0, day_of_week: 0 }
+    let description = cron_description(expression)
+    assert description == "minute 0, 30; hour 9; day of month 1, 2, 3; every month; day of week 1"
+
+    let all = parse_cron("* * * * *") ?? CronExpression { minute: 0, hour: 0, day_of_month: 0, month: 0, day_of_week: 0 }
+    assert cron_description(all) == "every minute; every hour; every day; every month; every day of the week"
+}
+
+test "cron matching rejects invalid calendar values" {
+    let expression = parse_cron("* * * * *") ?? CronExpression { minute: 0, hour: 0, day_of_month: 0, month: 0, day_of_week: 0 }
+    assert !cron_matches(expression, 60, 0, 1, 1, 0)
+    assert !cron_matches(expression, 0, 24, 1, 1, 0)
+    assert !cron_matches(expression, 0, 0, 0, 1, 0)
+    assert !cron_matches(expression, 0, 0, 1, 13, 0)
+    assert !cron_matches(expression, 0, 0, 1, 1, 8)
+}

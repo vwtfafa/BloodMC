@@ -59,7 +59,11 @@ priv fn populated_test_state() -> State {
         settings_message: "Java 21 detected; settings are up to date.",
         console_directory: "G:\\Minecraft\\Survival",
         console_source: .BloodMc,
-        console_lines: ["[Server thread/INFO]: Done (2.341s)! For help, type \"help\""],
+        console_lines: [
+            "[Server thread/INFO]: Done (2.341s)! For help, type \"help\"",
+            "[Server thread/INFO]: There are 3 of a max of 20 players online: Notch, Alex, Steve",
+            "[Server thread/WARN]: Can't keep up! Is the server overloaded?",
+        ],
         console_running: true,
         console_message: "Server is running.",
         console_stats_managed: true,
@@ -75,7 +79,11 @@ priv fn populated_test_state() -> State {
             description: "A friendly survival server",
             error: "",
         }),
-        console_shown_lines: ["[Server thread/INFO]: Done (2.341s)! For help, type \"help\""],
+        console_shown_lines: [
+            "[Server thread/INFO]: Done (2.341s)! For help, type \"help\"",
+            "[Server thread/INFO]: There are 3 of a max of 20 players online: Notch, Alex, Steve",
+            "[Server thread/WARN]: Can't keep up! Is the server overloaded?",
+        ],
         backups_server_id: .Some(1),
         backups_server_name: "Survival",
         backups_directory: "G:\\Minecraft\\Survival",
@@ -123,9 +131,19 @@ priv fn populated_test_state() -> State {
         level: 4,
         bypasses_player_limit: true,
     })
+    s.players_ops.push(OpEntry {
+        uuid: "853c80ef-3c37-49fd-aa49-938b674adae6",
+        name: "Alex",
+        level: 2,
+        bypasses_player_limit: false,
+    })
     s.players_whitelist.push(WhitelistEntry {
         uuid: "069a79f4-44e9-4726-a5be-fca90c029aa1",
         name: "Notch",
+    })
+    s.players_whitelist.push(WhitelistEntry {
+        uuid: "853c80ef-3c37-49fd-aa49-938b674adae6",
+        name: "Alex",
     })
     s.players_banned.push(BannedPlayerEntry {
         uuid: "11111111-2222-3333-4444-555555555555",
@@ -134,6 +152,14 @@ priv fn populated_test_state() -> State {
         source: .Some("BloodMC"),
         expires: .None,
         reason: .Some("griefing"),
+    })
+    s.players_banned.push(BannedPlayerEntry {
+        uuid: "22222222-3333-4444-5555-666666666666",
+        name: "Troublemaker",
+        created: .None,
+        source: .Some("BloodMC"),
+        expires: .Some("2025-01-15T12:00:00Z"),
+        reason: .Some("repeated spam"),
     })
     s.installed.push(InstalledContent {
         record: ContentRecord {
@@ -193,6 +219,33 @@ priv fn populated_test_state() -> State {
         downloads: 4_200_000,
         kind: .Plugin,
     })
+    let required_dependencies: Vec<DependencyPreview> = []
+    required_dependencies.push(DependencyPreview {
+        project_id: "luckperms",
+        slug: "luckperms",
+        title: "LuckPerms",
+    })
+    let optional_dependencies: Vec<DependencyPreview> = []
+    optional_dependencies.push(DependencyPreview {
+        project_id: "placeholderapi",
+        slug: "placeholderapi",
+        title: "PlaceholderAPI",
+    })
+    s.content_confirmed_stopped = true
+    s.content_install_preview = .Some(InstallPreview {
+        project_id: "spark",
+        kind: .Plugin,
+        world: "",
+        title: "spark",
+        version_number: "1.10.119",
+        filename: "spark-1.10.119.jar",
+        dependencies: required_dependencies,
+        optional_dependencies,
+        optional_count: 1,
+        compat_warning: "One dependency has a broader supported version range.",
+    })
+    s.content_selected_optional_ids.push("placeholderapi")
+    s.palette_query = "backup"
     s.backups.push(BackupInfo {
         file_name: "survival-before-update.zip",
         path: "G:\\BloodMC\\backups\\survival-before-update.zip",
@@ -219,8 +272,8 @@ priv fn populated_test_state() -> State {
     s
 }
 
-test "populated state renders each page" {
-    let window = ui.Scene.open<Msg>(64, 1120.0, 720.0)
+priv fn render_populated_pages(width: f32) {
+    let window = ui.Scene.open<Msg>(64, width, 720.0)
     defer window.close()
     let shell = ui.FakeShell {}
     let s = populated_test_state()
@@ -233,13 +286,27 @@ test "populated state renders each page" {
         assert page_title(s.page) == titles[i]
         assert s.servers.len() == 2
     }
+    s.palette_open = true
+    s.page = Page.Home
+    window.step_with(s, mut shell, ui.OutlineText {}, draw)
     assert s.metadata is .Some(metadata) && metadata.eula_accepted
     assert s.installed.len() == 2
+    assert s.results.len() == 2
+    assert s.content_install_preview is .Some(preview) && preview.dependencies.len() == 1
     assert s.backups.len() == 2
+    assert s.console_shown_lines.len() == 3
     assert s.java_major == 21
+    assert s.players_ops.len() == 2
+    assert s.players_whitelist.len() == 2
+    assert s.players_banned.len() == 2
     assert s.dashboard is .Some(summary) && summary.items.len() == 4
     assert !s.diagnostics_path.is_empty()
     assert s.start_script_available
+}
+
+test "populated pages and palette render at normal and narrow widths" {
+    render_populated_pages(1120.0)
+    render_populated_pages(720.0)
 }
 
 test "IMP-22 empty state renders the onboarding guide on home and servers" {
@@ -270,13 +337,13 @@ test "IMP-21 players page renders all three access lists" {
     s.page = Page.Players
     s.players_tab = .Ops
     window.step_with(s, mut shell, ui.OutlineText {}, draw)
-    assert s.players_ops.len() == 1
+    assert s.players_ops.len() == 2
     s.players_tab = .Whitelist
     window.step_with(s, mut shell, ui.OutlineText {}, draw)
-    assert s.players_whitelist.len() == 1
+    assert s.players_whitelist.len() == 2
     s.players_tab = .Banned
     window.step_with(s, mut shell, ui.OutlineText {}, draw)
-    assert s.players_banned.len() == 1
+    assert s.players_banned.len() == 2
     // Every tab renders without panicking and the page stays selected.
     assert s.page == Page.Players
 }

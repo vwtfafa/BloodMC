@@ -1,0 +1,202 @@
+namespace bloodmc
+
+const LOG_ANALYZER_MAX_LINES: u64 = 20_000
+
+@derive(Copy, Eq)
+pub enum LogLevel {
+    Info
+    Warn
+    Error
+    Fatal
+}
+
+pub struct LogEntry {
+    pub level: LogLevel
+    pub source: str
+    pub message: str
+}
+
+pub struct LogIssue {
+    pub id: str
+    pub title: str
+    pub count: u64
+    pub hint: str
+}
+
+pub struct LogAnalysis {
+    pub entries: Vec<LogEntry>
+    pub info_count: u64
+    pub warn_count: u64
+    pub error_count: u64
+    pub fatal_count: u64
+    pub issues: Vec<LogIssue>
+    pub truncated: bool
+}
+
+priv fn parse_log_entry(line: str) -> Option<LogEntry> {
+    let separator = line.find("]: ") ?? return .None
+    let prefix = line[0..separator]
+    if !prefix.starts_with("[") { return .None }
+
+    let source: str = ""
+    let raw_level: str = ""
+    let timestamp_close = try {
+        Option<u64>.Some(prefix.find("]")?)
+    } catch {
+        std.NotFound { .. } => Option<u64>.None
+    }
+    match timestamp_close {
+        .Some(close) if prefix[(close + 1)..].starts_with(" [") => {
+            let tag = prefix[(close + 3)..]
+            let slash = tag.find("/") ?? return .None
+            source = tag[0..slash].clone()
+            raw_level = tag[(slash + 1)..].clone()
+        }
+        _ => {
+            let header = prefix[1..].clone()
+            let parts = header.split(" ")
+            if parts.len() < 2 { return .None }
+            raw_level = parts[parts.len() - 1].clone()
+        }
+    }
+
+    let level = match lower(raw_level) {
+        "info" => LogLevel.Info,
+        "warn" => LogLevel.Warn,
+        "error" => LogLevel.Error,
+        "fatal" => LogLevel.Fatal,
+        _ => return .None,
+    }
+
+    .Some(LogEntry {
+        level: level,
+        source: source,
+        message: line[(separator + 3)..].clone()
+    })
+}
+
+/// Analyzes at most 20,000 lines of Paper/Minecraft log text without side effects.
+/// Recognized severity totals count formatted entries; issue totals count matching lines.
+pub fn analyze_log_lines(lines: [str]) -> LogAnalysis {
+    let entries: Vec<LogEntry> = []
+    let info_count: u64 = 0
+    let warn_count: u64 = 0
+    let error_count: u64 = 0
+    let fatal_count: u64 = 0
+    let oom_count: u64 = 0
+    let bind_count: u64 = 0
+    let java_version_count: u64 = 0
+    let watchdog_count: u64 = 0
+    let eula_count: u64 = 0
+    let plugin_count: u64 = 0
+    let truncated = false
+    let processed: u64 = 0
+
+    for line in lines {
+        if processed >= LOG_ANALYZER_MAX_LINES {
+            truncated = true
+            break
+        }
+        processed += 1
+
+        match parse_log_entry(line) {
+            .Some(entry) => {
+                match entry.level {
+                    LogLevel.Info => info_count += 1,
+                    LogLevel.Warn => warn_count += 1,
+                    LogLevel.Error => error_count += 1,
+                    LogLevel.Fatal => fatal_count += 1,
+                }
+                entries.push(entry)
+            }
+            .None => {}
+        }
+
+        let folded = lower(line)
+        if folded.contains("outofmemoryerror") || folded.contains("java heap space")
+            || folded.contains("could not reserve enough space") {
+            oom_count += 1
+        }
+        if folded.contains("failed to bind") || folded.contains("unable to bind")
+            || folded.contains("could not bind") || folded.contains("address already in use") {
+            bind_count += 1
+        }
+        if folded.contains("unsupportedclassversionerror")
+            || folded.contains("unsupported class file major version")
+            || folded.contains("unsupported class version") {
+            java_version_count += 1
+        }
+        if folded.contains("watchdog") || folded.contains("can't keep up")
+            || folded.contains("cannot keep up") {
+            watchdog_count += 1
+        }
+        if folded.contains("eula") && (folded.contains("agree") || folded.contains("accept")) {
+            eula_count += 1
+        }
+        if folded.contains("failed to load") || folded.contains("could not load")
+            || folded.contains("error loading") || folded.contains("failed to enable")
+            || folded.contains("could not enable") || folded.contains("error occurred while enabling") {
+            plugin_count += 1
+        }
+    }
+
+    let issues: Vec<LogIssue> = []
+    if oom_count > 0 {
+        issues.push(LogIssue {
+            id: "out-of-memory"
+            title: "Out of memory"
+            count: oom_count
+            hint: "Reduce memory pressure or review the server heap allocation."
+        })
+    }
+    if bind_count > 0 {
+        issues.push(LogIssue {
+            id: "port-bind-failure"
+            title: "Port bind failure"
+            count: bind_count
+            hint: "Check whether another process is using the configured server port."
+        })
+    }
+    if java_version_count > 0 {
+        issues.push(LogIssue {
+            id: "unsupported-java-class-version"
+            title: "Unsupported Java class version"
+            count: java_version_count
+            hint: "Use a Java runtime compatible with this Minecraft or plugin version."
+        })
+    }
+    if watchdog_count > 0 {
+        issues.push(LogIssue {
+            id: "watchdog-or-lag"
+            title: "Watchdog or server lag warning"
+            count: watchdog_count
+            hint: "Investigate slow ticks, overloaded tasks, or server resource pressure."
+        })
+    }
+    if eula_count > 0 {
+        issues.push(LogIssue {
+            id: "eula-not-accepted"
+            title: "EULA not accepted"
+            count: eula_count
+            hint: "Review the Minecraft EULA and set eula=true only if you agree."
+        })
+    }
+    if plugin_count > 0 {
+        issues.push(LogIssue {
+            id: "plugin-load-enable-failure"
+            title: "Plugin load or enable failure"
+            count: plugin_count
+            hint: "Review the plugin name and nearby exception details for the cause."
+        })
+    }
+
+    LogAnalysis {
+        entries: entries
+        info_count: info_count
+        warn_count: warn_count
+        error_count: error_count
+        fatal_count: fatal_count
+        issues: issues
+        truncated: truncated
+    }
+}

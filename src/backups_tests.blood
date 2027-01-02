@@ -5,6 +5,65 @@ test "backup input safety limit allows the boundary and rejects larger archives"
     assert BACKUP_MAX_INPUT_BYTES == BACKUP_RAM_WARN_BYTES
 }
 
+test "backup manifest comparison returns the backup diff and summary" {
+    let before = [
+        BackupFileEntry { path: "world\\level.dat", size: 100, crc32: .Some(1) },
+        BackupFileEntry { path: "plugins/old.jar", size: 20, crc32: .None },
+        BackupFileEntry { path: "server.properties", size: 10, crc32: .Some(5) },
+    ]
+    let after = [
+        BackupFileEntry { path: "world/level.dat", size: 110, crc32: .Some(2) },
+        BackupFileEntry { path: "plugins/new.jar", size: 30, crc32: .None },
+        BackupFileEntry { path: "server.properties", size: 10, crc32: .Some(5) },
+    ]
+
+    let diff = compare_backup_manifests(before, after)
+    assert diff.added.len() == 1
+    assert diff.added[0].path == "plugins/new.jar"
+    assert diff.removed.len() == 1
+    assert diff.removed[0].path == "plugins/old.jar"
+    assert diff.modified.len() == 1
+    assert diff.modified[0].after.path == "world/level.dat"
+    assert diff.unchanged.len() == 1
+    assert diff.unchanged[0].path == "server.properties"
+    assert diff.total_byte_delta == 20
+    assert diff.summary.contains("Added 1, removed 1, modified 1, and unchanged 1 files")
+    assert diff.summary.contains("total size change +20 bytes")
+}
+
+test "rotation is bounded and zero means delete every regular archive" {
+    let infos: Vec<BackupInfo> = []
+    for i in 0..3u64 {
+        let stamp: i64 = 10 + i.to_i64()
+        infos.push(BackupInfo {
+            file_name: "srv-manual-$i.zip",
+            path: "/b/manual-$i.zip",
+            size: 1,
+            created_unix: stamp,
+        })
+    }
+    let deleted = rotation_deletions(mut infos, 0)
+    assert deleted.len() == 3
+    assert deleted.contains("/b/manual-0.zip")
+    assert deleted.contains("/b/manual-1.zip")
+    assert deleted.contains("/b/manual-2.zip")
+
+    let bounded: Vec<BackupInfo> = []
+    for i in 0..1002u64 {
+        let stamp: i64 = i.to_i64()
+        bounded.push(BackupInfo {
+            file_name: "srv-$i.zip",
+            path: "/b/$i.zip",
+            size: 1,
+            created_unix: stamp,
+        })
+    }
+    let bounded_deleted = rotation_deletions(mut bounded, 9999)
+    assert bounded_deleted.len() == 2
+    assert bounded_deleted.contains("/b/0.zip")
+    assert bounded_deleted.contains("/b/1.zip")
+}
+
 // BMC-007 tests. The pure tests run anywhere; the MemFs scenarios need a
 // native test host (CI installs clang) and are refused by the local VM engine.
 
@@ -224,11 +283,14 @@ test "restore unwraps a single top level archive folder" {
         discard_tree(base)
         let srv = std.path.join(base, "server")
         std.sys.Fs.make_dir_all(srv)?
+        std.sys.Fs.make_dir_all(std.path.join(srv, ".BLOODMC"))?
+        backup_write(std.path.join(srv, ".BLOODMC/keep.txt"), "keep")?
         let zpath = std.path.join(base, "wrapped.zip")
 
         let pack = zip.Archive.new()
         pack.put("PaperServer/server.properties", b"level-name=world", zip.Method.Deflated)?
         pack.put("PaperServer/plugins/P.jar", b"JAR", zip.Method.Stored)?
+        pack.put("PaperServer/.BLOODMC/evil.txt", b"evil", zip.Method.Stored)?
         let bytes = zip.Archive.to_bytes(pack)
         std.sys.Fs.write(zpath, bytes)?
 
@@ -236,6 +298,8 @@ test "restore unwraps a single top level archive folder" {
 
         assert is_file(std.path.join(srv, "server.properties"))
         assert is_file(std.path.join(srv, "plugins/P.jar"))
+        assert std.sys.Fs.read_text(std.path.join(srv, ".BLOODMC/keep.txt"))? == "keep"
+        assert !path_exists(std.path.join(srv, ".BLOODMC/evil.txt"))
         assert !is_dir(std.path.join(srv, "PaperServer"))
     }
 }

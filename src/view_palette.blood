@@ -35,7 +35,8 @@ priv fn palette_overlay(s: State, mut v: ui.View<Msg>) {
         })
         v.col("palette-panel", ui.Box {
             style: card,
-            w: .Fixed { pt: 640.0 },
+            w: .Fill,
+            max_w: 640.0,
             h: .Hug,
             gap: 12.0,
         }) { mut v =>

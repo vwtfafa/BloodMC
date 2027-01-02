@@ -29,6 +29,12 @@ pub fn preferred_build(builds: [PaperBuild]) -> Option<u64> {
 pub fn validate_version(version: str) fails { Fail } {
     let (base, suffix) = split_version(version)
     if base.is_empty() || !only_digits_and_dots(base) { fail failure("Invalid Minecraft version.") }
+    for part in base.split(".") {
+        if part.is_empty() {
+            fail failure("Invalid Minecraft version.")
+        }
+        try { let _ = std.num.parse_u64(part)? } catch { _e => fail failure("Invalid Minecraft version.") }
+    }
     if version.len() > base.len() && pre_release_number(suffix, "pre").is_none() && pre_release_number(suffix, "rc").is_none() {
         fail failure("Invalid Minecraft version.")
     }
@@ -102,6 +108,7 @@ pub fn parse_versions(text: str) -> Vec<str> fails { Fail } {
                 for i in 0..group.len() {
                     let .Some(item) = group.at_view(i) else { continue }
                     let .Some(version) = item.as_str() else { fail failure("Paper API returned a non-string version.") }
+                    try { validate_version(version)? } catch { Fail { .. } => fail failure("Paper API returned an invalid Minecraft version.") }
                     if !versions.contains(version) { versions.push(version.clone()) }
                 }
             }
@@ -114,20 +121,32 @@ pub fn parse_versions(text: str) -> Vec<str> fails { Fail } {
 
 pub fn parse_build(value: std.json.Value) -> PaperBuild fails { Fail } {
     let .Some(id) = json_u64(value, "id") else { fail failure("Paper build did not contain a numeric ID.") }
-    let .Some(channel) = json_str(value, "channel") else { fail failure("Paper build did not contain a channel.") }
+    let .Some(channel) = json_str(value, "channel") else { fail failure("Paper build did not contain a string channel.") }
+    if channel.trim().is_empty() { fail failure("Paper build returned an empty channel.") }
     let .Some(downloads) = value.get_view("downloads") else { fail failure("Paper build did not contain the default server download.") }
     let .Some(download) = downloads.get_view("server:default") else { fail failure("Paper build did not contain the default server download.") }
     let .Some(name) = json_str(download, "name") else { fail failure("Paper download did not contain a filename.") }
     let .Some(url) = json_str(download, "url") else { fail failure("Paper download did not contain a URL.") }
     let .Some(checksums) = download.get_view("checksums") else { fail failure("Paper download did not contain a SHA-256 checksum.") }
     let .Some(sha256) = json_str(checksums, "sha256") else { fail failure("Paper download did not contain a SHA-256 checksum.") }
+    if !is_sha256(sha256) { fail failure("Paper download returned an invalid SHA-256 checksum (expected 64 hexadecimal characters).") }
+    let size = match download.get_view("size") {
+        .None => Option<u64>.None,
+        .Some(raw_size) => match raw_size.as_u64() {
+            .Some(value) => {
+                if value == 0 { fail failure("Paper download returned an invalid size (expected a positive byte count).") }
+                Option<u64>.Some(value)
+            }
+            .None => fail failure("Paper download returned an invalid size (expected a positive byte count).")
+        }
+    }
     PaperBuild {
         id,
         channel: channel.clone(),
         name: name.clone(),
         url: url.clone(),
         sha256: sha256.clone(),
-        size: json_u64(download, "size"),
+        size,
     }
 }
 
@@ -137,11 +156,24 @@ pub fn parse_builds(text: str) -> Vec<PaperBuild> fails { Fail } {
     if !root.is_array() { fail failure("Paper API did not return a build list.") }
     let builds: Vec<PaperBuild> = []
     for i in 0..root.len() {
-        let .Some(item) = root.at_view(i) else { continue }
+        let .Some(item) = root.at_view(i) else { fail failure("Paper API returned an incomplete build list.") }
         builds.push(parse_build(item)?)
     }
     builds.sort_by { a, b => if a.id > b.id { Ordering.Less } else if a.id < b.id { Ordering.Greater } else { Ordering.Equal } }
     builds
+}
+
+priv fn latest_stable_build_id(builds: [PaperBuild]) -> Option<u64> {
+    let latest: Option<u64> = Option<u64>.None
+    for build in builds {
+        if is_stable(build) {
+            match latest {
+                .Some(id) => { if build.id > id { latest = .Some(build.id) } }
+                .None => latest = .Some(build.id)
+            }
+        }
+    }
+    latest
 }
 
 priv fn paper_get(path: str) -> str needs { std.sys.Process } fails { Fail } {
@@ -165,7 +197,14 @@ priv fn resolve_build(version: str, build: u64) -> PaperBuild needs { std.sys.Pr
 
 /// A JAR name that stays inside the server directory.
 pub fn safe_jar_name(name: str) -> bool {
-    !name.is_empty() && !name.contains("/") && !name.contains("\\") && !name.contains(":") && lower(name).ends_with(".jar")
+    if name.is_empty() || name.contains("/") || name.contains("\\") || !lower(name).ends_with(".jar") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < ' ' || c == ':' || c == '|' || c == '<' || c == '>' || c == '"' || c == '?' || c == '*' {
+            return false
+        }
+    }
+    true
 }
 
 pub fn check_download(build: PaperBuild) fails { Fail } {
@@ -173,7 +212,27 @@ pub fn check_download(build: PaperBuild) fails { Fail } {
     if !build.url.starts_with("https://fill-data.papermc.io/") {
         fail failure("Paper API returned an unexpected download host.")
     }
-    if !is_sha256(build.sha256) { fail failure("Paper API returned an invalid SHA-256 checksum.") }
+    if !is_sha256(build.sha256) {
+        fail failure("Paper API returned an invalid SHA-256 checksum (expected 64 hexadecimal characters).")
+    }
+    if build.size is .Some(size) && size == 0 {
+        fail failure("Paper API returned an invalid download size (expected a positive byte count).")
+    }
+}
+
+priv fn validate_paper_download_size(expected: Option<u64>, actual: u64) fails { Fail } {
+    if expected is .Some(size) && actual != size {
+        fail failure("Paper download size mismatch: expected $size bytes, got $actual bytes.")
+    }
+}
+
+priv fn validate_download_checksum(expected: str, actual: str) fails { Fail } {
+    if !is_sha256(expected) {
+        fail failure("Paper API returned an invalid SHA-256 checksum (expected 64 hexadecimal characters).")
+    }
+    if lower(actual) != lower(expected) {
+        fail failure("Paper download SHA-256 verification failed; nothing was changed.")
+    }
 }
 
 /// Downloads into a temporary file and checks size and SHA-256. Any failure removes the file.
@@ -207,19 +266,35 @@ priv fn download_verified(
         fail failure("could not inspect downloaded file: $e")
     } }
     if build.size is .Some(expected) {
-        if size != expected {
+        try { validate_paper_download_size(.Some(expected), size)? } catch { Fail { msg } => {
             discard_file(temp)
-            fail failure("size mismatch: expected $expected bytes, got $size")
-        }
+            fail failure(msg)
+        } }
     }
     let actual = try { hash_file_sha256(temp.clone())? } catch { Fail { msg } => {
         discard_file(temp)
         fail failure(msg)
     } }
-    if actual != lower(build.sha256) {
+    try { validate_download_checksum(build.sha256, actual)? } catch { Fail { msg } => {
         discard_file(temp)
-        fail failure("SHA-256 verification failed; nothing was changed")
-    }
+        fail failure(msg)
+    } }
+}
+
+priv fn write_eula(directory: str, accepted: bool) needs { std.sys.Fs } fails { Fail } {
+    let value = if accepted { "true" } else { "false" }
+    atomic_write_text(std.path.join(directory, "eula.txt"), "${EULA_HEADER}eula=$value\n")?
+}
+
+priv fn build_marker_text(jar_name: str, build_id: u64) -> str fails { Fail } {
+    if !safe_jar_name(jar_name) { fail failure("The installed server JAR name is invalid.") }
+    "$jar_name|$build_id\n"
+}
+
+priv fn write_build_marker(directory: str, jar_name: str, build_id: u64) needs { std.sys.Fs } fails { Fail } {
+    let content = build_marker_text(jar_name, build_id)?
+    atomic_write_text(std.path.join(directory, ".bloodmc-paper-build"), content)?
+    ()
 }
 
 priv fn move_file(from: str, to: str, what: str) needs { std.sys.Fs } fails { Fail } {
@@ -265,9 +340,8 @@ pub fn create_server_files(
         fail failure(msg)
     } }
 
-    let eula_path = std.path.join(directory, "eula.txt")
     try {
-        atomic_write_text(eula_path, "${EULA_HEADER}eula=false\n")?
+        write_eula(directory, false)?
     } catch { Fail { msg } => {
         discard_file(jar_path)
         fail failure(msg)
@@ -287,14 +361,9 @@ pub fn update_server_jar(
 ) -> PaperBuild needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Fail } {
     if !safe_jar_name(jar_name) { fail failure("The installed server JAR name is invalid.") }
     let builds = paper_builds(version)?
-    let latest: u64 = 0
-    for build in builds {
-        if is_stable(build) {
-            latest = build.id
-            break
-        }
+    let .Some(latest) = latest_stable_build_id(builds.view_of()) else {
+        fail failure("No stable Paper build is currently available.")
     }
-    if latest == 0 { fail failure("No stable Paper build is currently available.") }
     if latest <= installed_build { fail failure("Paper is already up to date (build $installed_build).") }
     let fresh = resolve_build(version, latest)?
     check_download(fresh)?
@@ -315,8 +384,7 @@ pub fn update_server_jar(
         discard_file(temp)
         fail failure("$msg$rollback_note")
     } }
-    let marker_path = std.path.join(directory, ".bloodmc-paper-build")
-    try { atomic_write_text(marker_path, "$jar_name|${fresh.id}\n")? } catch { Fail { msg } => {
+    try { write_build_marker(directory, jar_name, fresh.id)? } catch { Fail { msg } => {
         // The new JAR is in place but its marker failed: remove it, then restore the old JAR.
         discard_file(target)
         let rollback_note = restore_jar_backup(backup, target)
@@ -326,5 +394,5 @@ pub fn update_server_jar(
 }
 
 pub fn accept_eula(directory: str) needs { std.sys.Fs } fails { Fail } {
-    atomic_write_text(std.path.join(directory, "eula.txt"), "${EULA_HEADER}eula=true\n")?
+    write_eula(directory, true)?
 }

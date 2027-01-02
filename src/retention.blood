@@ -1,0 +1,113 @@
+namespace bloodmc.retention
+
+pub struct RetentionPolicy {
+    pub keep_latest: u64
+    pub keep_daily: u64
+    pub keep_weekly: u64
+    pub keep_monthly: u64
+}
+
+pub struct BackupTimestampEntry {
+    pub id: str
+    pub epoch_seconds: i64
+}
+
+pub struct RetentionPlan {
+    pub keep: Vec<BackupTimestampEntry>
+    pub prune: Vec<BackupTimestampEntry>
+}
+
+/// Plans GFS retention using UTC calendar buckets, without modifying external state.
+/// For duplicate IDs, only the newest timestamp is considered; equal timestamps
+/// are ordered by ID so the plan is deterministic.
+pub fn plan_gfs_pruning(
+    entries: Vec<BackupTimestampEntry>,
+    policy: RetentionPolicy,
+) -> RetentionPlan {
+    let sorted: Vec<BackupTimestampEntry> = []
+    for entry in entries {
+        sorted.push(entry.clone())
+    }
+    sorted.sort_by { a, b => compare_timestamp_entries(a, b) }
+
+    let seen_ids: Vec<str> = []
+    let daily_buckets: Vec<i64> = []
+    let weekly_buckets: Vec<i64> = []
+    let monthly_buckets: Vec<i64> = []
+    let keep: Vec<BackupTimestampEntry> = []
+    let prune: Vec<BackupTimestampEntry> = []
+    let latest_count: u64 = 0
+
+    for entry in sorted {
+        if seen_ids.contains(entry.id.clone()) { continue }
+        seen_ids.push(entry.id.clone())
+
+        let keep_latest = latest_count < policy.keep_latest
+        latest_count += 1
+
+        let day = floor_div(entry.epoch_seconds, 86_400)
+        let week = floor_div(day + 3, 7)
+        let month = calendar_month_key(day)
+
+        let keep_daily = false
+        if !daily_buckets.contains(day) && daily_buckets.len() < policy.keep_daily {
+            daily_buckets.push(day)
+            keep_daily = true
+        }
+
+        let keep_weekly = false
+        if !weekly_buckets.contains(week) && weekly_buckets.len() < policy.keep_weekly {
+            weekly_buckets.push(week)
+            keep_weekly = true
+        }
+
+        let keep_monthly = false
+        if !monthly_buckets.contains(month) && monthly_buckets.len() < policy.keep_monthly {
+            monthly_buckets.push(month)
+            keep_monthly = true
+        }
+
+        if keep_latest || keep_daily || keep_weekly || keep_monthly {
+            keep.push(entry.clone())
+        } else {
+            prune.push(entry.clone())
+        }
+    }
+
+    RetentionPlan { keep, prune }
+}
+
+priv fn compare_timestamp_entries(
+    a: BackupTimestampEntry,
+    b: BackupTimestampEntry,
+) -> Ordering {
+    if a.epoch_seconds > b.epoch_seconds { return Ordering.Less }
+    if a.epoch_seconds < b.epoch_seconds { return Ordering.Greater }
+    if a.id < b.id { return Ordering.Less }
+    if a.id > b.id { return Ordering.Greater }
+    Ordering.Equal
+}
+
+priv fn floor_div(value: i64, divisor: i64) -> i64 {
+    let quotient = value / divisor
+    if value < 0 && value % divisor != 0 {
+        quotient - 1
+    } else {
+        quotient
+    }
+}
+
+/// Maps a UTC day since the Unix epoch to a unique Gregorian calendar month.
+priv fn calendar_month_key(day: i64) -> i64 {
+    let shifted_day = day + 719_468
+    let era = floor_div(shifted_day, 146_097)
+    let day_of_era = shifted_day - era * 146_097
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365
+    let year = year_of_era + era * 400
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+    let month_part = (5 * day_of_year + 2) / 153
+    let month = month_part + if month_part < 10 { 3 } else { -9 }
+    let calendar_year = year + if month <= 2 { 1 } else { 0 }
+    calendar_year * 12 + month - 1
+}

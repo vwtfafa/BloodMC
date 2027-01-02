@@ -1,0 +1,185 @@
+namespace bloodmc
+
+pub const PROFILE_BUNDLE_SCHEMA_VERSION: u64 = 1
+pub const PROFILE_BUNDLE_MIN_HEAP_MB: u64 = 512
+pub const PROFILE_BUNDLE_MAX_HEAP_MB: u64 = 32768
+pub const PROFILE_BUNDLE_MAX_PROPERTIES: u64 = 64
+pub const PROFILE_BUNDLE_MAX_BYTES: u64 = 65536
+
+@derive(std.Json)
+pub struct ProfileBundleProperty {
+    pub key: str
+    pub value: str
+}
+
+@derive(std.Json)
+pub struct ProfileBundleBackupProfile {
+    pub slim: bool
+}
+
+@derive(std.Json)
+pub struct ProfileBundle {
+    pub schema_version: u64
+    pub name: str
+    pub mc_version: str
+    pub paper_build: u64
+    pub heap_mb: u64
+    pub jvm_preset: str
+    pub extra_flags: str
+    pub backup_profile: ProfileBundleBackupProfile
+    pub retention: u64
+    pub properties: Vec<ProfileBundleProperty>
+}
+
+priv fn profile_bundle_sensitive(text: str) -> bool {
+    let key = lower(text)
+    key.contains("password")
+        || key.contains("passwd")
+        || key.contains("secret")
+        || key.contains("token")
+        || key.contains("credential")
+        || key.contains("api_key")
+        || key.contains("apikey")
+        || key.contains("private_key")
+}
+
+priv fn profile_bundle_property_allowed(key: str) -> bool {
+    match key {
+        "allow-end" => true,
+        "allow-flight" => true,
+        "allow-nether" => true,
+        "difficulty" => true,
+        "enforce-whitelist" => true,
+        "entity-broadcast-range-percentage" => true,
+        "force-gamemode" => true,
+        "gamemode" => true,
+        "hardcore" => true,
+        "level-name" => true,
+        "level-seed" => true,
+        "max-players" => true,
+        "max-world-size" => true,
+        "motd" => true,
+        "online-mode" => true,
+        "pvp" => true,
+        "simulation-distance" => true,
+        "spawn-protection" => true,
+        "view-distance" => true,
+        "white-list" => true,
+        _ => false,
+    }
+}
+
+priv fn profile_bundle_valid_text(value: str, max_bytes: u64) -> bool {
+    if value.trim().is_empty() || value.len() > max_bytes { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < 32 || c == 127 { return false }
+    }
+    true
+}
+
+priv fn profile_bundle_validate(bundle: ProfileBundle) fails { Fail } {
+    if bundle.schema_version != PROFILE_BUNDLE_SCHEMA_VERSION {
+        fail failure("Unsupported profile bundle schema version.")
+    }
+    if !profile_bundle_valid_text(bundle.name, 100) {
+        fail failure("Profile bundle name must be 1-100 printable characters.")
+    }
+    if !profile_bundle_valid_text(bundle.mc_version, 32) {
+        fail failure("Minecraft version must be 1-32 printable characters.")
+    }
+    if bundle.paper_build == 0 || bundle.paper_build > 1_000_000 {
+        fail failure("Paper build must be between 1 and 1000000.")
+    }
+    if bundle.heap_mb < PROFILE_BUNDLE_MIN_HEAP_MB || bundle.heap_mb > PROFILE_BUNDLE_MAX_HEAP_MB {
+        fail failure("Heap size must be between 512 and 32768 MB.")
+    }
+    if bundle.jvm_preset != "default" && bundle.jvm_preset != "aikar" {
+        fail failure("JVM preset must be \"default\" or \"aikar\".")
+    }
+    if bundle.extra_flags.len() > 4096 {
+        fail failure("Extra JVM flags must not exceed 4096 characters.")
+    }
+    for i in 0..bundle.extra_flags.len() {
+        let c = bundle.extra_flags.byte(i)
+        if c < 32 || c == 127 {
+            fail failure("Extra JVM flags must not contain control characters.")
+        }
+    }
+    if profile_bundle_sensitive(bundle.extra_flags) {
+        fail failure("Extra JVM flags must not contain passwords, tokens or other credentials.")
+    }
+    if bundle.retention == 0 || bundle.retention > 100 {
+        fail failure("Backup retention must be between 1 and 100.")
+    }
+    if bundle.properties.len() > PROFILE_BUNDLE_MAX_PROPERTIES {
+        fail failure("A profile bundle may contain at most 64 server properties.")
+    }
+
+    let seen: Vec<str> = []
+    for property in bundle.properties {
+        let key = lower(property.key)
+        if profile_bundle_sensitive(key) { continue }
+        if !profile_bundle_property_allowed(key) {
+            fail failure("Server property \"$key\" is not allowed in a profile bundle.")
+        }
+        if seen.contains(key) {
+            fail failure("Server property \"$key\" occurs more than once.")
+        }
+        if property.value.len() > 1024 {
+            fail failure("Server property \"$key\" must not exceed 1024 characters.")
+        }
+        for i in 0..property.value.len() {
+            let c = property.value.byte(i)
+            if c < 32 || c == 127 {
+                fail failure("Server property \"$key\" must not contain control characters.")
+            }
+        }
+        seen.push(key)
+    }
+}
+
+priv fn profile_bundle_sanitized(bundle: ProfileBundle) -> ProfileBundle {
+    let properties: Vec<ProfileBundleProperty> = []
+    for property in bundle.properties {
+        let key = lower(property.key)
+        if profile_bundle_sensitive(key) { continue }
+        properties.push(ProfileBundleProperty { key, value: property.value.clone() })
+    }
+    ProfileBundle {
+        schema_version: bundle.schema_version,
+        name: bundle.name.clone(),
+        mc_version: bundle.mc_version.clone(),
+        paper_build: bundle.paper_build,
+        heap_mb: bundle.heap_mb,
+        jvm_preset: bundle.jvm_preset.clone(),
+        extra_flags: bundle.extra_flags.clone(),
+        backup_profile: ProfileBundleBackupProfile { slim: bundle.backup_profile.slim },
+        retention: bundle.retention,
+        properties,
+    }
+}
+
+/// Encodes a validated profile bundle as versioned JSON. Sensitive properties
+/// are omitted before serialization.
+pub fn encode_profile_bundle(bundle: ProfileBundle) -> str fails { Fail } {
+    let safe = profile_bundle_sanitized(bundle)
+    profile_bundle_validate(safe)?
+    std.json.encode_pretty<ProfileBundle>(safe)
+}
+
+/// Decodes and validates a profile bundle. Sensitive properties are discarded,
+/// and unknown versions, invalid fields and unsupported properties are errors.
+pub fn decode_profile_bundle(json_str: str) -> ProfileBundle fails { Fail } {
+    if json_str.len() > PROFILE_BUNDLE_MAX_BYTES {
+        fail failure("Profile bundle JSON must not exceed 65536 bytes.")
+    }
+    let decoded = try {
+        std.json.decode<ProfileBundle>(json_str)?
+    } catch {
+        _e => fail failure("Profile bundle is not valid versioned JSON.")
+    }
+    let safe = profile_bundle_sanitized(decoded)
+    profile_bundle_validate(safe)?
+    safe
+}

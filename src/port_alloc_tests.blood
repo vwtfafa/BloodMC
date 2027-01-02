@@ -1,0 +1,70 @@
+namespace bloodmc
+
+test "port_alloc validates the game port range" {
+    assert !is_valid_game_port(0)
+    assert !is_valid_game_port(1023)
+    assert is_valid_game_port(1024)
+    assert is_valid_game_port(25565)
+    assert is_valid_game_port(65535)
+    assert !is_valid_game_port(65536)
+}
+
+test "port_alloc suggests a free port and avoids all registered listeners" {
+    let registered = [25565u64, 25566u64, 25575u64, 19132u64]
+    assert (suggest_free_port(registered, 25565, 5) ?? 0) == 25567
+    assert (suggest_free_port(registered, 0, 1) ?? 0) == 1024
+    assert suggest_free_port(registered, 25565, 0).is_none()
+    assert suggest_free_port([1024u64], 1024, 1).is_none()
+}
+
+test "port_alloc wraps within the valid port range" {
+    assert (suggest_free_port([65535u64], 65535, 2) ?? 0) == 1024
+    assert (suggest_free_port([], 65535, 1) ?? 0) == 65535
+}
+
+test "port_alloc detects game and optional listener collisions" {
+    let game_rcon = detect_port_conflict(ServerPorts {
+        game: 25565,
+        rcon: .Some(25565),
+        geyser: .None,
+    })
+    match game_rcon {
+        .Some(conflict) => {
+            assert conflict.port == 25565
+            assert conflict.suggestion == "Choose a different game or RCON port."
+        }
+        .None => assert false
+    }
+
+    let game_geyser = detect_port_conflict(ServerPorts {
+        game: 25565,
+        rcon: .None,
+        geyser: .Some(25565),
+    })
+    match game_geyser {
+        .Some(conflict) => {
+            assert conflict.port == 25565
+            assert conflict.suggestion == "Choose a different game or Geyser port."
+        }
+        .None => assert false
+    }
+
+    let optional = detect_port_conflict(ServerPorts {
+        game: 25565,
+        rcon: .Some(19132),
+        geyser: .Some(19132),
+    })
+    match optional {
+        .Some(conflict) => {
+            assert conflict.port == 19132
+            assert conflict.suggestion == "Choose a different RCON or Geyser port."
+        }
+        .None => assert false
+    }
+
+    assert detect_port_conflict(ServerPorts {
+        game: 25565,
+        rcon: .Some(25575),
+        geyser: .Some(19132),
+    }).is_none()
+}

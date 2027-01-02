@@ -56,7 +56,9 @@ test "IMP-29 reports the configured server port" {
     assert custom[0].detail.contains("TCP port 25570")
 
     let invalid = analyze_server_hints("server-port=70000\n", [], true)
-    assert invalid.len() == 0
+    assert invalid.len() == 1
+    assert invalid[0].id == "invalid-server-port"
+    assert invalid[0].severity == .Warning
 }
 
 test "IMP-29 detects Geyser and Floodgate names case-insensitively" {
@@ -110,4 +112,90 @@ test "IMP-29 severity counts include only the selected severity" {
     assert count_hints_by_severity(hints.view_of(), .Critical) == 2
     assert count_hints_by_severity(hints.view_of(), .Warning) == 2
     assert count_hints_by_severity(hints.view_of(), .Info) == 1
+}
+
+test "IMP-29 port conflicts and boolean aliases are reported precisely" {
+    let rcon_conflict = analyze_server_hints(
+        "server-port=25565\nenable-rcon=YES\nrcon.port=25565\nrcon.password=long-secret\n",
+        [],
+        true,
+    )
+    assert rcon_conflict.len() == 3
+    assert rcon_conflict[0].id == "rcon-private-binding"
+    assert rcon_conflict[1].id == "server-port-firewall"
+    assert rcon_conflict[2].id == "server-rcon-port-conflict"
+    assert rcon_conflict[2].severity == .Critical
+
+    let query_conflict = analyze_server_hints(
+        "server-port=25565\nquery.port=25565\n",
+        [],
+        true,
+    )
+    assert query_conflict.len() == 2
+    assert query_conflict[1].id == "server-query-port-conflict"
+
+    let offline_alias = analyze_server_hints("online-mode=OFF\n", [], true)
+    assert offline_alias.len() == 1
+    assert offline_alias[0].id == "online-mode-disabled"
+}
+
+test "IMP-29 duplicate hint IDs are suppressed without changing severity" {
+    let repeated: Vec<ServerHint> = [
+        ServerHint { id: "same", severity: .Info, title: "First", detail: "first" },
+        ServerHint { id: "same", severity: .Critical, title: "Duplicate", detail: "duplicate" },
+        ServerHint { id: "other", severity: .Warning, title: "Other", detail: "other" },
+    ]
+    let unique = deduplicate_server_hints(repeated.view_of())
+    assert unique.len() == 2
+    assert unique[0].id == "same"
+    assert unique[0].severity == .Info
+    assert unique[1].id == "other"
+}
+
+test "IMP-29 JVM memory mismatches use the strongest severity" {
+    let mismatch = analyze_server_hints("xms=4G\nxmx=2G\n", [], true)
+    assert mismatch.len() == 1
+    assert mismatch[0].id == "jvm-memory-mismatch"
+    assert mismatch[0].severity == .Critical
+
+    let valid = analyze_server_hints("xms=1G\nxmx=4G\n", [], true)
+    assert valid.len() == 0
+}
+
+test "IMP-30 disk cleanup hint requires more than 1 GiB reclaimable" {
+    let below = CleanupSummary {
+        safe_bytes: 1_073_741_823,
+        regenerable_bytes: 0,
+        review_bytes: 0,
+        protected_bytes: 9_000_000_000,
+        candidates: [],
+    }
+    assert disk_cleanup_hints(below).len() == 0
+
+    let at_threshold = CleanupSummary {
+        safe_bytes: 1_073_741_824,
+        regenerable_bytes: 0,
+        review_bytes: 0,
+        protected_bytes: 0,
+        candidates: [],
+    }
+    assert disk_cleanup_hints(at_threshold).len() == 0
+}
+
+test "IMP-30 disk cleanup hint summarizes reclaimable tiers" {
+    let summary = CleanupSummary {
+        safe_bytes: 900_000_000,
+        regenerable_bytes: 200_000_000,
+        review_bytes: 25_000_000,
+        protected_bytes: 0,
+        candidates: [],
+    }
+    let hints = disk_cleanup_hints(summary)
+    assert hints.len() == 1
+    assert hints[0].id == "disk-cleanup-reclaimable-space"
+    assert hints[0].severity == .Warning
+    assert hints[0].detail.contains("safe")
+    assert hints[0].detail.contains("regenerable")
+    assert hints[0].detail.contains("review-only")
+    assert hints[0].detail.contains("protected server data is excluded")
 }

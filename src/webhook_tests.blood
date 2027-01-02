@@ -1,0 +1,55 @@
+namespace bloodmc
+
+priv fn webhook_test_fill(count: u64) -> str {
+    let bytes = std.bytes.Bytes.with_capacity(count)
+    let i: u64 = 0
+    while i < count {
+        bytes.push_byte('x')
+        i += 1
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+test "webhook URL validation requires clean absolute HTTPS URLs" {
+    assert validate_webhook_url("https://example.com/webhook")
+    assert validate_webhook_url("https://example.com:443/webhook?token=abc")
+    assert !validate_webhook_url("")
+    assert !validate_webhook_url("http://example.com/webhook")
+    assert !validate_webhook_url("HTTPS://example.com/webhook")
+    assert !validate_webhook_url("https://")
+    assert !validate_webhook_url("https:///webhook")
+    assert !validate_webhook_url(" https://example.com/webhook")
+    assert !validate_webhook_url("https://example.com/webhook ")
+    assert !validate_webhook_url("https://user:pass@example.com/webhook")
+    assert !validate_webhook_url("https://example.com/\twebhook")
+    assert !validate_webhook_url("https://example.com/\u{1b}webhook")
+}
+
+test "webhook target payloads use the expected JSON shapes and escape strings" {
+    let discord = format_webhook_payload(
+        .Discord,
+        .ServerStarted,
+        "Survival \"One\"",
+        "started\nwith \\ path",
+    )?
+    let discord_json = std.json.Value.parse(discord)?
+    assert json_str(discord_json, "content") is .Some("server_started: Survival \"One\" - started\nwith \\ path")
+
+    let slack = format_webhook_payload(.Slack, .BackupFailed, "Creative", "disk full")?
+    let slack_json = std.json.Value.parse(slack)?
+    assert json_str(slack_json, "text") is .Some("backup_failed: Creative - disk full")
+
+    let generic = format_webhook_payload(.GenericJson, .UpdateAvailable, "Lobby", "v2.0")?
+    let generic_json = std.json.Value.parse(generic)?
+    assert json_str(generic_json, "event") is .Some("update_available")
+    assert json_str(generic_json, "server_name") is .Some("Lobby")
+    assert json_str(generic_json, "message") is .Some("v2.0")
+}
+
+test "webhook formatter enforces the encoded payload size limit" {
+    let within = format_webhook_payload(.GenericJson, .ServerStopped, "a", "b")?
+    assert within.len() <= MAX_WEBHOOK_PAYLOAD_BYTES
+
+    let oversized = webhook_test_fill(MAX_WEBHOOK_PAYLOAD_BYTES + 1)
+    assert (try { format_webhook_payload(.GenericJson, .ServerStopped, "", oversized)?; false } catch { _e => true })
+}

@@ -60,27 +60,118 @@ priv fn split_segments(text: str) -> Vec<RawSegment> {
     out
 }
 
-/// Splits one line into `(key, value)`. Comments (`#`, `!`), blank lines and
-/// lines without a separator are not entries.
+/// Splits one line into `(key, value)`. Comments (`#`, `!`) and blank lines
+/// are not entries; Java-style bare keys have an empty value.
 priv fn split_entry(content: str) -> Option<(str, str)> {
-    let line = content.trim()
-    if line.is_empty() || line.starts_with("#") || line.starts_with("!") {
+    let line = content.trim_end()
+    let start: u64 = 0
+    while start < line.len() && is_property_space(line.byte(start)) { start += 1 }
+    if start == line.len() || line.byte(start) == '#' || line.byte(start) == '!' {
         return Option<(str, str)>.None
     }
-    let eq: Option<u64> = try { Option<u64>.Some(line.find("=")?) } catch { _e => Option<u64>.None }
-    let colon: Option<u64> = try { Option<u64>.Some(line.find(":")?) } catch { _e => Option<u64>.None }
-    let split_at: Option<u64> = match eq {
-        .Some(a) => match colon {
-            .Some(b) => if a < b { Option<u64>.Some(a) } else { Option<u64>.Some(b) },
-            .None => Option<u64>.Some(a),
-        },
-        .None => colon,
+    let split_at: Option<u64> = .None
+    let escaped = false
+    let whitespace_separator = false
+    for i in start..line.len() {
+        let c = line.byte(i)
+        if escaped {
+            escaped = false
+            continue
+        }
+        if c == '\\' {
+            escaped = true
+        } else if c == '=' || c == ':' || is_property_space(c) {
+            split_at = .Some(i)
+            whitespace_separator = is_property_space(c)
+            break
+        }
     }
-    let .Some(index) = split_at else { return Option<(str, str)>.None }
-    let key = "${line[0..index]}".trim()
+    let index = split_at ?? line.len()
+    let key = decode_property_escapes("${line[start..index]}".trim())
     if key.is_empty() { return Option<(str, str)>.None }
-    let value = "${line[(index + 1)..line.len()]}".trim()
-    Option<(str, str)>.Some((key.clone(), value.clone()))
+    let value_start: u64 = 0
+    if split_at.is_none() {
+        value_start = line.len()
+    } else if whitespace_separator {
+        value_start = index + 1
+        while value_start < line.len() && is_property_space(line.byte(value_start)) { value_start += 1 }
+        if value_start < line.len() && (line.byte(value_start) == '=' || line.byte(value_start) == ':') {
+            value_start += 1
+        }
+    } else {
+        value_start = index + 1
+    }
+    let value_start = skip_property_space(line, value_start)
+    let value = decode_property_escapes("${line[value_start..line.len()]}")
+    Option<(str, str)>.Some((key, value))
+}
+
+priv fn is_property_space(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == 12
+}
+
+priv fn skip_property_space(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && is_property_space(text.byte(at)) { at += 1 }
+    at
+}
+
+priv fn decode_property_escapes(text: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '\\' && i + 1 < text.len() {
+            let next = text.byte(i + 1)
+            match next {
+                't' => out.push('\t'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                'f' => out.push(12),
+                '\\' | '=' | ':' | '#' | '!' | ' ' => out.push(next),
+                _ => {
+                    out.push(c)
+                    i += 1
+                    continue
+                }
+            }
+            i += 2
+            continue
+        }
+        out.push(c)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn encode_property_value(value: str) -> str {
+    let leading_space_end: u64 = 0
+    while leading_space_end < value.len() && is_property_space(value.byte(leading_space_end)) {
+        leading_space_end += 1
+    }
+    let out: Vec<u8> = []
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c == '\\' || (c == ' ' && i < leading_space_end) {
+            out.push('\\')
+            out.push(c)
+        } else if c == '\t' {
+            out.push('\\')
+            out.push('t')
+        } else if c == 12 {
+            out.push('\\')
+            out.push('f')
+        } else if c == '\n' {
+            out.push('\\')
+            out.push('n')
+        } else if c == '\r' {
+            out.push('\\')
+            out.push('r')
+        } else {
+            out.push(c)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
 }
 
 /// Parses `.properties` text into lines, preserving comments, blank lines and
@@ -137,7 +228,7 @@ pub fn set_property(text: str, key: str, value: str) -> str {
         }
         if matches {
             out.push(RawSegment {
-                text: "${key}=${value}",
+                text: "${key}=${encode_property_value(value.clone())}",
                 ending: seg.ending.clone(),
             })
             replaced = true
@@ -160,7 +251,7 @@ pub fn set_property(text: str, key: str, value: str) -> str {
         }
     }
     if !replaced {
-        result = "${result}${key}=${value}${eol}"
+        result = "${result}${key}=${encode_property_value(value.clone())}${eol}"
     }
     result
 }
@@ -226,7 +317,8 @@ pub fn validate_property(key: str, value: str) -> Option<str> {
     let trimmed = value.trim()
     match key {
         "server-port" | "query.port" | "rcon.port" => validate_port(trimmed),
-        "max-players" | "view-distance" | "simulation-distance" | "spawn-protection" => validate_non_negative_int(trimmed),
+        "max-players" | "spawn-protection" => validate_integer_range(trimmed, 0, 2147483647),
+        "view-distance" | "simulation-distance" => validate_integer_range(trimmed, 2, 32),
         "difficulty" => validate_enum(trimmed, ["peaceful", "easy", "normal", "hard"]),
         "gamemode" => validate_enum(trimmed, ["survival", "creative", "adventure", "spectator"]),
         "online-mode" | "white-list" | "enable-query" | "enable-rcon" | "enable-status"
@@ -240,6 +332,13 @@ pub fn validate_property(key: str, value: str) -> Option<str> {
             }
         }
         _ => Option<str>.None,
+    }
+}
+
+priv fn validate_integer_range(value: str, min: u64, max: u64) -> Option<str> {
+    match parse_digits(value.trim()) {
+        .Some(number) => if number >= min && number <= max { .None } else { .Some("must be between $min and $max".clone()) },
+        .None => .Some("must be a whole number between $min and $max".clone()),
     }
 }
 
@@ -326,6 +425,29 @@ pub fn apply_property_edits(text: str, fields: [PropField]) -> str {
         }
     }
     result
+}
+
+/// Applies a validated template to existing `.properties` text while
+/// preserving unrelated lines. The template's server port uses `base_port`.
+pub fn apply_template_properties(text: str, template: ServerTemplate, base_port: u64) -> Option<str> {
+    if render_template_properties(template.clone(), base_port).is_none() {
+        return .None
+    }
+
+    let result = text.clone()
+    let has_server_port = false
+    for property in template.property_overrides {
+        let value = property.value.clone()
+        if property.key == "server-port" {
+            value = "$base_port"
+            has_server_port = true
+        }
+        result = set_property(result.clone(), property.key.clone(), value)
+    }
+    if !has_server_port {
+        result = set_property(result.clone(), "server-port", "$base_port")
+    }
+    .Some(result)
 }
 
 /// First validation error among the editor fields, if any.

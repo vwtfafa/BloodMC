@@ -38,6 +38,49 @@ test "pre-releases sort below their release and are valid versions" {
     assert !version_ok("-rc1")
 }
 
+test "path components reject traversal and Windows-invalid names" {
+    assert is_safe_path_component("server.properties")
+    assert is_safe_path_component("world-1")
+    assert !is_safe_path_component("")
+    assert !is_safe_path_component(".")
+    assert !is_safe_path_component("..")
+    assert !is_safe_path_component("../outside")
+    assert !is_safe_path_component("nested/name")
+    assert !is_safe_path_component("nested\\name")
+    assert !is_safe_path_component("CON")
+    assert !is_safe_path_component("nul.txt")
+    assert !is_safe_path_component("CONOUT$.log")
+    assert !is_safe_path_component("COM1.log")
+    assert !is_safe_path_component("LPT9")
+    assert !is_safe_path_component("COM¹")
+    assert !is_safe_path_component("trailing.")
+    assert !is_safe_path_component("trailing ")
+    assert !is_safe_path_component("bad:name")
+    assert !is_safe_path_component("bad\nname")
+}
+
+test "data path joining handles empty sides, separator runs and drive roots" {
+    assert join_data_path("", "child") == "child"
+    assert join_data_path("base", "") == "base"
+    assert join_data_path("base\\\\", "\\\\child") == "base/child"
+    assert join_data_path("C:\\\\", "BloodMC") == "C:\\BloodMC"
+    assert join_data_path("/", "child") == "/child"
+}
+
+test "byte formatting and progress arithmetic handle u64 boundaries" {
+    assert format_mb(0xffffffffffffffffu64) == "17592186044416.0 MB"
+    assert download_progress_text(0xffffffffffffffffu64, 0xffffffffffffffffu64).contains("(100%)")
+    assert download_progress_text(0xffffffffffffffffu64, 0xffffffffffffffffu64 - 1).contains("(100%)")
+    assert download_progress_text(0xffffffffffffffffu64 - 1, 0xffffffffffffffffu64).contains("(99%)")
+    assert download_progress_text(1, 0xffffffffffffffffu64).contains("(0%)")
+}
+
+test "atomic write path validation rejects empty targets but permits whitespace paths" {
+    assert !atomic_write_path_is_valid("")
+    assert atomic_write_path_is_valid(" ")
+    assert atomic_write_path_is_valid("empty.txt")
+}
+
 fn version_ok(version: str) -> bool {
     try {
         validate_version(version)?

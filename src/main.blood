@@ -117,13 +117,64 @@ priv fn schedule_due_job(s: State) -> Option<Job> needs { std.sys.Clock } {
     Option<Job>.None
 }
 
+priv fn cli_args() -> Vec<str> needs { std.sys.Env } {
+    let args = Vec<str>.new()
+    let index: u64 = 0
+    while true {
+        match std.sys.Env.arg(index) {
+            .Some(argument) => {
+                args.push(argument)
+                index += 1
+            }
+            .None => break
+        }
+    }
+    args
+}
+
+priv fn cli_write_stdout(text: str) -> bool needs { std.sys.Stdio } {
+    let output = std.bytes.Bytes.with_capacity(text.len() + 1)
+    output.push_str(text)
+    output.push_byte('\n')
+    try {
+        std.sys.Stdio.write_out(output.view_of())?
+        true
+    } catch {
+        _e => false
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Net } {
-    // `BloodMC.exe mcp` runs the fixed-tool MCP server over stdio (BMC-008) instead of the window.
-    if mcp_stdio_requested() {
-        return run_stdio()
+    let (command, options) = try {
+        parse_cli_args(cli_args())?
+    } catch {
+        Fail { msg } => {
+            std.sys.Stdio.eprintln("Error: $msg")
+            std.sys.Stdio.eprintln("Try 'BloodMC.exe --help' for usage.")
+            return 2
+        }
+    }
+    match command {
+        .Help => return if cli_write_stdout(cli_usage_text()) { 0 } else { 1 },
+        .Version => {
+            return if cli_write_stdout("BloodMC 0.2.0 (build ${BUILD_COMMIT})") { 0 } else { 1 }
+        }
+        .Doctor => {
+            std.sys.Stdio.eprintln("The 'doctor' command is not enabled in this build.")
+            return 1
+        }
+        .McpHttp => {
+            std.sys.Stdio.eprintln("The 'mcp-http' command is not enabled in this build.")
+            return 1
+        }
+        .Mcp => return run_stdio(),
+        .Ui => {}
     }
     provide { std.tasks.PoolTasks, ui.WindowHost } {
-        let data = resolve_data_dir()
+        let data = match options.data_dir {
+            .Some(path) => DataDirChoice { path, source: "cli", exe_data_dir: .None },
+            .None => resolve_data_dir(),
+        }
         let dir = data.path.clone()
         // Prefer the OS temp directory (TEMP/TMP/TMPDIR/SystemRoot fallback) over ".".
         let temp: str = std.sys.temp_dir()

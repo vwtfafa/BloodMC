@@ -75,12 +75,14 @@ pub fn parse_ps_rss(text: str) -> Option<u64> {
         if line.is_empty() { continue }
         let digits = ""
         let complete = true
+        let trailing_seen = false
         for i in 0..line.len() {
             let b = line.byte(i)
             if b >= '0' && b <= '9' {
+                if trailing_seen { return Option<u64>.None }
                 digits = "${digits}${(b - '0').to_u64()}"
             } else if b == ' ' || b == '\t' {
-                if !digits.is_empty() { break }
+                if !digits.is_empty() { trailing_seen = true }
             } else {
                 complete = false
                 break
@@ -147,7 +149,9 @@ pub fn format_uptime(now_ns: u64, started_ns: u64) -> str {
 }
 
 pub fn format_ram_mb(ram_kb: u64) -> str {
-    "${ram_kb / 1024} MB"
+    if ram_kb == 0 { "0 MB" }
+    else if ram_kb < 1024 { "$ram_kb KB" }
+    else { "${ram_kb / 1024} MB" }
 }
 
 /// One status-line fragment for the console: RAM and uptime.
@@ -157,4 +161,63 @@ pub fn format_metrics(ram_kb: u64, now_ns: u64, started_ns: u64) -> str {
 
 pub fn format_players(online: u64, max: u64) -> str {
     "$online/$max players"
+}
+
+pub enum MonitorAnomaly {
+    HighRam { ram_kb: u64, limit_kb: u64 }
+    UnexpectedExit { exit_code: u64 }
+    OfflineSlp
+    PortConflict { port: u64 }
+}
+
+/// Records a runtime anomaly in the alert feed. Repeated active anomalies of
+/// the same kind for a server are coalesced by the alert feed.
+pub fn record_monitor_anomaly(
+    feed: AlertFeed,
+    server_id: u64,
+    anomaly: MonitorAnomaly,
+    timestamp_unix: i64,
+) -> AlertFeed {
+    let alert = match anomaly {
+        .HighRam { ram_kb, limit_kb } => {
+            if limit_kb == 0 || ram_kb <= limit_kb { return feed.clone() }
+            Alert {
+                server_id: server_id,
+                code: "high-ram",
+                severity: .Warn,
+                message: "Server RAM usage is ${format_ram_mb(ram_kb)} (limit ${format_ram_mb(limit_kb)}).",
+                timestamp_unix: timestamp_unix,
+                occurrence_count: 1,
+                dismissed: false,
+            }
+        }
+        .UnexpectedExit { exit_code } => Alert {
+            server_id: server_id,
+            code: "unexpected-exit",
+            severity: if exit_code == 0 { .Warn } else { .Error },
+            message: "Server exited unexpectedly with code $exit_code.",
+            timestamp_unix: timestamp_unix,
+            occurrence_count: 1,
+            dismissed: false,
+        },
+        .OfflineSlp => Alert {
+            server_id: server_id,
+            code: "slp-offline",
+            severity: .Warn,
+            message: "Server did not respond to the latest status ping.",
+            timestamp_unix: timestamp_unix,
+            occurrence_count: 1,
+            dismissed: false,
+        },
+        .PortConflict { port } => Alert {
+            server_id: server_id,
+            code: "port-conflict",
+            severity: .Critical,
+            message: "Server port $port is already in use.",
+            timestamp_unix: timestamp_unix,
+            occurrence_count: 1,
+            dismissed: false,
+        },
+    }
+    push_alert(feed, alert)
 }

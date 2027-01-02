@@ -3,6 +3,49 @@ namespace bloodmc
 // IMP-11 tests: pure startup diagnosis, server.properties port parsing, the
 // restart state machine and the configurable stop timeout validation.
 
+test "IMP-11 startup prelaunch report evaluates supplied launch facts" {
+    let ready = prelaunch_report(PreflightInput {
+        eula_accepted: true,
+        server_jar_exists: true,
+        server_jar_size_bytes: 1,
+        java_available: true,
+        java_major_version: 21,
+        required_java_major_version: 17,
+        server_port: 25565,
+        server_port_in_use: false,
+        configured_xmx_mb: .Some(2_048),
+        host_ram_mb: .Some(8_192),
+        online_mode: true,
+        proxy_hint: false,
+    })
+    assert ready.severity == .Ok
+    assert ready.checks.is_empty()
+    assert preflight_can_launch(ready)
+
+    let findings = prelaunch_report(PreflightInput {
+        eula_accepted: false,
+        server_jar_exists: false,
+        server_jar_size_bytes: 0,
+        java_available: true,
+        java_major_version: 16,
+        required_java_major_version: 17,
+        server_port: 25565,
+        server_port_in_use: true,
+        configured_xmx_mb: .Some(6_145),
+        host_ram_mb: .Some(8_192),
+        online_mode: true,
+        proxy_hint: false,
+    })
+    assert findings.severity == .Block
+    assert !preflight_can_launch(findings)
+    assert findings.checks.len() == 5
+    assert findings.checks[0].id == "eula-not-accepted"
+    assert findings.checks[1].id == "server-jar-missing"
+    assert findings.checks[2].id == "java-too-old"
+    assert findings.checks[3].id == "server-port-in-use"
+    assert findings.checks[4].id == "xmx-exceeds-recommended-ram"
+}
+
 test "IMP-11 startup diagnosis recognises real Paper failure lines" {
     // Java too old (class file version newer than the runtime understands).
     let old_java: Vec<str> = []

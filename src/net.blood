@@ -3,6 +3,8 @@ namespace bloodmc
 // HTTPS goes through the system `curl` (part of Windows 10 and later), which uses the
 // operating system's TLS stack. Blood's own TLS package is still unaudited.
 
+pub const MAX_HTTP_DOWNLOAD_BYTES: u64 = 1 * 1024 * 1024 * 1024 * 1024
+
 priv fn curl_command(max_seconds: u64) -> std.sys.Command {
     let cmd = std.sys.command("curl")
     // `-q` must come first: it stops a user .curlrc from changing the requests.
@@ -23,30 +25,133 @@ priv fn curl_command(max_seconds: u64) -> std.sys.Command {
 /// which for curl is the curl error number).
 pub fn curl_exit_hint(code: u64) -> str {
     match code {
+        3 => "the URL was malformed",
+        5 => "could not resolve the proxy host",
         6 => "could not resolve the host (DNS failure)",
         7 => "could not connect (connection refused or blocked by a firewall/proxy)",
+        18 => "the server ended the transfer before the expected size",
         22 => "the HTTP server returned an error status (for example 404 or 500)",
+        23 => "curl could not write the response",
+        26 => "curl could not read the local request data",
         28 => "the request timed out",
         35 => "the TLS/SSL handshake failed",
+        47 => "too many redirects were encountered",
+        52 => "the server returned no usable response data",
+        55 => "a network send error occurred",
         56 => "a network receive error occurred",
+        60 => "the TLS certificate could not be verified",
+        63 => "the download exceeded curl's maximum file size",
+        92 => "the HTTP/2 connection failed",
         _ => "see the curl error output below",
     }
 }
 
-/// Keeps the last few non-empty stderr lines, strips CR and bounds the size so
+priv fn sanitize_curl_stderr_line(line: str) -> str {
+    let redacted = redact_text(redact_log_line(line.trim()))
+    let bytes = std.bytes.Bytes.with_capacity(redacted.len())
+    let i: u64 = 0
+    while i < redacted.len() {
+        let b = redacted.byte(i)
+        if b == 194 && i + 1 < redacted.len() && redacted.byte(i + 1) >= 128 && redacted.byte(i + 1) <= 159 {
+            i += 2
+        } else if b == 9 {
+            bytes.push_byte(32)
+            i += 1
+        } else if b >= 32 && b != 127 {
+            bytes.push_byte(b)
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+priv fn curl_stderr_tail(stderr: str) -> str {
+    let max_input: u64 = 4096
+    if stderr.len() <= max_input { return stderr.clone() }
+    let start = stderr.len() - max_input
+    while start < stderr.len() {
+        let b = stderr.byte(start)
+        if b >= 128 && b < 192 { start += 1 } else { break }
+    }
+    "${stderr[start..stderr.len()]}"
+}
+
+/// Keeps the last few non-empty stderr lines, strips controls and secrets, and bounds the size so
 /// a verbose proxy error cannot flood the UI. Pure and unit-testable.
 pub fn summarize_curl_stderr(stderr: str) -> str {
-    let cleaned = stderr.replace("\r", "")
+    let cleaned = curl_stderr_tail(stderr).replace("\r", "")
     let lines: Vec<str> = []
     for raw in cleaned.split("\n") {
-        let line = raw.trim()
-        if !line.is_empty() { lines.push(line.clone()) }
+        let line = sanitize_curl_stderr_line(raw)
+        if !line.is_empty() {
+            lines.push(truncate_utf8(line, 160))
+        }
     }
     let max_lines: u64 = 5
     let start = if lines.len() > max_lines { lines.len() - max_lines } else { 0 }
     let picked: Vec<str> = []
     for i in start..lines.len() { picked.push(lines[i].clone()) }
     truncate_utf8(std.text.join(picked, " | "), 400)
+}
+
+/// Accepts only clean absolute HTTPS URLs without embedded credentials or fragments.
+pub fn validate_https_url(url: str) -> bool {
+    let value = url.trim()
+    if value.len() != url.len() || !value.starts_with("https://") { return false }
+    if value.len() <= 8 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < 32 || b == 127 || b == 32 || b == '\\' || b == '#' { return false }
+    }
+    let rest = "${value[8..value.len()]}"
+    let slash = rest.find("/") ?? rest.len()
+    let query = rest.find("?") ?? rest.len()
+    let authority_end = std.num.min(slash, query)
+    if authority_end == 0 { return false }
+    let authority = "${rest[0..authority_end]}"
+    if authority.is_empty() || authority.starts_with(":") || authority.ends_with(":") { return false }
+    if authority.contains("@") { return false }
+    true
+}
+
+/// Compatibility name for URL validation.
+pub fn is_safe_https_url(url: str) -> bool {
+    validate_https_url(url)
+}
+
+/// Checks a declared or observed download size against a positive safety limit.
+pub fn validate_download_size(size: u64, max_bytes: u64) -> bool {
+    max_bytes > 0
+        && max_bytes <= MAX_HTTP_DOWNLOAD_BYTES
+        && size <= max_bytes
+}
+
+/// Caps reported download progress to its known limit.
+pub fn clamp_download_bytes(received: u64, max_bytes: u64) -> u64 {
+    if max_bytes == 0 { 0 } else if received > max_bytes { max_bytes } else { received }
+}
+
+/// Converts download progress to a bounded percentage.
+pub fn download_progress_percent(received: u64, total: u64) -> u64 {
+    if total == 0 { 0 }
+    else {
+        let capped = if received > total { total } else { received }
+        let percent: u64 = 0
+        let remainder: u64 = 0
+        let i: u64 = 0
+        while i < 100 {
+            if remainder >= total - capped {
+                remainder -= total - capped
+                percent += 1
+            } else {
+                remainder += capped
+            }
+            i += 1
+        }
+        percent
+    }
 }
 
 /// Cuts a string to at most `max_bytes` without splitting a multi-byte UTF-8 char.
@@ -96,6 +201,7 @@ priv fn run_curl(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { 
 
 /// GET returning the response body. `query` holds `name=value` pairs that curl URL-encodes.
 pub fn http_get(url: str, query: [str]) -> str needs { std.sys.Process } fails { Fail } {
+    if !validate_https_url(url) { fail failure("Network request rejected: the URL must be a clean absolute HTTPS URL.") }
     let cmd = curl_command(45)
     cmd.args.push("--header")
     cmd.args.push("Accept: application/json")
@@ -112,6 +218,9 @@ pub fn http_get(url: str, query: [str]) -> str needs { std.sys.Process } fails {
 
 /// Downloads `url` to `target`. A failed or oversized download leaves no file behind.
 pub fn http_download(url: str, target: str, max_bytes: u64) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+    if !validate_https_url(url) { fail failure("Network request rejected: the URL must be a clean absolute HTTPS URL.") }
+    if max_bytes == 0 || max_bytes > MAX_HTTP_DOWNLOAD_BYTES { fail failure("Download rejected: the requested safety limit is invalid.") }
+    if target.trim().is_empty() { fail failure("Download rejected: the target path is empty.") }
     let cmd = curl_command(600)
     cmd.args.push("--max-filesize")
     cmd.args.push("$max_bytes")
@@ -136,6 +245,11 @@ pub fn http_download_with_progress(
     download_cancel: std.sync.Atomic<bool>,
     report: |bool, u64, u64| -> (),
 ) needs { std.sys.Process, std.sys.Fs } fails { Fail } {
+    if !validate_https_url(url) { fail failure("Network request rejected: the URL must be a clean absolute HTTPS URL.") }
+    if max_bytes == 0 || max_bytes > MAX_HTTP_DOWNLOAD_BYTES { fail failure("Download rejected: the requested safety limit is invalid.") }
+    if target.trim().is_empty() { fail failure("Download rejected: the target path is empty.") }
+    if total_bytes > max_bytes { fail failure("Download rejected: the expected size exceeds the safety limit.") }
+    if cancelled(cancel) || cancelled(download_cancel) { fail failure("Operation cancelled.") }
     let cmd = curl_command(600)
     cmd.args.push("--max-filesize")
     cmd.args.push("$max_bytes")
@@ -190,6 +304,11 @@ pub fn http_download_with_progress(
         }
         match exit {
             .Some(_) => {
+                if cancelled(cancel) || cancelled(download_cancel) {
+                    std.sys.IoChild.abort(move child)
+                    discard_file(target.clone())
+                    fail failure("Operation cancelled.")
+                }
                 let output = try { std.sys.IoChild.close(move child)? } catch {
                     e => {
                         discard_file(target.clone())
@@ -200,6 +319,10 @@ pub fn http_download_with_progress(
             }
             .None => {}
         }
+    }
+    if cancelled(cancel) || cancelled(download_cancel) {
+        discard_file(target.clone())
+        fail failure("Operation cancelled.")
     }
     match output.status {
         .Code { code } => {

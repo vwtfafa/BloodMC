@@ -2,7 +2,7 @@
 
 BloodMC is a local-first Paper server manager. Since **0.2** the whole application is written in **Blood** (toolchain **0.0.30**): the window and a single background worker live in one process and communicate over in-process channels. There is **no separate backend process and no legacy backend JSON-RPC anymore** — the 0.1 Rust/GPUI desktop + Blood JSON-RPC backend were removed in the 0.2 rewrite (the only JSON-RPC left is the fixed stdio MCP transport). See [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Current status — 0.2 Blood rewrite (2026-12-31, HEAD `be6bca7`)
+## Current status — 0.2 Blood rewrite (2027-01-02, HEAD `4a461e4`)
 
 ### Already working (code + CI + local E2E check)
 
@@ -12,6 +12,7 @@ BloodMC is a local-first Paper server manager. Since **0.2** the whole applicati
 - Existing-server import and metadata scan: JAR name, JAR manifest/Paperclip classes, `version_history.json`, the `logs/latest.log` Paper banner, the `server.jar.version` marker (`<mc>:<build>`), `server.properties` `level-name`, plugin count, worlds and EULA state; fingerprinted `meta-cache.json` avoids rescanning unchanged servers and is invalidated by mutations/restores.
 - Paper update to the newest stable build for the same MC version, with JAR backup, rollback and a `.bloodmc-paper-build` marker.
 - Modrinth discovery with `project_type` facets; plugin/datapack install with SHA-512 verification, streaming file hashes, file-backed download plans, staging, backup, commit/rollback and required first-level dependencies; downgrade-safe update checks (per-entry errors, compatibility fallback) and batched updates; a managed-content registry and `level-name`-based world picker.
+- Dependency previews, optional dependency selection, live content download progress/cancellation, and the 0.0.30 ZIP backup path fix are implemented.
 - Server lifecycle and console: start/stop with configurable timeout, restart flow, incremental log tail (BloodMC console log or Paper `logs/latest.log`), command history, local echo, filter, pause/follow tail, copy, quick commands, startup diagnosis, port preflight, exit history/reap, and live RAM/uptime + Server List Ping status.
 - Backups: create/list/verify/delete/restore with slim/full profiles, rotation, pre-restore safety copies, size warning, and a stopped-server + confirmation gate before restoring.
 - Settings page with Java runtime detection/compatibility, memory/JVM flags (Aikar + validated extra args), stop timeout and backup retention in `settings.json`.
@@ -19,6 +20,8 @@ BloodMC is a local-first Paper server manager. Since **0.2** the whole applicati
 - Command palette (`Ctrl/Cmd+K`) with ranked search over page navigation, server start/stop/restart, backup, content-update, Java detection and app-update commands, plus `Ctrl/Cmd+1..6` page shortcuts.
 - Server list with name/folder search and a per-server detail view (Overview, `server.properties`, Players tabs) with quick actions that open Console, Backups, Content or Players already pointed at that server.
 - MCP stdio server (`BloodMC.exe mcp`) with a fixed safe tool set and documented aliases.
+- Confirmed MCP runtime actions (`server.start`, `server.stop`, `backup.create`) share the runtime lock and require explicit confirmation.
+- Paper and app downloads report byte progress and can be cancelled.
 - Self-update from GitHub releases with manifest SHA-256/size validation and a PowerShell swap/restart helper.
 - CI: `blood pkg fetch`, `blood check`, native `blood test` on Linux (clang), advisory `blood lint`, native `blood test` + `BloodMC.exe` build/artifact on Windows, and release publishing on `main`.
 
@@ -32,7 +35,7 @@ BloodMC is a local-first Paper server manager. Since **0.2** the whole applicati
 - A malformed managed-content record is skipped instead of failing the whole inventory (M-14).
 - Registration result is shown in the form message (N-1); the datapack world field only shows on the Datapack tab (N-5); the stopped-confirmation resets on a new scan (N-3); the dead `LoadState/Loaded` path was removed (N-7).
 
-### Remaining work (updated 2027-01-01)
+### Remaining work (updated 2027-01-02)
 
 Done since the 0.2 rewrite: lifecycle/console (BMC-004), backups/restore with profiles and rotation
 (BMC-007, IMP-18), stdio MCP (BMC-008, IMP-32), W1 hardening (IMP-01..08), cooperative cancel/shutdown
@@ -49,12 +52,11 @@ Windows native tests (IMP-35), UI refresh/theme tokens (IMP-37 core), and the Wi
 
 Open items, roughly in priority order (see [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) for details):
 
-1. **Download progress/cancel (IMP-14 rest):** content installs and updates now show live byte progress and can stop curl; extend this to Paper downloads and the self-updater.
-2. **Transitive dependency hardening (IMP-17 rest):** optional dependencies are selectable and join the capped dependency graph; verify missing/installed edges and large graphs against real projects.
-3. **MCP HTTP transport (IMP-34):** stdio action tools and the shared runtime lock are implemented; add loopback Streamable HTTP with Bearer token and Origin validation.
-4. **UX/IA:** a11y/focus/narrow-window pass (IMP-37 rest).
-5. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, Modrinth icon cache (IMP-38), i18n preparation (IMP-39).
-6. **Tests/maintenance:** filled-state render tests per page (IMP-36 rest), split the large hot files (`view.blood`, `update.blood`, `content.blood`).
+1. **Transitive dependency hardening (IMP-17 rest):** optional dependencies are selectable and join the capped dependency graph; verify missing/installed edges and large graphs against real projects.
+2. **MCP HTTP transport (IMP-34):** stdio action tools and the shared runtime lock are implemented; add loopback Streamable HTTP with Bearer token and Origin validation.
+3. **UX/IA:** a11y/focus/narrow-window pass (IMP-37 rest).
+4. **Security/infra:** update signature + anti-rollback + TEMP staging (IMP-31), streaming ZIP backups, bounded JAR metadata reads, Modrinth icon cache (IMP-38), i18n preparation (IMP-39).
+5. **Tests/maintenance:** filled-state render tests per page (IMP-36 rest), split the large hot files (`view.blood`, `update.blood`, `content.blood`).
 
 The engineering requirements at the bottom of this document (responsive UI, bounded concurrency/cancellation, cache freshness, path containment, no silent EULA/JAR/process actions, stdout reserved for protocol data) still apply.
 ---

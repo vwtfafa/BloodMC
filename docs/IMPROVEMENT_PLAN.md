@@ -10,6 +10,16 @@
 > `M src/state.blood`, `M src/update.blood`, `M src/view.blood`, `M src/worker.blood`, `?? src/backups.blood`, `?? src/backups_tests.blood` (Stand ~20:47).
 > Die Integration war zum Audit-Zeitpunkt per `blood check` fehlerfrei und wird von `blood test --engine vm` erkannt (4 Backup-Tests). Die Zeilenangaben in diesem Plan beziehen sich auf diesen **aktuellen Arbeitsstand** (BMC-004 committed + BMC-007 uncommitted). Vor allen weiteren Arbeiten muss IMP-00 (Absicherung/Commit der BMC-007-Integration) erledigt werden.
 
+## Aktueller Stand (2027-01-02)
+
+Seit dem historischen und ergänzenden Audit ist BloodMC auf 0.2.0 / Blood 0.0.30 weitergewachsen:
+Paper- und App-Downloads melden Fortschritt und unterstützen Abbruch; Content-Downloads tun dies ebenfalls,
+mit Vorschau und Auswahl optionaler Abhängigkeiten vor der Installation. Die MCP-Laufzeit-Aktionen
+`server.start`, `server.stop` und `backup.create` sind mit expliziter Bestätigung und Laufzeitsperre
+implementiert. Das 0.0.30-ZIP-Update sowie die durchsuchbare Serverliste, Detailansicht,
+Befehlspalette und Onboarding-/Startskript-Unterstützung sind enthalten. Dieser kurze Status ergänzt
+das historische Audit unten; die nachfolgende ursprüngliche Auditierung bleibt unverändert.
+
 ---
 
 ## Aktueller Stand (2026-12-31, Commit `be6bca7`)

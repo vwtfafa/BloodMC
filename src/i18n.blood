@@ -98,11 +98,19 @@ pub fn locale_display_name(locale: Locale) -> str {
 }
 
 pub fn parse_locale(raw: str) -> Locale {
-    match lower(raw.trim()) {
-        "de" | "de-de" | "deutsch" => .De
-        "en" | "en-us" => .En
+    let normalized = lower(raw.trim()).replace("_", "-")
+    match normalized {
+        "de" | "de-de" | "de-at" | "de-ch" | "deutsch" | "german" | "ger" => .De
+        "en" | "en-us" | "en-gb" | "english" | "eng" => .En
         _ => .En
     }
+}
+
+/// Translates a key with an explicit fallback. The fallback is also used if a
+/// locale somehow produces an empty translation.
+pub fn tr_fallback(locale: Locale, key: TextKey, fallback: str) -> str {
+    let translated = tr(locale, key)
+    if translated.trim().is_empty() { fallback.trim().clone() } else { translated.clone() }
 }
 
 pub fn tr(locale: Locale, key: TextKey) -> str {

@@ -40,12 +40,17 @@ pub fn read_optional(path: str) -> Option<str> needs { std.sys.Fs } {
 /// Writes text through `Fs.write_atomic` (sibling temp file + atomic rename),
 /// so a crash or full disk can never leave a half-written EULA or marker file.
 pub fn atomic_write_text(path: str, text: str) needs { std.sys.Fs } fails { Fail } {
+    if !atomic_write_path_is_valid(path) { fail failure("Could not atomically write an empty path.") }
     let bytes: [u8] = text
     try {
         std.sys.Fs.write_atomic(path, bytes)?
     } catch {
         e => fail failure("Could not atomically write $path: $e")
     }
+}
+
+priv fn atomic_write_path_is_valid(path: str) -> bool {
+    !path.is_empty()
 }
 
 /// Canonical form of an existing server directory.
@@ -168,8 +173,27 @@ pub fn hash_file_sha512(path: str) -> str needs { std.sys.Fs } fails { Fail } {
 
 /// Human-readable megabyte count for download progress (IMP-14).
 pub fn format_mb(bytes: u64) -> str {
-    let tenths = (bytes * 10 + 524_288) / 1_048_576
-    "${tenths / 10}.${tenths % 10} MB"
+    let whole = bytes / 1_048_576
+    let remainder = bytes % 1_048_576
+    let tenths = (remainder * 10 + 524_288) / 1_048_576
+    let rounded_whole = whole + (tenths / 10)
+    "${rounded_whole}.${tenths % 10} MB"
+}
+
+/// Returns the integer percentage without multiplying a potentially large byte count.
+priv fn percent_of(part: u64, total: u64) -> u64 {
+    let remainder: u64 = 0
+    let percent: u64 = 0
+    let threshold = total - part
+    for _i in 0..100 {
+        if remainder >= threshold {
+            remainder -= threshold
+            percent += 1
+        } else {
+            remainder += part
+        }
+    }
+    percent
 }
 
 /// Download progress line; `total == 0` means the total size is unknown.
@@ -178,7 +202,7 @@ pub fn download_progress_text(received: u64, total: u64) -> str {
         "Downloading… ${format_mb(received)}"
     } else {
         let capped = std.num.min(received, total)
-        let percent = (capped * 100) / total
+        let percent = percent_of(capped, total)
         "Downloading… ${format_mb(received)} / ${format_mb(total)} (${percent}%)"
     }
 }
@@ -239,14 +263,61 @@ pub struct DataDirChoice {
     pub exe_data_dir: Option<str>
 }
 
-/// Pure `/` join for data-folder candidates. `std.path.join` is the usual tool,
-/// but the VM test engine classifies it as a host effect; for the simple
-/// non-empty base/child pairs used here this is identical (Blood Fs accepts `/`
-/// on Windows and `std.path.join` itself uses POSIX `/` rules).
+/// Pure `/` join for data-folder candidates. It accepts empty sides, removes
+/// redundant boundary separators, and preserves filesystem roots.
 pub fn join_data_path(base: str, child: str) -> str {
     if base.is_empty() { return child.clone() }
     if child.is_empty() { return base.clone() }
-    if base.ends_with("/") || base.ends_with("\\") { "$base$child" } else { "$base/$child" }
+    let base_end = base.len()
+    while base_end > 0 && (base.byte(base_end - 1) == '/' || base.byte(base_end - 1) == '\\') {
+        if base_end == 1 || (base_end == 3 && base.byte(1) == ':') { break }
+        base_end -= 1
+    }
+    let child_start: u64 = 0
+    while child_start < child.len() && (child.byte(child_start) == '/' || child.byte(child_start) == '\\') {
+        child_start += 1
+    }
+    if child_start == child.len() { return "${base[0..base_end]}" }
+    let normalized_base = "${base[0..base_end]}"
+    let normalized_child = "${child[child_start..child.len()]}"
+    if base_end == 0 { normalized_child }
+    else if base.byte(base_end - 1) == '/' || base.byte(base_end - 1) == '\\' {
+        "$normalized_base$normalized_child"
+    } else {
+        "$normalized_base/$normalized_child"
+    }
+}
+
+/// Whether a single path component is safe on Windows and other supported hosts.
+/// This intentionally accepts only a component, never a path with separators.
+pub fn is_safe_path_component(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." || name.ends_with(".") || name.ends_with(" ") {
+        return false
+    }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 32 || c == 127 || c == '/' || c == '\\' || c == ':' || c == '"' || c == '<'
+            || c == '>' || c == '|' || c == '?' || c == '*' {
+            return false
+        }
+    }
+    let folded = lower(name)
+    let stem_end = folded.find(".") ?? folded.len()
+    let stem = "${folded[0..stem_end]}".trim()
+    if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul"
+        || stem == "conin$" || stem == "conout$" {
+        return false
+    }
+    if stem.len() == 4 {
+        let prefix = "${stem[0..3]}"
+        let suffix = stem.byte(3)
+        if (prefix == "com" || prefix == "lpt") && suffix >= '1' && suffix <= '9' { return false }
+    }
+    if stem.len() == 5 && (stem.ends_with("¹") || stem.ends_with("²") || stem.ends_with("³")) {
+        let prefix = "${stem[0..3]}"
+        if prefix == "com" || prefix == "lpt" { return false }
+    }
+    true
 }
 
 /// The `.bloodmc` folder next to the executable's directory, when that directory is known.

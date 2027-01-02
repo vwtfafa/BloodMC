@@ -14,6 +14,89 @@ pub struct ServerHint {
     pub detail: str
 }
 
+/// Suggests reviewing cleanup candidates when the estimate exceeds 1 GiB.
+pub fn disk_cleanup_hints(summary: CleanupSummary) -> Vec<ServerHint> {
+    let threshold: u64 = 1_073_741_824
+    let cap = threshold + 1
+    let reclaimable: u64 = 0
+
+    if summary.safe_bytes >= cap {
+        reclaimable = cap
+    } else {
+        reclaimable += summary.safe_bytes
+    }
+    if summary.regenerable_bytes >= cap - reclaimable {
+        reclaimable = cap
+    } else {
+        reclaimable += summary.regenerable_bytes
+    }
+    if summary.review_bytes >= cap - reclaimable {
+        reclaimable = cap
+    } else {
+        reclaimable += summary.review_bytes
+    }
+
+    let hints: Vec<ServerHint> = []
+    if reclaimable > threshold {
+        hints.push(ServerHint {
+            id: "disk-cleanup-reclaimable-space"
+            severity: .Warning
+            title: "Review significant disk cleanup opportunities"
+            detail: "The cleanup estimate includes ${format_mb(summary.safe_bytes)} safe, ${format_mb(summary.regenerable_bytes)} regenerable, and ${format_mb(summary.review_bytes)} review-only data. Review the cleanup candidates and remove only files you intend to discard; protected server data is excluded."
+        })
+    }
+    hints
+}
+
+priv fn hint_boolean(text: str) -> Option<bool> {
+    let value = lower(text.trim())
+    if value == "true" || value == "yes" || value == "on" || value == "1" {
+        Option<bool>.Some(true)
+    } else if value == "false" || value == "no" || value == "off" || value == "0" {
+        Option<bool>.Some(false)
+    } else {
+        Option<bool>.None
+    }
+}
+
+priv fn hint_u64(text: str) -> Option<u64> {
+    try {
+        Option<u64>.Some(std.num.parse_u64(text.trim())?)
+    } catch {
+        _e => Option<u64>.None
+    }
+}
+
+priv fn hint_memory_mb(text: str) -> Option<u64> {
+    let cleaned = lower(text.trim())
+    if cleaned.is_empty() { return Option<u64>.None }
+    if cleaned.ends_with("mb") {
+        let value_text = "${cleaned[0..cleaned.len() - 2]}".trim()
+        match hint_u64(value_text) {
+            .Some(parsed) => Option<u64>.Some(parsed),
+            .None => Option<u64>.None,
+        }
+    } else if cleaned.ends_with("gb") || cleaned.ends_with("g") {
+        let end = if cleaned.ends_with("gb") { cleaned.len() - 2 } else { cleaned.len() - 1 }
+        let value = match hint_u64("${cleaned[0..end]}".trim()) {
+            .Some(parsed) => parsed * 1024,
+            .None => 0,
+        }
+        if value > 0 { Option<u64>.Some(value) } else { Option<u64>.None }
+    } else if cleaned.ends_with("m") {
+        let value_text = "${cleaned[0..cleaned.len() - 1]}".trim()
+        match hint_u64(value_text) {
+            .Some(parsed) => Option<u64>.Some(parsed),
+            .None => Option<u64>.None,
+        }
+    } else {
+        match hint_u64(cleaned) {
+            .Some(parsed) => Option<u64>.Some(parsed),
+            .None => Option<u64>.None,
+        }
+    }
+}
+
 /// Derives actionable configuration and network reminders without side effects.
 pub fn analyze_server_hints(props_text: str, plugin_names: [str], eula_accepted: bool) -> Vec<ServerHint> {
     let hints: Vec<ServerHint> = []
@@ -29,6 +112,7 @@ pub fn analyze_server_hints(props_text: str, plugin_names: [str], eula_accepted:
 
     let has_proxy = false
     let has_geyser = false
+    let has_floodgate = false
     for plugin in plugin_names {
         let name = lower(plugin)
         if name.contains("velocity") || name.contains("bungee") {
@@ -37,11 +121,17 @@ pub fn analyze_server_hints(props_text: str, plugin_names: [str], eula_accepted:
         if name.contains("geyser") || name.contains("floodgate") {
             has_geyser = true
         }
+        if name.contains("floodgate") {
+            has_floodgate = true
+        }
     }
 
     let online_mode = properties_value(props_text, "online-mode")
     let offline_mode = match online_mode {
-        .Some(value) => lower(value) == "false",
+        .Some(value) => match hint_boolean(value) {
+            .Some(enabled) => !enabled,
+            .None => false,
+        },
         .None => false,
     }
     if offline_mode {
@@ -58,7 +148,7 @@ pub fn analyze_server_hints(props_text: str, plugin_names: [str], eula_accepted:
         })
 
         let spawn_protection = properties_value(props_text, "spawn-protection")
-        if spawn_protection is .Some(value) && value == "0" {
+        if spawn_protection is .Some(value) && hint_u64(value) is .Some(spawn_port) && spawn_port == 0 {
             hints.push(ServerHint {
                 id: "offline-zero-spawn-protection"
                 severity: .Warning
@@ -67,7 +157,7 @@ pub fn analyze_server_hints(props_text: str, plugin_names: [str], eula_accepted:
             })
         }
         let whitelist = properties_value(props_text, "white-list")
-        if whitelist is .Some(value) && lower(value) == "false" {
+        if whitelist is .Some(value) && hint_boolean(value) is .Some(enabled) && !enabled {
             hints.push(ServerHint {
                 id: "offline-open-whitelist"
                 severity: .Warning
@@ -78,13 +168,16 @@ pub fn analyze_server_hints(props_text: str, plugin_names: [str], eula_accepted:
     }
 
     let rcon_enabled = match properties_value(props_text, "enable-rcon") {
-        .Some(value) => lower(value) == "true",
+        .Some(value) => match hint_boolean(value) {
+            .Some(enabled) => enabled,
+            .None => false,
+        },
         .None => false,
     }
     if rcon_enabled {
         let password = properties_value(props_text, "rcon.password")
         let weak_password = match password {
-            .Some(value) => value.len() < 8,
+            .Some(value) => value.trim().len() < 8,
             .None => true,
         }
         if weak_password {
@@ -112,6 +205,41 @@ pub fn analyze_server_hints(props_text: str, plugin_names: [str], eula_accepted:
             title: "Check firewall and port forwarding for ${value}"
             detail: "Minecraft Java connections use TCP port ${value}; allow or forward this actual server port only if remote players need access."
         })
+        if rcon_enabled {
+            let rcon_port = match properties_value(props_text, "rcon.port") {
+                .Some(raw) => hint_u64(raw),
+                .None => Option<u64>.Some(25575),
+            }
+            if rcon_port is .Some(rcon_value) && rcon_value == value {
+                hints.push(ServerHint {
+                    id: "server-rcon-port-conflict"
+                    severity: .Critical
+                    title: "RCON port conflicts with the Java server port"
+                    detail: "RCON and the Minecraft Java listener cannot safely share TCP port ${value}; assign a separate rcon.port."
+                })
+            }
+        }
+    } else if properties_value(props_text, "server-port") is .Some(raw) {
+        hints.push(ServerHint {
+            id: "invalid-server-port"
+            severity: .Warning
+            title: "Configured server port is invalid"
+            detail: "server-port must be an integer from 1 through 65535."
+        })
+    }
+    if port is .Some(server_value) {
+        let query_port = match properties_value(props_text, "query.port") {
+            .Some(raw) => hint_u64(raw),
+            .None => Option<u64>.None,
+        }
+        if query_port is .Some(query_value) && query_value == server_value {
+            hints.push(ServerHint {
+                id: "server-query-port-conflict"
+                severity: .Warning
+                title: "Query port conflicts with the Java server port"
+                detail: "The query listener and Java server both use port ${server_value}; assign a separate query.port."
+            })
+        }
     }
 
     if has_geyser {
@@ -122,10 +250,29 @@ pub fn analyze_server_hints(props_text: str, plugin_names: [str], eula_accepted:
             detail: "For Bedrock clients, allow or forward UDP port 19132 (or the UDP port configured for Geyser)."
         })
     }
+    if has_floodgate && !has_proxy && !has_geyser {
+        hints.push(ServerHint {
+            id: "floodgate-proxy-placement"
+            severity: .Warning
+            title: "Floodgate requires proxy configuration"
+            detail: "Floodgate is commonly installed behind Velocity or BungeeCord. Verify the proxy and backend forwarding settings instead of exposing Floodgate directly."
+        })
+    }
+    if has_proxy && !offline_mode {
+        hints.push(ServerHint {
+            id: "proxy-backend-security"
+            severity: .Info
+            title: "Protect the backend from direct connections"
+            detail: "A proxy plugin is present; keep backend ports private and enable the proxy's forwarding/IP protection feature."
+        })
+    }
 
     let view_distance = properties_value(props_text, "view-distance")
     let view_distance_number = match view_distance {
-        .Some(value) => try { std.num.parse_u64(value)? } catch { _e => 0 },
+        .Some(value) => match hint_u64(value) {
+            .Some(parsed) => parsed,
+            .None => 0,
+        },
         .None => 0,
     }
     if view_distance_number > 16 {
@@ -139,7 +286,10 @@ pub fn analyze_server_hints(props_text: str, plugin_names: [str], eula_accepted:
 
     let simulation_distance = properties_value(props_text, "simulation-distance")
     let simulation_distance_number = match simulation_distance {
-        .Some(value) => try { std.num.parse_u64(value)? } catch { _e => 0 },
+        .Some(value) => match hint_u64(value) {
+            .Some(parsed) => parsed,
+            .None => 0,
+        },
         .None => 0,
     }
     if simulation_distance_number > 12 {
@@ -151,7 +301,22 @@ pub fn analyze_server_hints(props_text: str, plugin_names: [str], eula_accepted:
         })
     }
 
-    hints
+    let xms_raw = properties_value(props_text, "xms")
+    let xmx_raw = properties_value(props_text, "xmx")
+    if xms_raw is .Some(xms_text) && xmx_raw is .Some(xmx_text) {
+        let xms_mb = hint_memory_mb(xms_text)
+        let xmx_mb = hint_memory_mb(xmx_text)
+        if xms_mb is .Some(initial) && xmx_mb is .Some(maximum) && initial > maximum {
+            hints.push(ServerHint {
+                id: "jvm-memory-mismatch"
+                severity: .Critical
+                title: "Initial JVM memory exceeds the maximum"
+                detail: "The Xms value is larger than Xmx; correct the JVM memory arguments or server launcher settings."
+            })
+        }
+    }
+
+    deduplicate_server_hints(hints.view_of())
 }
 
 /// Counts hints of one severity.
@@ -169,6 +334,22 @@ pub fn remove_server_hint(hints: [ServerHint], id: str) -> Vec<ServerHint> {
     let out: Vec<ServerHint> = []
     for hint in hints {
         if hint.id != id { out.push(hint.clone()) }
+    }
+    out
+}
+
+/// Removes duplicate hint ids while preserving the strongest first occurrence.
+pub fn deduplicate_server_hints(hints: [ServerHint]) -> Vec<ServerHint> {
+    let out: Vec<ServerHint> = []
+    for hint in hints {
+        let duplicate = false
+        for existing in out {
+            if existing.id == hint.id {
+                duplicate = true
+                break
+            }
+        }
+        if !duplicate { out.push(hint.clone()) }
     }
     out
 }

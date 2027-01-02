@@ -1,0 +1,72 @@
+namespace bloodmc.migration
+
+test "migration plan orders backup before Java and server changes" {
+    let .Some(plan) = plan_migration("1.20.4", "1.20.5", 17) else { assert false
+        return }
+    assert plan.direction == MigrationDirection.Upgrade
+    assert plan.source_java_major == 17
+    assert plan.target_java_major == 21
+    assert plan.current_java_major == 17
+    assert plan.requires_java_upgrade
+    assert plan.backup_required
+    assert plan.warnings.is_empty()
+    assert plan.steps.len() == 6
+    assert plan.steps[0].kind == MigrationStepKind.Backup
+    assert plan.steps[1].kind == MigrationStepKind.ReviewReleaseNotes
+    assert plan.steps[2].kind == MigrationStepKind.UpgradeJava
+    assert plan.steps[3].kind == MigrationStepKind.InstallTarget
+    assert plan.steps[4].kind == MigrationStepKind.StartServer
+    assert plan.steps[5].kind == MigrationStepKind.Verify
+    assert plan.steps[2].detail.contains("Java 21")
+    assert plan.steps[3].detail.contains("1.20.5")
+}
+
+test "migration plan omits Java upgrade when the current runtime is sufficient" {
+    let .Some(plan) = plan_migration("1.20.4", "1.21.4", 21) else { assert false
+        return }
+    assert plan.direction == MigrationDirection.Upgrade
+    assert !plan.requires_java_upgrade
+    assert plan.backup_required
+    assert plan.steps.len() == 5
+    assert plan.steps[0].kind == MigrationStepKind.Backup
+    assert plan.steps[2].kind == MigrationStepKind.InstallTarget
+}
+
+test "downgrades require a backup and include a warning" {
+    let .Some(plan) = plan_migration("1.21.4", "1.20.4", 21) else { assert false
+        return }
+    assert plan.direction == MigrationDirection.Downgrade
+    assert plan.backup_required
+    assert !plan.requires_java_upgrade
+    assert plan.warnings.len() == 1
+    assert plan.warnings[0].contains("Downgrading")
+    assert plan.steps[0].kind == MigrationStepKind.Backup
+}
+
+test "major version leaps are called out in the plan" {
+    let .Some(plan) = plan_migration("1.16.5", "1.21.4", 21) else { assert false
+        return }
+    assert plan.direction == MigrationDirection.Upgrade
+    assert plan.warnings.len() == 1
+    assert plan.warnings[0].contains("major Minecraft version change")
+
+    let .Some(year_based) = plan_migration("1.21.4", "26.1", 21) else { assert false
+        return }
+    assert year_based.warnings.len() == 1
+    assert year_based.warnings[0].contains("major Minecraft version change")
+}
+
+test "equal parsed versions need no migration or backup" {
+    let .Some(plan) = plan_migration("1.21", "1.21.0", 21) else { assert false
+        return }
+    assert plan.direction == MigrationDirection.Same
+    assert !plan.backup_required
+    assert !plan.requires_java_upgrade
+    assert plan.warnings.is_empty()
+    assert plan.steps.is_empty()
+}
+
+test "migration planning rejects unrecognized versions" {
+    assert plan_migration("unknown", "1.21", 21).is_none()
+    assert plan_migration("1.20.4", "1.21-preview1", 21).is_none()
+}

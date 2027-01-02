@@ -1,0 +1,281 @@
+namespace bloodmc
+
+/// Inclusive range of Minecraft pack format numbers.
+pub struct PackFormatRange {
+    pub min_inclusive: u64
+    pub max_inclusive: u64
+}
+
+/// One resource-pack filter rule from `filter.block`.
+pub struct PackFilterBlock {
+    pub namespace_name: Option<str>
+    pub path: Option<str>
+}
+
+/// Parsed metadata from a datapack or resource pack `pack.mcmeta`.
+pub struct PackMetadata {
+    pub pack_format: u64
+    pub description: str
+    /// Omitted `supported_formats` means the pack declares only `pack_format`.
+    pub supported_formats: Option<PackFormatRange>
+    pub filter_blocks: Vec<PackFilterBlock>
+}
+
+/// Compatibility result against an inclusive target format range.
+pub struct PackValidation {
+    pub compatible: bool
+    pub diagnostics: Vec<str>
+}
+
+/// Parses and validates the supported fields of a `pack.mcmeta` document.
+pub fn parse_pack_mcmeta(text: str) -> PackMetadata fails { Fail } {
+    let root = parse_json(text, "pack.mcmeta")?
+    let .Some(pack) = root.get_view("pack") else {
+        fail failure("pack.mcmeta must contain a pack object.")
+    }
+    if !pack.is_object() { fail failure("pack.mcmeta must contain a pack object.") }
+
+    let .Some(pack_format_node) = pack.get_view("pack_format") else {
+        fail failure("pack.mcmeta is missing pack.pack_format.")
+    }
+    let .Some(pack_format) = pack_format_node.as_u64() else {
+        fail failure("pack.pack_format must be a positive integer.")
+    }
+    if pack_format == 0 { fail failure("pack.pack_format must be a positive integer.") }
+
+    let .Some(description_node) = pack.get_view("description") else {
+        fail failure("pack.mcmeta is missing pack.description.")
+    }
+    let .Some(description) = pack_description_text(description_node) else {
+        fail failure("pack.description must be a string or a JSON text component.")
+    }
+
+    let supported_formats = match pack.get_view("supported_formats") {
+        .Some(value) => Option<PackFormatRange>.Some(parse_supported_formats(value)?),
+        .None => Option<PackFormatRange>.None,
+    }
+    let filter_blocks = parse_filter_blocks(root)?
+    PackMetadata { pack_format, description, supported_formats, filter_blocks }
+}
+
+/// Compares metadata against one target Minecraft pack format.
+pub fn validate_pack_format(metadata: PackMetadata, target_format: u64) -> PackValidation {
+    validate_pack_format_range(metadata, target_format, target_format)
+}
+
+/// Compares metadata against an inclusive range of target pack formats. A
+/// result is compatible only when the entire target range is covered.
+pub fn validate_pack_format_range(
+    metadata: PackMetadata,
+    target_min_inclusive: u64,
+    target_max_inclusive: u64,
+) -> PackValidation {
+    let diagnostics: Vec<str> = []
+    if target_min_inclusive == 0 || target_max_inclusive == 0 || target_min_inclusive > target_max_inclusive {
+        diagnostics.push("Invalid target Minecraft pack format range.")
+        return PackValidation { compatible: false, diagnostics }
+    }
+
+    let declared = match metadata.supported_formats {
+        .Some(range) => range,
+        .None => PackFormatRange {
+            min_inclusive: metadata.pack_format,
+            max_inclusive: metadata.pack_format,
+        },
+    }
+    let overlap_min = std.num.max(declared.min_inclusive, target_min_inclusive)
+    let overlap_max = std.num.min(declared.max_inclusive, target_max_inclusive)
+
+    if overlap_min > overlap_max {
+        diagnostics.push(
+            "Incompatible: pack supports formats ${declared.min_inclusive}-${declared.max_inclusive}, but target range ${target_min_inclusive}-${target_max_inclusive} does not overlap."
+        )
+        return PackValidation { compatible: false, diagnostics }
+    }
+    if overlap_min != target_min_inclusive || overlap_max != target_max_inclusive {
+        diagnostics.push(
+            "Partially compatible: target range ${target_min_inclusive}-${target_max_inclusive} is covered only for formats ${overlap_min}-${overlap_max} (pack supports ${declared.min_inclusive}-${declared.max_inclusive})."
+        )
+        return PackValidation { compatible: false, diagnostics }
+    }
+
+    if target_min_inclusive == target_max_inclusive {
+        diagnostics.push("Compatible: pack format ${metadata.pack_format} supports target format $target_min_inclusive.")
+    } else {
+        diagnostics.push(
+            "Compatible: pack supports the full target format range ${target_min_inclusive}-${target_max_inclusive}."
+        )
+    }
+    PackValidation { compatible: true, diagnostics }
+}
+
+/// Returns a normalized relative archive path, rejecting paths that can escape
+/// the extraction root or name an absolute/drive-qualified location.
+pub fn validate_archive_entry(raw_path: str) -> str fails { Fail } {
+    if raw_path.is_empty() { fail failure("Archive entry path must not be empty.") }
+    let path = raw_path.replace("\\", "/")
+    if path.starts_with("/") {
+        fail failure("Archive entry path must be relative: $raw_path")
+    }
+    if path.len() >= 2 && is_ascii_letter(path.byte(0)) && path.byte(1) == ':' {
+        fail failure("Archive entry path must not contain a drive letter: $raw_path")
+    }
+
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part == ".." {
+            fail failure("Archive entry path must not traverse parent directories: $raw_path")
+        }
+        if part.is_empty() || part == "." { continue }
+        parts.push(part.clone())
+    }
+    if parts.is_empty() { fail failure("Archive entry path must name a file or directory.") }
+
+    let normalized: str = ""
+    for part in parts {
+        normalized = if normalized.is_empty() { part.clone() } else { "$normalized/$part" }
+    }
+    normalized
+}
+
+/// Validates every archive path and rejects duplicates after slash
+/// normalization and case folding.
+pub fn validate_archive_entries(raw_paths: Vec<str>) -> Vec<str> fails { Fail } {
+    let entries: Vec<str> = []
+    let folded: Vec<str> = []
+    for raw_path in raw_paths {
+        let entry = validate_archive_entry(raw_path)?
+        let key = std.text.ascii_lower_str(entry.clone())
+        if folded.contains(key) {
+            fail failure("Archive contains duplicate case-insensitive entry path: $entry")
+        }
+        folded.push(key)
+        entries.push(entry)
+    }
+    entries
+}
+
+priv fn parse_supported_formats(value: std.json.Value) -> PackFormatRange fails { Fail } {
+    if value.as_u64() is .Some(format) {
+        if format == 0 { fail failure("pack.supported_formats must use positive format numbers.") }
+        return PackFormatRange { min_inclusive: format, max_inclusive: format }
+    }
+
+    let range = if value.is_array() {
+        if value.len() != 2 {
+            fail failure("pack.supported_formats array must contain exactly [min, max].")
+        }
+        let .Some(min_node) = value.at_view(0) else {
+            fail failure("pack.supported_formats array is missing its minimum.")
+        }
+        let .Some(max_node) = value.at_view(1) else {
+            fail failure("pack.supported_formats array is missing its maximum.")
+        }
+        let .Some(min_format) = min_node.as_u64() else {
+            fail failure("pack.supported_formats minimum must be a positive integer.")
+        }
+        let .Some(max_format) = max_node.as_u64() else {
+            fail failure("pack.supported_formats maximum must be a positive integer.")
+        }
+        PackFormatRange { min_inclusive: min_format, max_inclusive: max_format }
+    } else if value.is_object() {
+        let .Some(min_node) = value.get_view("min_inclusive") else {
+            fail failure("pack.supported_formats object is missing min_inclusive.")
+        }
+        let .Some(max_node) = value.get_view("max_inclusive") else {
+            fail failure("pack.supported_formats object is missing max_inclusive.")
+        }
+        let .Some(min_format) = min_node.as_u64() else {
+            fail failure("pack.supported_formats min_inclusive must be a positive integer.")
+        }
+        let .Some(max_format) = max_node.as_u64() else {
+            fail failure("pack.supported_formats max_inclusive must be a positive integer.")
+        }
+        PackFormatRange { min_inclusive: min_format, max_inclusive: max_format }
+    } else {
+        fail failure("pack.supported_formats must be an integer, [min, max], or a range object.")
+    }
+
+    if range.min_inclusive == 0 || range.max_inclusive == 0 {
+        fail failure("pack.supported_formats must use positive format numbers.")
+    }
+    if range.min_inclusive > range.max_inclusive {
+        fail failure("pack.supported_formats minimum must not exceed its maximum.")
+    }
+    range
+}
+
+priv fn parse_filter_blocks(root: std.json.Value) -> Vec<PackFilterBlock> fails { Fail } {
+    let blocks: Vec<PackFilterBlock> = []
+    let .Some(filter) = root.get_view("filter") else { return blocks }
+    if !filter.is_object() { fail failure("pack.mcmeta filter must be an object.") }
+    let .Some(block_node) = filter.get_view("block") else { return blocks }
+    if !block_node.is_array() { fail failure("pack.mcmeta filter.block must be an array.") }
+
+    for i in 0..block_node.len() {
+        let .Some(item) = block_node.at_view(i) else {
+            fail failure("pack.mcmeta filter.block contains an invalid entry.")
+        }
+        if !item.is_object() {
+            fail failure("Each pack.mcmeta filter.block entry must be an object.")
+        }
+        let namespace_name = optional_string_field(item, "namespace", "filter.block namespace")?
+        let path = optional_string_field(item, "path", "filter.block path")?
+        if namespace_name.is_none() && path.is_none() {
+            fail failure("Each filter.block entry must define namespace, path, or both.")
+        }
+        blocks.push(PackFilterBlock { namespace_name, path })
+    }
+    blocks
+}
+
+priv fn optional_string_field(
+    value: std.json.Value,
+    key: str,
+    label: str,
+) -> Option<str> fails { Fail } {
+    match value.get_view(key) {
+        .Some(node) => match node.as_str() {
+            .Some(text) => .Some(text.clone()),
+            .None => fail failure("$label must be a string."),
+        },
+        .None => .None,
+    }
+}
+
+priv fn pack_description_text(value: std.json.Value) -> Option<str> {
+    if value.as_str() is .Some(text) { return .Some(text.clone()) }
+    if value.is_array() {
+        let text: str = ""
+        for i in 0..value.len() {
+            let .Some(item) = value.at_view(i) else { continue }
+            match pack_description_text(item) {
+                .Some(part) => text.push(part),
+                .None => return .None,
+            }
+        }
+        return .Some(text)
+    }
+    if value.is_object() {
+        let text = match value.get_view("text") {
+            .Some(node) => match node.as_str() {
+                .Some(part) => part.clone(),
+                .None => return .None,
+            },
+            .None => "",
+        }
+        let extra = match value.get_view("extra") {
+            .Some(node) => match pack_description_text(node) {
+                .Some(part) => part,
+                .None => return .None,
+            },
+            .None => "",
+        }
+        return .Some("$text$extra")
+    }
+    .None
+}
+
+priv fn is_ascii_letter(byte: u8) -> bool {
+    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+}

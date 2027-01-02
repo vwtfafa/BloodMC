@@ -11,6 +11,17 @@ test "IMP-19 schedule intervals map to seconds" {
     assert interval_seconds(.Weekly) == .Some(604_800)
 }
 
+test "schedule interval parsing trims and normalizes persisted values" {
+    assert parse_schedule_interval("  HOURLY ") == .Hourly
+    assert parse_schedule_interval(" EVERY_6_HOURS ") == .Every6Hours
+    assert parse_schedule_interval("every_12_hours") == .Every12Hours
+    assert parse_schedule_interval("DAILY") == .Daily
+    assert parse_schedule_interval(" weekly ") == .Weekly
+    assert parse_schedule_interval("") == .Disabled
+    assert parse_schedule_interval("fortnightly") == .Disabled
+    assert schedule_interval_name(.Every12Hours) == "every_12_hours"
+}
+
 test "IMP-19 next backup time requires an enabled valid schedule and avoids overflow" {
     let base = BackupSchedule {
         enabled: true,
@@ -244,4 +255,17 @@ test "IMP-19 persisted schedule setting maps to scheduler state" {
     })
     assert !off.enabled
     assert off.interval == .Disabled
+
+    let invalid = schedule_from_setting(BackupScheduleSetting {
+        server_id: 9,
+        enabled: true,
+        interval: " unknown ",
+        keep_last: 9999,
+        last_run_unix: -20,
+        skip_when_running: false,
+        last_error: "",
+    })
+    assert invalid.interval == .Disabled
+    assert invalid.keep_last == 1000
+    assert invalid.last_run_unix == 0
 }

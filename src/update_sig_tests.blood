@@ -1,0 +1,120 @@
+namespace bloodmc
+
+test "update_sig IMP-31 canonical manifest payload is ordered and deterministic" {
+    let payload = canonical_manifest_payload(
+        "abc123",
+        "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+        4096,
+        Option<u64>.Some(7),
+    )
+    assert payload == .Some("bloodmc-update-v1\ncommit=abc123\nsha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nsize=4096\nseq=7\n")
+    assert canonical_manifest_signing_payload(
+        "abc123",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        4096,
+        .None,
+    ) == .Some("bloodmc-update-v1\ncommit=abc123\nsha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nsize=4096\nseq=\n")
+}
+
+test "update_sig IMP-31 canonical manifest payload rejects ambiguous field values" {
+    assert canonical_manifest_payload(
+        "bad\ncommit",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        10,
+        .None,
+    ).is_none()
+    assert canonical_manifest_payload(
+        "abc",
+        "bad\ndigest",
+        10,
+        .None,
+    ).is_none()
+    assert canonical_manifest_payload(
+        "abc",
+        "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+        10,
+        .None,
+    ).is_some()
+}
+
+test "update_sig IMP-31 hex validators accept exact lengths and hexadecimal bytes" {
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    let signature = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+
+    assert validate_sha256_hex(sha)
+    assert validate_ed25519_public_key_hex(public_key)
+    assert validate_ed25519_signature_hex(signature)
+    assert !validate_sha256_hex("ba7816")
+    assert !validate_sha256_hex("gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg")
+    assert !validate_ed25519_public_key_hex("00")
+    assert !validate_ed25519_signature_hex("no")
+}
+
+test "update_sig IMP-31 anti-rollback comparison is monotonic and missing metadata is safe" {
+    assert check_anti_rollback(Option<u64>.Some(10), Option<u64>.Some(9))
+    assert !check_anti_rollback(Option<u64>.Some(10), Option<u64>.Some(10))
+    assert !check_anti_rollback(Option<u64>.Some(10), Option<u64>.Some(11))
+    assert !check_anti_rollback(Option<u64>.Some(10), .None)
+    assert !check_anti_rollback(.None, Option<u64>.Some(11))
+}
+
+test "update_sig IMP-31 Ed25519 verification uses the real std.crypto API" {
+    let public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    let vector_signature = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+
+    assert verify_ed25519_signature_hex(public_key, "", vector_signature)
+    assert !verify_ed25519_signature_hex(public_key, "tampered", vector_signature)
+    assert !verify_ed25519_signature_hex(public_key, "", "00")
+    assert !verify_ed25519_signature_hex("no", "", vector_signature)
+
+    let seed: [u8; 32] = [0u8; 32]
+    let _ = std.enc.hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", mut seed)?
+    let payload = match canonical_manifest_payload(
+        "abc",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        10,
+        Option<u64>.Some(7),
+    ) {
+        .Some(value) => value,
+        .None => "",
+    }
+    let payload_bytes: [u8] = payload
+    let signature_bytes = std.crypto.ed25519_sign_bytes(seed, payload_bytes)
+    let signature = update_sig_hex_encode(signature_bytes[0..64])
+
+    assert verify_manifest_signature_hex(
+        "abc",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        10,
+        Option<u64>.Some(7),
+        signature.clone(),
+        public_key,
+    )
+    assert !verify_manifest_signature_hex(
+        "abc",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        11,
+        Option<u64>.Some(7),
+        signature.clone(),
+        public_key,
+    )
+    assert verify_manifest_signature_hex(
+        "abc",
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        10,
+        Option<u64>.Some(7),
+        "",
+        public_key,
+    )
+}
+
+priv fn update_sig_hex_encode(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    for b in bytes {
+        out.push_byte(digits.byte((b >> 4).to_u64()))
+        out.push_byte(digits.byte((b & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

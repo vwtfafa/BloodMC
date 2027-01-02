@@ -1,0 +1,91 @@
+namespace bloodmc
+
+test "jvm_presets include heap values and balanced defaults" {
+    let balanced = jvm_preset_flags(JvmPreset.Balanced, 4096, 21)
+    assert balanced.flags.contains("-Xms512M")
+    assert balanced.flags.contains("-Xmx4096M")
+    assert balanced.flags.contains("-XX:+UseG1GC")
+    assert balanced.flags.contains("-XX:MaxGCPauseMillis=200")
+    assert balanced.warnings.is_empty()
+
+    let small = jvm_preset_flags(JvmPreset.Lightweight, 512, 21)
+    assert small.flags.contains("-Xms256M")
+    assert small.flags.contains("-Xmx512M")
+    assert small.flags.contains("-XX:MaxGCPauseMillis=250")
+}
+
+test "jvm_presets Aikar adjusts young generation and reserve at 12 GiB" {
+    let under = jvm_preset_flags(JvmPreset.Aikar, 12_288, 21)
+    assert under.flags.contains("-XX:G1NewSizePercent=30")
+    assert under.flags.contains("-XX:G1ReservePercent=20")
+    assert under.flags.contains("-XX:InitiatingHeapOccupancyPercent=15")
+
+    let over = jvm_preset_flags(JvmPreset.Aikar, 12_289, 21)
+    assert over.flags.contains("-XX:G1NewSizePercent=40")
+    assert over.flags.contains("-XX:G1ReservePercent=15")
+    assert over.flags.contains("-XX:InitiatingHeapOccupancyPercent=20")
+}
+
+test "jvm_presets generational ZGC warns below Java 21" {
+    let old_java = jvm_preset_flags(JvmPreset.GenerationalZgc, 2048, 17)
+    assert old_java.flags.contains("-XX:+UseZGC")
+    assert old_java.flags.contains("-XX:+ZGenerational")
+    assert old_java.warnings.len() == 1
+    assert old_java.warnings[0].contains("Java 21")
+
+    let supported = jvm_preset_flags(JvmPreset.GenerationalZgc, 2048, 21)
+    assert supported.warnings.is_empty()
+}
+
+test "jvm_presets extra JVM flag validator rejects control shell and duplicate heap flags" {
+    assert validate_extra_jvm_flags("-Dname=a\u{0}b").error.is_some()
+    assert validate_extra_jvm_flags("-Dname=a\nb").error.is_some()
+    assert validate_extra_jvm_flags("-Dname=a;echo bad").error.is_some()
+    assert validate_extra_jvm_flags("-Xmx2G -Xmx4G").error.is_some()
+    assert validate_extra_jvm_flags("-Xms1G -Xms2G").error.is_some()
+    assert validate_extra_jvm_flags("-jar server.jar").error.is_some()
+}
+
+test "jvm_presets extra JVM flag validator accepts supported tokens" {
+    let valid = validate_extra_jvm_flags("-Duser.language=en -Xms1G -Xmx4G -XX:+UseG1GC")
+    assert valid.error.is_none()
+}
+
+test "jvm_presets extra JVM flag validator splits supported tokens" {
+    let valid = validate_extra_jvm_flags("-Duser.language=en -Xms1G -Xmx4G -XX:+UseG1GC")
+    assert valid.flags.len() == 4
+}
+
+test "jvm_presets validator recognizes system properties" {
+    assert validate_extra_jvm_flags("-Duser.language=en").warnings.is_empty()
+}
+
+test "jvm_presets validator recognizes initial heap flags" {
+    assert validate_extra_jvm_flags("-Xms1G").warnings.is_empty()
+}
+
+test "jvm_presets validator recognizes maximum heap flags" {
+    assert validate_extra_jvm_flags("-Xmx4G").warnings.is_empty()
+}
+
+test "jvm_presets validator recognizes G1" {
+    assert is_known_xx_flag("-XX:+UseG1GC")
+    assert validate_extra_jvm_flags("-XX:+UseG1GC").warnings.is_empty()
+}
+
+test "jvm_presets extra JVM flag validator warns on unknown flags" {
+    let unknown = validate_extra_jvm_flags("-XX:NewFlag=1")
+    assert unknown.error.is_none()
+    assert unknown.warnings.len() == 1
+    assert unknown.warnings[0].contains("Unrecognized")
+
+    let typo = validate_extra_jvm_flags("-XX:+UseG1GCC")
+    assert typo.warnings.len() == 1
+}
+
+test "jvm_presets extra JVM flag validator warns on risky flags" {
+    let risky = validate_extra_jvm_flags("-XX:+UseSerialGC")
+    assert risky.error.is_none()
+    assert risky.warnings.len() == 1
+    assert risky.warnings[0].contains("stability")
+}

@@ -1,0 +1,97 @@
+namespace bloodmc
+
+fn rcon_test_frame(packet_bytes: u64) -> Vec<u8> {
+    let frame = std.bytes.Bytes.with_capacity(packet_bytes + 4)
+    frame.push_u32_le(packet_bytes.to_u32())
+    for _ in 0..packet_bytes {
+        frame.push_byte(0)
+    }
+    std.bytes.Bytes.into_vec(frame)
+}
+
+test "rcon packet round trips request ids bodies and signed ids" {
+    let original = RconPacket {
+        request_id: -27,
+        packet_type: .ResponseValue,
+        body: "hello \u{1f30d}",
+    }
+    let encoded = encode_packet(original)?
+    assert encoded.len() == 4 + RCON_MIN_PACKET_BYTES + original.body.len()
+    let decoded = decode_packet(encoded.view_of())?
+    assert decoded.request_id == original.request_id
+    assert decoded.packet_type == original.packet_type
+    assert decoded.body == original.body
+}
+
+test "rcon empty body and auth packet framing" {
+    let empty = RconPacket { request_id: 0, packet_type: .ResponseValue, body: "" }
+    let empty_frame = encode_packet(empty)?
+    assert empty_frame.len() == 14
+    let empty_decoded = decode_packet(empty_frame.view_of())?
+    assert empty_decoded.body == ""
+    assert empty_decoded.packet_type == .ResponseValue
+
+    let auth = RconPacket { request_id: 42, packet_type: .Auth, body: "secret" }
+    let auth_frame = encode_packet(auth)?
+    let auth_decoded = decode_packet(auth_frame.view_of())?
+    assert auth_decoded.request_id == 42
+    assert auth_decoded.packet_type == .Auth
+    assert auth_decoded.body == "secret"
+
+    let auth_response = RconPacket { request_id: 42, packet_type: .AuthResponse, body: "" }
+    let response_frame = encode_packet(auth_response)?
+    let response_decoded = decode_packet(response_frame.view_of())?
+    assert response_decoded.packet_type == .AuthResponse
+}
+
+test "rcon decoder returns structured errors for truncated frames" {
+    let short_header: [u8] = [1, 2, 3]
+    let header_error = decode_packet(short_header)
+    assert header_error.is_err()
+    match header_error.err() {
+        .Some(.Truncated { expected_bytes, actual_bytes }) => {
+            assert expected_bytes == 4
+            assert actual_bytes == 3
+        }
+        _ => assert false,
+    }
+
+    let complete = encode_packet(RconPacket { request_id: 1, packet_type: .Auth, body: "" })?
+    let short_frame = complete.slice(0, complete.len() - 1)
+    match decode_packet(short_frame.view_of()).err() {
+        .Some(.Truncated { .. }) => {}
+        _ => assert false,
+    }
+}
+
+test "rcon decoder rejects oversized frames and supports a configurable cap" {
+    let oversized = rcon_test_frame(RCON_MAX_PACKET_BYTES + 1)
+    match decode_packet(oversized.view_of()).err() {
+        .Some(.Oversized { packet_bytes, max_packet_bytes }) => {
+            assert packet_bytes == RCON_MAX_PACKET_BYTES + 1
+            assert max_packet_bytes == RCON_MAX_PACKET_BYTES
+        }
+        _ => assert false,
+    }
+
+    let packet = RconPacket { request_id: 7, packet_type: .Auth, body: "" }
+    let custom_frame = encode_packet_with_limit(packet, RCON_MIN_PACKET_BYTES)?
+    assert decode_packet_with_limit(custom_frame.view_of(), RCON_MIN_PACKET_BYTES)?.request_id == 7
+}
+
+test "rcon decoder rejects malformed lengths and missing terminators" {
+    let too_short = rcon_test_frame(RCON_MIN_PACKET_BYTES - 1)
+    match decode_packet(too_short.view_of()).err() {
+        .Some(.Malformed { reason: .PacketTooShort }) => {}
+        _ => assert false,
+    }
+
+    let good = encode_packet(RconPacket { request_id: 3, packet_type: .Auth, body: "x" })?
+    let bad_end = std.bytes.Bytes.with_capacity(good.len())
+    bad_end.push_bytes(good.view_of())
+    bad_end.set(good.len() - 1, 9)
+    match decode_packet(bad_end.view_of()).err() {
+        .Some(.Malformed { reason: .MissingTerminator }) => {}
+        _ => assert false,
+    }
+}

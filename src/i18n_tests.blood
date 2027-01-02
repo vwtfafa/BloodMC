@@ -18,13 +18,23 @@ test "locale parsing accepts supported language tags case insensitively" {
     assert parse_locale("DE-de") == .De
     assert parse_locale("Deutsch") == .De
     assert parse_locale("  deutsch  ") == .De
+    assert parse_locale("de_AT") == .De
+    assert parse_locale("German") == .De
+    assert parse_locale("english") == .En
+    assert parse_locale("en_GB") == .En
 }
 
 test "locale parsing falls back to English for unknown values" {
     assert parse_locale("") == .En
     assert parse_locale("fr") == .En
     assert parse_locale("english") == .En
-    assert parse_locale("de_AT") == .En
+    assert parse_locale("fr-FR") == .En
+}
+
+test "translations have explicit fallback formatting" {
+    assert tr_fallback(.De, .NavServers, "Fallback") == "Server"
+    assert tr_fallback(.En, .NavServers, "Fallback") == "Servers"
+    assert tr_fallback(.De, .NavServers, "  ") == "Server"
 }
 
 test "every text key has non-empty English and German translations" {

@@ -68,6 +68,12 @@ pub fn java_executable(java_home: str) -> str {
 // IMP-11: startup diagnosis and port preflight
 // ---------------------------------------------------------------------------
 
+/// Pure lifecycle-facing pre-launch report from caller-supplied server facts.
+/// File, Java, and port probing stay with the caller; this only evaluates them.
+pub fn prelaunch_report(input: PreflightInput) -> PreflightReport {
+    preflight(input)
+}
+
 @derive(Copy, Eq)
 pub enum StartupKind {
     JavaTooOld
@@ -391,6 +397,7 @@ pub fn refresh_server(mut m: ServerManager, directory: str) -> (bool, u64) needs
                     // Defensive fallback if the entry could not be removed.
                     m.running[i].exited = true
                     m.running[i].exit_code = code
+                    m.exits = upsert_exit(m.exits.view_of(), directory.clone(), code)
                     return (false, code)
                 }
             }
@@ -454,11 +461,20 @@ pub fn stop_server(mut m: ServerManager, directory: str, force: bool, timeout_s:
     let data: [u8] = payload
     let _ = try { std.sys.IoChild.write_all(mut rs.child, data)? } catch { _e => {} }
     let wait_s = if timeout_s == 0 { 60u64 } else { timeout_s }
+    let wait_s = if wait_s > 3600u64 { 3600u64 } else { wait_s }
     let exited = try { std.sys.IoChild.wait_within(mut rs.child, wait_s * 1_000_000_000u64)? } catch { _e => .None }
     if exited.is_none() {
         std.sys.IoChild.abort(move rs.child)
     } else {
+        let code = match exited {
+            .Some(exit) => match exit {
+                .Code { code } => code.to_u64()
+                _ => 0u64,
+            }
+            .None => 0u64,
+        }
         let _ = try { std.sys.IoChild.close_exit(move rs.child)? } catch { _e => std.sys.Exit.Unknown }
+        m.exits = upsert_exit(m.exits.view_of(), directory.clone(), code)
     }
 }
 
@@ -503,6 +519,7 @@ pub fn log_was_rotated(position: u64, size: u64) -> bool {
 /// per-poll cap, in which case we jump to the newest bytes.
 pub fn log_read_start(position: u64, size: u64, max_read: u64) -> u64 {
     if size <= position { return position }
+    if max_read == 0 { return size }
     let behind = size - position
     if behind > max_read { size - max_read } else { position }
 }

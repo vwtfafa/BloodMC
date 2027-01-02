@@ -1,0 +1,99 @@
+namespace bloodmc
+
+pub const MAX_WEBHOOK_PAYLOAD_BYTES: u64 = 16_384
+
+@derive(Copy, Eq)
+pub enum WebhookTarget {
+    Discord
+    Slack
+    GenericJson
+}
+
+@derive(Copy, Eq)
+pub enum WebhookEvent {
+    ServerStarted
+    ServerStopped
+    ServerCrashed
+    BackupSucceeded
+    BackupFailed
+    UpdateAvailable
+}
+
+priv fn webhook_event_name(event: WebhookEvent) -> str {
+    match event {
+        .ServerStarted => "server_started",
+        .ServerStopped => "server_stopped",
+        .ServerCrashed => "server_crashed",
+        .BackupSucceeded => "backup_succeeded",
+        .BackupFailed => "backup_failed",
+        .UpdateAvailable => "update_available",
+    }
+}
+
+/// Accepts clean absolute HTTPS URLs without credentials, fragments or whitespace.
+pub fn validate_webhook_url(url: str) -> bool {
+    if url.len() <= 8 || !url.starts_with("https://") { return false }
+
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= 32 || c >= 127 || c == '\\' || c == '#' { return false }
+    }
+
+    let rest = "${url[8..url.len()]}"
+    let slash = rest.find("/") ?? rest.len()
+    let query = rest.find("?") ?? rest.len()
+    let authority_end = std.num.min(slash, query)
+    if authority_end == 0 { return false }
+
+    let authority = "${rest[0..authority_end]}"
+    if authority.contains("@") || authority.starts_with(":") || authority.ends_with(":") {
+        return false
+    }
+    true
+}
+
+priv fn webhook_string(value: str) -> std.json.Value {
+    std.json.Value.Str { value: value.clone() }
+}
+
+priv fn webhook_object() -> std.json.ObjectBuilder {
+    std.json.object()
+}
+
+/// Formats a notification body only; this module performs no network operations.
+pub fn format_webhook_payload(
+    target: WebhookTarget,
+    event: WebhookEvent,
+    server_name: str,
+    message: str,
+) -> str fails { Fail } {
+    if server_name.len() > MAX_WEBHOOK_PAYLOAD_BYTES
+        || message.len() > MAX_WEBHOOK_PAYLOAD_BYTES - server_name.len() {
+        fail failure("Webhook notification fields exceed the 16384-byte payload limit.")
+    }
+
+    let event_name = webhook_event_name(event)
+    let payload = match target {
+        .Discord => {
+            let body = webhook_object()
+            body.push("content", webhook_string("$event_name: $server_name - $message"))
+            std.json.encode<std.json.Value>(body.finish())
+        }
+        .Slack => {
+            let body = webhook_object()
+            body.push("text", webhook_string("$event_name: $server_name - $message"))
+            std.json.encode<std.json.Value>(body.finish())
+        }
+        .GenericJson => {
+            let body = webhook_object()
+            body.push("event", webhook_string(event_name))
+            body.push("server_name", webhook_string(server_name))
+            body.push("message", webhook_string(message))
+            std.json.encode<std.json.Value>(body.finish())
+        }
+    }
+    if payload.len() > MAX_WEBHOOK_PAYLOAD_BYTES {
+        fail failure("Webhook notification payload exceeds the 16384-byte limit.")
+    }
+    payload
+}

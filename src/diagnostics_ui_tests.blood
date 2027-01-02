@@ -103,7 +103,7 @@ test "IMP-30 stale diagnostics result does not overwrite another server" {
         size: 1234,
         error: "",
     })
-    assert !s.diagnostics_loading
+    assert s.diagnostics_loading
     assert s.diagnostics_path.is_empty()
     assert s.diagnostics_size == 0
 }

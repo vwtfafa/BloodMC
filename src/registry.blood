@@ -8,6 +8,40 @@ pub struct ServerProfile {
     pub directory: str
 }
 
+/// Encodes a portable bundle using the registered profile name as its name.
+/// Registry IDs, directories and runtime state are deliberately not serialized.
+pub fn export_profile_bundle(profile: ServerProfile, bundle: ProfileBundle) -> str fails { Fail } {
+    let named_bundle = ProfileBundle {
+        schema_version: bundle.schema_version,
+        name: profile.name.trim().clone(),
+        mc_version: bundle.mc_version.clone(),
+        paper_build: bundle.paper_build,
+        heap_mb: bundle.heap_mb,
+        jvm_preset: bundle.jvm_preset.clone(),
+        extra_flags: bundle.extra_flags.clone(),
+        backup_profile: ProfileBundleBackupProfile { slim: bundle.backup_profile.slim },
+        retention: bundle.retention,
+        properties: bundle.properties.clone(),
+    }
+    encode_profile_bundle(named_bundle)?
+}
+
+/// Imports portable settings and attaches only caller-owned registry metadata.
+/// The bundle JSON never supplies a registry ID, directory or runtime process ID.
+pub fn import_profile_bundle(json_str: str, id: u64, directory: str) -> (ServerProfile, ProfileBundle) fails { Fail } {
+    let cleaned_directory = directory.trim().clone()
+    if cleaned_directory.is_empty() {
+        fail failure("name and directory must not be empty")
+    }
+    let bundle = decode_profile_bundle(json_str)?
+    let name = bundle.name.trim().clone()
+    bundle.name = name.clone()
+    (
+        ServerProfile { id, name, directory: cleaned_directory },
+        bundle,
+    )
+}
+
 @derive(std.Json)
 pub struct Registry {
     pub servers: Vec<ServerProfile>
@@ -45,7 +79,9 @@ pub fn canonical_key(path: str) -> str {
     let windows_shape = trimmed.contains("\\") || is_drive_path(trimmed)
     let unified = trimmed.replace("\\", "/")
     // Drop the Windows verbatim prefix (`\\?\` -> `//?/`) that `Fs.resolve` may return.
-    let unified = if unified.starts_with("//?/") {
+    let unified = if unified.starts_with("//?/UNC/") {
+        "//${unified[8..unified.len()]}"
+    } else if unified.starts_with("//?/") {
         "${unified[4..unified.len()]}"
     } else {
         unified
@@ -91,7 +127,46 @@ pub fn load_registry_file(path: str) -> Registry needs { std.sys.Fs } fails { Fa
         std.sys.IoError { .. } => fail failure("Could not read the server registry.")
         std.Malformed => fail failure("The server registry is not valid UTF-8.")
     }
-    try { std.json.decode<Registry>(text)? } catch { _e => fail failure("The server registry is invalid JSON.") }
+    parse_registry_text(text)?
+}
+
+/// Parses registry JSON without filesystem access. Invalid entries and duplicate
+/// IDs are skipped, shared directories are preserved (duplicated profiles point
+/// at the same server folder), and `next_id` is repaired.
+pub fn parse_registry_text(text: str) -> Registry fails { Fail } {
+    let value = try { std.json.Value.parse(text)? } catch { _e => fail failure("The server registry is invalid JSON.") }
+    let .Some(items) = value.get_view("servers") else { return Registry { servers: [], next_id: 1 } }
+    if !items.is_array() { return Registry { servers: [], next_id: 1 } }
+
+    let servers: Vec<ServerProfile> = []
+    let seen_ids: Vec<u64> = []
+    let highest_id: u64 = 0
+    for i in 0..items.len() {
+        let .Some(item) = items.at_view(i) else { continue }
+        let .Some(id) = json_u64(item, "id") else { continue }
+        let .Some(name) = json_str(item, "name") else { continue }
+        let .Some(directory) = json_str(item, "directory") else { continue }
+        let trimmed_name = name.trim()
+        let trimmed_directory = directory.trim()
+        if trimmed_name.is_empty() || trimmed_directory.is_empty() || seen_ids.contains(id) { continue }
+        seen_ids.push(id)
+        if id > highest_id { highest_id = id }
+        servers.push(ServerProfile {
+            id,
+            name: trimmed_name.clone(),
+            directory: trimmed_directory.clone(),
+        })
+    }
+    let configured_next = match json_u64(value, "next_id") {
+        .Some(value) => value
+        .None => 1
+    }
+    let next_id = configured_next
+    if next_id == 0 || next_id <= highest_id { next_id = highest_id + 1 }
+    for profile in servers {
+        if profile.id >= next_id { next_id = profile.id + 1 }
+    }
+    Registry { servers, next_id }
 }
 
 pub fn save_registry_file(registry: Registry, path: str) needs { std.sys.Fs } fails { Fail } {
@@ -103,6 +178,9 @@ pub fn save_registry_file(registry: Registry, path: str) needs { std.sys.Fs } fa
 pub fn register_profile(mut registry: Registry, name: str, directory: str) -> ServerProfile needs { std.sys.Fs } fails { Fail } {
     if name.trim().is_empty() || directory.trim().is_empty() {
         fail failure("name and directory must not be empty")
+    }
+    if profile_name_taken(registry.clone(), name.clone()) {
+        fail failure("that profile name is already in use")
     }
     for existing in registry.servers {
         if same_directory(existing.directory, directory) {
@@ -146,6 +224,9 @@ pub fn rename_profile(mut registry: Registry, id: u64, new_name: str) fails { Fa
     let found = false
     for i in 0..registry.servers.len() {
         if registry.servers[i].id == id {
+            if profile_name_taken_by_other(registry.clone(), id, trimmed.clone()) {
+                fail failure("that profile name is already in use")
+            }
             registry.servers[i].name = trimmed.clone()
             found = true
             break
@@ -172,6 +253,9 @@ pub fn remove_profile(mut registry: Registry, id: u64) fails { Fail } {
 pub fn duplicate_profile(mut registry: Registry, id: u64, new_name: str) fails { Fail } {
     let trimmed = new_name.trim().clone()
     if trimmed.is_empty() { fail failure("name must not be empty") }
+    if profile_name_taken(registry.clone(), trimmed.clone()) {
+        fail failure("that profile name is already in use")
+    }
     let source = find_profile(registry.clone(), id)
     let .Some(original) = source else { fail failure("server profile not found") }
     let copy = ServerProfile {
@@ -184,9 +268,17 @@ pub fn duplicate_profile(mut registry: Registry, id: u64, new_name: str) fails {
 }
 
 priv fn profile_name_taken(registry: Registry, name: str) -> bool {
-    let wanted = name.trim()
+    let wanted = lower(name.trim())
     for profile in registry.servers {
-        if profile.name.trim() == wanted { return true }
+        if lower(profile.name.trim()) == wanted { return true }
+    }
+    false
+}
+
+priv fn profile_name_taken_by_other(registry: Registry, id: u64, name: str) -> bool {
+    let wanted = lower(name.trim())
+    for profile in registry.servers {
+        if profile.id != id && lower(profile.name.trim()) == wanted { return true }
     }
     false
 }

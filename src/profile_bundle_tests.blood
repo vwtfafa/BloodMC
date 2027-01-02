@@ -1,0 +1,91 @@
+namespace bloodmc
+
+priv fn profile_bundle_test_value() -> ProfileBundle {
+    let properties: Vec<ProfileBundleProperty> = []
+    properties.push(ProfileBundleProperty { key: "motd", value: "A test server" })
+    properties.push(ProfileBundleProperty { key: "max-players", value: "20" })
+    ProfileBundle {
+        schema_version: PROFILE_BUNDLE_SCHEMA_VERSION,
+        name: "Survival",
+        mc_version: "1.21.4",
+        paper_build: 123,
+        heap_mb: 4096,
+        jvm_preset: "aikar",
+        extra_flags: "-XX:+UseG1GC",
+        backup_profile: ProfileBundleBackupProfile { slim: true },
+        retention: 10,
+        properties,
+    }
+}
+
+test "profile_bundle encodes and decodes a validated round trip" {
+    let original = profile_bundle_test_value()
+    let json = encode_profile_bundle(original)?
+    let decoded = decode_profile_bundle(json)?
+
+    assert decoded.schema_version == PROFILE_BUNDLE_SCHEMA_VERSION
+    assert decoded.name == "Survival"
+    assert decoded.mc_version == "1.21.4"
+    assert decoded.paper_build == 123
+    assert decoded.heap_mb == 4096
+    assert decoded.jvm_preset == "aikar"
+    assert decoded.extra_flags == "-XX:+UseG1GC"
+    assert decoded.backup_profile.slim
+    assert decoded.retention == 10
+    assert decoded.properties.len() == 2
+    assert decoded.properties[0].key == "motd"
+    assert decoded.properties[0].value == "A test server"
+    assert decoded.properties[1].key == "max-players"
+}
+
+test "profile_bundle strips sensitive property keys on import and export" {
+    let input = "{\"schema_version\":1,\"name\":\"Safe\",\"mc_version\":\"1.21.4\",\"paper_build\":1,\"heap_mb\":1024,\"jvm_preset\":\"default\",\"extra_flags\":\"\",\"backup_profile\":{\"slim\":false},\"retention\":5,\"properties\":[{\"key\":\"motd\",\"value\":\"Hello\"},{\"key\":\"rcon.password\",\"value\":\"do-not-export\"},{\"key\":\"session-token\",\"value\":\"also-secret\"}]}"
+    let decoded = decode_profile_bundle(input)?
+    assert decoded.properties.len() == 1
+    assert decoded.properties[0].key == "motd"
+
+    let export = encode_profile_bundle(ProfileBundle {
+        schema_version: 1,
+        name: "Safe",
+        mc_version: "1.21.4",
+        paper_build: 1,
+        heap_mb: 1024,
+        jvm_preset: "default",
+        extra_flags: "",
+        backup_profile: ProfileBundleBackupProfile { slim: false },
+        retention: 5,
+        properties: [
+            ProfileBundleProperty { key: "rcon.password", value: "do-not-export" },
+            ProfileBundleProperty { key: "motd", value: "Hello" },
+        ],
+    })?
+    assert !export.contains("do-not-export")
+    assert !export.contains("rcon.password")
+    assert export.contains("Hello")
+}
+
+test "profile_bundle rejects malformed JSON" {
+    let malformed = try { decode_profile_bundle("{not-json}")?; false } catch { Fail { .. } => true }
+    assert malformed
+}
+
+test "profile_bundle rejects unsupported schema versions and invalid bounds" {
+    let wrong_version = "{\"schema_version\":2,\"name\":\"Safe\",\"mc_version\":\"1.21.4\",\"paper_build\":1,\"heap_mb\":1024,\"jvm_preset\":\"default\",\"extra_flags\":\"\",\"backup_profile\":{\"slim\":false},\"retention\":5,\"properties\":[]}"
+    let unsupported = try { decode_profile_bundle(wrong_version)?; false } catch { Fail { .. } => true }
+    assert unsupported
+
+    let invalid_heap = ProfileBundle {
+        schema_version: 1,
+        name: "Safe",
+        mc_version: "1.21.4",
+        paper_build: 1,
+        heap_mb: 128,
+        jvm_preset: "default",
+        extra_flags: "",
+        backup_profile: ProfileBundleBackupProfile { slim: false },
+        retention: 5,
+        properties: [],
+    }
+    let rejected = try { encode_profile_bundle(invalid_heap)?; false } catch { Fail { .. } => true }
+    assert rejected
+}

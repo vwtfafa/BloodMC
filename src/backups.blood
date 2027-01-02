@@ -50,6 +50,11 @@ pub struct BackupVerify {
     pub uncompressed: u64
 }
 
+/// Compares two backup manifests and returns their structured diff and summary.
+pub fn compare_backup_manifests(before: [BackupFileEntry], after: [BackupFileEntry]) -> BackupDiff {
+    diff_backups(before, after)
+}
+
 /// `<data_dir>/backups`, the shared root of every server's backup folder.
 pub fn backups_root(data_dir: str) -> str {
     std.path.join(data_dir, "backups")
@@ -457,6 +462,9 @@ pub fn create_backup(
 
     let files: Vec<BackupFile> = []
     collect_backup_files(root, "", root_key, backup_key, target_key, profile.slim, mut files, cancel)?
+    if files.len() > ZIP_ENTRY_LIMIT {
+        fail failure("The backup exceeds the $ZIP_ENTRY_LIMIT-entry archive limit. Choose Standard or reduce the server folder.")
+    }
 
     let planned_bytes: u64 = 0
     for i in 0..files.len() {
@@ -524,7 +532,9 @@ pub fn is_pre_restore_name(file_name: str) -> bool {
 /// Pure so the policy can be unit-tested without touching the file system.
 pub fn rotation_deletions(mut infos: Vec<BackupInfo>, keep: u64) -> Vec<str> {
     infos.sort_by { a, b => compare_backups(a, b) }
-    let regular_keep = if keep == 0 { 1u64 } else { keep }
+    // The settings/UI cap retention at 1,000. Clamp pure/public callers too
+    // instead of allowing an unbounded policy or overflow in pre_keep.
+    let regular_keep = if keep > 1000 { 1000u64 } else { keep }
     let pre_keep = regular_keep * 2
     let regular_seen: u64 = 0
     let pre_seen: u64 = 0
@@ -595,7 +605,7 @@ pub fn verify_backup(backup_path: str) -> BackupVerify needs { std.sys.Fs } fail
     let bytes = try {
         std.sys.Fs.read(backup_path)?
     } catch {
-        e => fail failure("Could not read the backup archive: $e")
+        e => fail failure("Could not read the backup archive '$backup_path': $e")
     }
     let options = relaxed_zip_options()
     let parsed = try {
@@ -611,6 +621,9 @@ pub fn verify_backup(backup_path: str) -> BackupVerify needs { std.sys.Fs } fail
             zip.Archive.bytes_at(parsed, i, options)?
         } catch {
             e => fail failure("Entry '${entries[i].path}' is corrupted: $e")
+        }
+        if data.len() > ZIP_BYTE_LIMIT - uncompressed {
+            fail failure("The backup archive exceeds the $ZIP_BYTE_LIMIT-byte uncompressed safety limit.")
         }
         uncompressed += data.len()
     }
@@ -827,7 +840,8 @@ priv fn merge_tree(src: str, dst: str, top: bool, cancel: std.sync.Atomic<bool>)
     for entry in entries {
         ensure_not_cancelled(cancel)?
         let name = entry.name.clone()
-        if top && (name == ".bloodmc" || name.starts_with(".bloodmc-restore-")) {
+        let lower_name = lower(name.clone())
+        if top && (lower_name == ".bloodmc" || lower_name.starts_with(".bloodmc-restore-")) {
             continue
         }
         let from = std.path.join(src, name)

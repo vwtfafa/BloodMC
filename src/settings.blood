@@ -9,6 +9,8 @@ pub const MEMORY_MAX_MB: u64 = 32768
 pub const DEFAULT_MEMORY_MB: u64 = 2048
 pub const DEFAULT_STOP_TIMEOUT_S: u64 = 60
 pub const DEFAULT_BACKUP_KEEP: u64 = 10
+pub const BACKUP_KEEP_MIN: u64 = 1
+pub const BACKUP_KEEP_MAX: u64 = 1000
 
 @derive(std.Json)
 pub struct BackupScheduleSetting {
@@ -29,6 +31,17 @@ pub struct AppSettings {
     pub backup_keep: u64 = DEFAULT_BACKUP_KEEP
     pub extra_jvm_args: str = ""
     pub backup_schedules: Vec<BackupScheduleSetting> = []
+}
+
+/// Builds the selected JVM preset using this settings object's heap size.
+pub fn settings_jvm_preset_flags(settings: AppSettings, java_major: u64) -> JvmPresetResult {
+    let preset = if settings.aikar_flags { JvmPreset.Aikar } else { JvmPreset.Balanced }
+    jvm_preset_flags(preset, settings.memory_mb, java_major)
+}
+
+/// Validates this settings object's extra JVM arguments with the preset validator.
+pub fn validate_settings_extra_jvm_args(settings: AppSettings) -> ExtraJvmValidation {
+    validate_extra_jvm_flags(settings.extra_jvm_args.clone())
 }
 
 /// Mirrors [[AppSettings]] for JSON output (all fields required in the file).
@@ -57,6 +70,40 @@ pub const STOP_TIMEOUT_MAX_S: u64 = 3600
 
 pub fn valid_stop_timeout_s(value: u64) -> bool {
     value >= STOP_TIMEOUT_MIN_S && value <= STOP_TIMEOUT_MAX_S
+}
+
+pub fn clamp_memory_mb(value: u64) -> u64 {
+    if value < MEMORY_MIN_MB {
+        MEMORY_MIN_MB
+    } else if value > MEMORY_MAX_MB {
+        MEMORY_MAX_MB
+    } else {
+        value
+    }
+}
+
+pub fn clamp_stop_timeout_s(value: u64) -> u64 {
+    if value < STOP_TIMEOUT_MIN_S {
+        STOP_TIMEOUT_MIN_S
+    } else if value > STOP_TIMEOUT_MAX_S {
+        STOP_TIMEOUT_MAX_S
+    } else {
+        value
+    }
+}
+
+pub fn valid_backup_keep(value: u64) -> bool {
+    value >= BACKUP_KEEP_MIN && value <= BACKUP_KEEP_MAX
+}
+
+pub fn clamp_backup_keep(value: u64) -> u64 {
+    if value < BACKUP_KEEP_MIN {
+        BACKUP_KEEP_MIN
+    } else if value > BACKUP_KEEP_MAX {
+        BACKUP_KEEP_MAX
+    } else {
+        value
+    }
 }
 
 /// Parses the stop-timeout text field (whole seconds in 5..=3600).
@@ -120,7 +167,7 @@ pub fn parse_settings(value: std.json.Value) -> AppSettings {
     let stop_timeout_s = if valid_stop_timeout_s(stop_raw) { stop_raw } else { DEFAULT_STOP_TIMEOUT_S }
 
     let keep_raw = json_u64(value, "backup_keep") ?? DEFAULT_BACKUP_KEEP
-    let backup_keep = if keep_raw == 0 { DEFAULT_BACKUP_KEEP } else { keep_raw }
+    let backup_keep = if valid_backup_keep(keep_raw) { keep_raw } else { DEFAULT_BACKUP_KEEP }
 
     let java_exe_override = match json_str(value, "java_exe_override") {
         .Some(raw) => {
@@ -248,7 +295,7 @@ pub fn settings_from_text(text: str) -> AppSettings {
 pub fn encode_settings(settings: AppSettings) -> str {
     let memory_mb = if valid_memory_mb(settings.memory_mb) { settings.memory_mb } else { DEFAULT_MEMORY_MB }
     let stop_timeout_s = if valid_stop_timeout_s(settings.stop_timeout_s) { settings.stop_timeout_s } else { DEFAULT_STOP_TIMEOUT_S }
-    let backup_keep = if settings.backup_keep == 0 { DEFAULT_BACKUP_KEEP } else { settings.backup_keep }
+    let backup_keep = if valid_backup_keep(settings.backup_keep) { settings.backup_keep } else { DEFAULT_BACKUP_KEEP }
     let file = SettingsFile {
         schema_version: 1,
         java_exe_override: settings.java_exe_override.clone(),

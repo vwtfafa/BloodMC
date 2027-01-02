@@ -12,6 +12,9 @@ test "JAR metadata reads enforce explicit size and zip bounds" {
     assert !jar_metadata_within_cap(MAX_SERVER_JAR_METADATA_BYTES + 1, MAX_SERVER_JAR_METADATA_BYTES)
     assert !jar_metadata_within_cap(MAX_CONTENT_JAR_METADATA_BYTES + 1, MAX_CONTENT_JAR_METADATA_BYTES)
     assert jar_metadata_within_cap(0, MAX_CONTENT_JAR_METADATA_BYTES)
+    assert metadata_entry_within_cap(MAX_METADATA_ENTRY_BYTES)
+    assert !metadata_entry_within_cap(MAX_METADATA_ENTRY_BYTES + 1)
+    assert metadata_entry_within_cap(1024)
 
     let archive_opts = metadata_archive_zip_options(MAX_CONTENT_JAR_METADATA_BYTES)
     assert archive_opts.max_entries == 16_384

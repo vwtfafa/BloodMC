@@ -1,0 +1,141 @@
+namespace bloodmc
+
+test "updater manifest requires valid fields and bounded size" {
+    let hash = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    let valid = parse_json("{\"commit\":\"abc123\",\"sha256\":\"$hash\",\"size\":10}", "manifest")?
+    let parsed = parse_manifest(valid, "fallback", .Some(20))?
+    assert parsed.commit == "abc123"
+    assert parsed.sha256 == lower(hash)
+    assert parsed.size == 10
+
+    let missing_commit = parse_json("{\"sha256\":\"$hash\",\"size\":10}", "manifest")?
+    assert try { let _ = parse_manifest(missing_commit, "fallback", .Some(10))?; false } catch { Fail { .. } => true }
+    let missing_hash = parse_json("{\"commit\":\"abc123\",\"size\":10}", "manifest")?
+    assert try { let _ = parse_manifest(missing_hash, "fallback", .Some(10))?; false } catch { Fail { .. } => true }
+    let bad_hash = parse_json("{\"commit\":\"abc123\",\"sha256\":\"${hash}g\",\"size\":10}", "manifest")?
+    assert try { let _ = parse_manifest(bad_hash, "fallback", .Some(10))?; false } catch { Fail { .. } => true }
+    let missing_size = parse_json("{\"commit\":\"abc123\",\"sha256\":\"$hash\"}", "manifest")?
+    assert try { let _ = parse_manifest(missing_size, "fallback", .Some(10))?; false } catch { Fail { .. } => true }
+    let zero_size = parse_json("{\"commit\":\"abc123\",\"sha256\":\"$hash\",\"size\":0}", "manifest")?
+    assert try { let _ = parse_manifest(zero_size, "fallback", .None)?; false } catch { Fail { .. } => true }
+    let huge_size = parse_json("{\"commit\":\"abc123\",\"sha256\":\"$hash\",\"size\":999999999999}", "manifest")?
+    assert try { let _ = parse_manifest(huge_size, "fallback", .None)?; false } catch { Fail { .. } => true }
+}
+
+test "updater rejects older numbered releases but accepts equal or newer ones" {
+    assert is_downgrade(.Some(8), .Some(7))
+    assert !is_downgrade(.Some(8), .Some(8))
+    assert !is_downgrade(.Some(8), .Some(9))
+    assert !is_downgrade(.Some(8), .None)
+    assert !is_downgrade(.None, .Some(1))
+
+    let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let manifest = parse_json(
+        "{\"commit\":\"abc123\",\"sha256\":\"$hash\",\"size\":10,\"seq\":7}",
+        "manifest",
+    )?
+    let parsed = parse_manifest(manifest, "fallback", .None)?
+    assert parsed.seq == .Some(7)
+    assert check_anti_rollback(.Some(8), parsed.seq)
+
+    let invalid_sequence = parse_json(
+        "{\"commit\":\"abc123\",\"sha256\":\"$hash\",\"size\":10,\"seq\":\"7\"}",
+        "manifest",
+    )?
+    assert try { let _ = parse_manifest(invalid_sequence, "fallback", .None)?; false } catch { Fail { .. } => true }
+}
+
+test "updater verifies signed manifests and rejects invalid signature data" {
+    let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let public_key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    let seed: [u8; 32] = [0u8; 32]
+    let _ = std.enc.hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", mut seed)?
+    let payload = canonical_manifest_signing_payload("abc123", hash, 10, .Some(7))
+    let .Some(payload) = payload else { fail failure("Could not create test signing payload.") }
+    let payload_bytes: [u8] = payload
+    let signature_bytes = std.crypto.ed25519_sign_bytes(seed, payload_bytes)
+    let signature = updater_test_hex_encode(signature_bytes[0..64])
+
+    assert verify_manifest_signature("abc123", hash, 10, .Some(7), signature.clone(), public_key)
+    assert !verify_manifest_signature("abc123", hash, 11, .Some(7), signature.clone(), public_key)
+    assert !verify_manifest_signature(
+        "abc123",
+        hash,
+        10,
+        .Some(7),
+        "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        public_key,
+    )
+
+    let signed = parse_json(
+        "{\"commit\":\"abc123\",\"sha256\":\"$hash\",\"size\":10,\"seq\":7,\"signature\":\"$signature\"}",
+        "manifest",
+    )?
+    let parsed = parse_manifest(signed, "fallback", .None)?
+    assert verify_manifest_signature(
+        parsed.commit,
+        parsed.sha256,
+        parsed.size,
+        parsed.seq,
+        parsed.signature,
+        public_key,
+    )
+
+    let malformed = parse_json(
+        "{\"commit\":\"abc123\",\"sha256\":\"$hash\",\"size\":10,\"signature\":\"00\"}",
+        "manifest",
+    )?
+    assert try { let _ = parse_manifest(malformed, "fallback", .None)?; false } catch { Fail { .. } => true }
+}
+
+test "updater keeps unsigned manifests compatible without signature configuration" {
+    let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    let manifest = parse_json(
+        "{\"commit\":\"abc123\",\"sha256\":\"$hash\",\"size\":10}",
+        "manifest",
+    )?
+    let parsed = parse_manifest(manifest, "fallback", .None)?
+    assert parsed.signature.is_empty()
+    assert verify_manifest_signature(
+        parsed.commit,
+        parsed.sha256,
+        parsed.size,
+        parsed.seq,
+        parsed.signature,
+        "",
+    )
+}
+
+test "updater URLs require HTTPS and the official release endpoint" {
+    assert is_https_url("https://github.com/vwtfafa/BloodMC/releases/download/build/file.exe")
+    assert !is_https_url("http://github.com/vwtfafa/BloodMC/releases/download/build/file.exe")
+    assert !is_https_url("https:///missing-host/file.exe")
+    assert !is_https_url("https://user@github.com/file.exe")
+    assert !is_https_url("https://github.com/a file.exe")
+
+    assert is_approved_release_url("https://github.com/vwtfafa/BloodMC/releases/download/build/file.exe")
+    assert !is_approved_release_url("http://github.com/vwtfafa/BloodMC/releases/download/build/file.exe")
+    assert !is_approved_release_url("https://github.com.evil/vwtfafa/BloodMC/releases/download/build/file.exe")
+    assert !is_approved_release_url("https://github.com/vwtfafa/BloodMC/releases/download/")
+    assert !is_approved_release_url("https://github.com/vwtfafa/BloodMC/releases/download/build/file.exe?redirect=other")
+}
+
+priv fn updater_test_hex_encode(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    for b in bytes {
+        out.push_byte(digits.byte((b >> 4).to_u64()))
+        out.push_byte(digits.byte((b & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+test "PowerShell swap paths are single-quoted safely and wait for the caller PID" {
+    let attack = "x'; Start-Process calc; '"
+    assert ps_quote(attack) == "x''; Start-Process calc; ''"
+    let script = swap_script(42, attack, "stage'file.exe")
+    assert script.contains("$$processId = 42")
+    assert script.contains("$$target = 'x''; Start-Process calc; '''")
+    assert script.contains("$$staged = 'stage''file.exe'")
+    assert !script.contains("$$target = 'x'; Start-Process calc; '")
+}

@@ -5,11 +5,12 @@ namespace bloodmc
 pub fn parse_search(text: str, kind: ContentKind) -> Vec<ModrinthProject> fails { Fail } {
     let body = parse_json(text, "The Modrinth search response")?
     let .Some(hits) = body.get_view("hits") else { fail failure("Modrinth search response did not contain project results.") }
+    if !hits.is_array() { fail failure("Modrinth search response project results were not an array.") }
     let results: Vec<ModrinthProject> = []
     let wanted = kind_name(kind)
     for i in 0..hits.len() {
         let .Some(hit) = hits.at_view(i) else { continue }
-        if !json_strings(hit, "all_project_types").contains(wanted) { continue }
+        if !hit.is_object() || !json_string_array(hit, "all_project_types").contains(wanted) { continue }
         let .Some(id) = json_str(hit, "project_id") else { continue }
         let .Some(slug) = json_str(hit, "slug") else { continue }
         let title: str = json_str(hit, "title") ?? slug.clone()
@@ -77,8 +78,10 @@ pub fn compat_warning_text(minecraft_version: Option<str>) -> str {
 }
 
 priv fn find_version_matching(versions: std.json.Value, minecraft_version: Option<str>, require_game: bool, loader: Option<str>, kind: ContentKind) -> Option<u64> {
+    if !versions.is_array() { return .None }
     for i in 0..versions.len() {
         let .Some(version) = versions.at_view(i) else { continue }
+        if !version.is_object() { continue }
         let release = match json_str(version, "version_type") {
             .Some(t) => lower(t) == "release"
             .None => false
@@ -87,11 +90,11 @@ priv fn find_version_matching(versions: std.json.Value, minecraft_version: Optio
             true
         } else {
             match minecraft_version {
-                .Some(wanted) => json_strings(version, "game_versions").contains(wanted)
+                .Some(wanted) => json_string_array(version, "game_versions").contains(wanted)
                 .None => true
             }
         }
-        let loaders = json_strings(version, "loaders")
+        let loaders = json_string_array(version, "loaders")
         let files_ok = match version.get_view("files") {
             .Some(files) => files.is_array() && choose_version_file(files, kind).is_some()
             .None => false
@@ -103,7 +106,18 @@ priv fn find_version_matching(versions: std.json.Value, minecraft_version: Optio
 
 priv fn modrinth_json(url: str, what: str) -> std.json.Value needs { std.sys.Process } fails { Fail } {
     let text = try { http_get(url, [])? } catch { Fail { msg } => fail failure("$what: $msg") }
-    parse_json(text, "The Modrinth response")?
+    parse_json(text, "$what")?
+}
+
+priv fn json_string_array(value: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(items) = value.get_view(key) else { return out }
+    if !items.is_array() { return out }
+    for i in 0..items.len() {
+        let .Some(item) = items.at_view(i) else { continue }
+        if item.as_str() is .Some(text) { out.push(text.clone()) }
+    }
+    out
 }
 
 priv fn is_alphanumeric(text: str) -> bool {
@@ -125,13 +139,22 @@ priv fn excluded_artifact(name: str) -> bool {
         || lower_name.ends_with("-dev.jar")
 }
 
+priv fn variant_artifact(name: str) -> bool {
+    let lower_name = lower(name)
+    lower_name.ends_with("-slim.jar") || lower_name.ends_with("-api.jar")
+}
+
 /// Index of the installable version file (IMP-15): documentation and test
-/// artifacts are skipped, the primary file wins, otherwise the first usable
-/// `.jar` (plugins) or `.zip` (datapacks).
+/// artifacts are skipped, the primary regular artifact wins, and slim/API JARs
+/// are used only when no regular plugin JAR is available.
 pub fn choose_version_file(files: std.json.Value, kind: ContentKind) -> Option<u64> {
     let first: Option<u64> = .None
+    let first_variant: Option<u64> = .None
+    let primary_variant: Option<u64> = .None
+    if !files.is_array() { return .None }
     for i in 0..files.len() {
         let .Some(file) = files.at_view(i) else { continue }
+        if !file.is_object() { continue }
         let .Some(filename) = json_str(file, "filename") else { continue }
         if excluded_artifact(filename.clone()) { continue }
         let lower_name = lower(filename)
@@ -140,24 +163,42 @@ pub fn choose_version_file(files: std.json.Value, kind: ContentKind) -> Option<u
             .Datapack => lower_name.ends_with(".zip")
         }
         if !usable { continue }
+        let is_variant = kind == .Plugin && variant_artifact(filename.clone())
+        if is_variant {
+            if first_variant.is_none() { first_variant = .Some(i) }
+            if file.get_view("primary") is .Some(flag) && (flag.as_bool() ?? false) {
+                primary_variant = .Some(i)
+            }
+            continue
+        }
         if file.get_view("primary") is .Some(flag) {
             if flag.as_bool() ?? false { return .Some(i) }
         }
         if first.is_none() { first = .Some(i) }
     }
-    first
+    match first {
+        .Some(index) => .Some(index)
+        .None => match primary_variant {
+            .Some(index) => .Some(index)
+            .None => first_variant
+        }
+    }
 }
 
 /// True when the latest release is newer than the installed record (IMP-15).
-/// Publish dates are compared lexically as ISO-8601 UTC strings; when either
-/// side has no date the version numbers are compared instead.
+/// Valid publish dates are compared as UTC instants; malformed or missing dates
+/// fall back to version numbers. A lower version is never treated as an update.
 pub fn is_newer_release(installed_published: Option<str>, installed_version: Option<str>, latest_published: Option<str>, latest_version: str) -> bool {
-    match installed_published {
-        .Some(old_date) => match latest_published {
-            .Some(new_date) => new_date > old_date
-            .None => compare_versions(latest_version, installed_version ?? "") == Ordering.Greater
+    let old_version: str = installed_version ?? ""
+    if !old_version.trim().is_empty() && compare_versions(latest_version, old_version) == Ordering.Less {
+        return false
+    }
+    match (installed_published, latest_published) {
+        (.Some(old_date), .Some(new_date)) => match (published_at_micros(old_date), published_at_micros(new_date)) {
+            (.Some(old_stamp), .Some(new_stamp)) => new_stamp > old_stamp
+            _ => compare_versions(latest_version, old_version) == Ordering.Greater
         }
-        .None => compare_versions(latest_version, installed_version ?? "") == Ordering.Greater
+        _ => compare_versions(latest_version, old_version) == Ordering.Greater
     }
 }
 
@@ -302,6 +343,11 @@ pub fn candidate_is_update(
     installed_number: Option<str>,
 ) -> bool {
     if !candidate_id.is_empty() && candidate_id == installed_id { return false }
+    let installed_number_text: str = installed_number ?? ""
+    if !installed_number_text.trim().is_empty()
+        && compare_versions(candidate_number, installed_number_text) == Ordering.Less {
+        return false
+    }
     let candidate_stamp: str = candidate_date ?? ""
     let installed_stamp: str = installed_date ?? ""
     if !candidate_stamp.is_empty() && !installed_stamp.is_empty() {

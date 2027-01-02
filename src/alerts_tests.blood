@@ -1,0 +1,102 @@
+namespace bloodmc
+
+priv fn alert_test_item(
+    server_id: u64,
+    code: str,
+    severity: AlertSeverity,
+    timestamp_unix: i64,
+) -> Alert {
+    Alert {
+        server_id: server_id,
+        code: code.clone(),
+        severity: severity,
+        message: "message-$code",
+        timestamp_unix: timestamp_unix,
+        occurrence_count: 1,
+        dismissed: false,
+    }
+}
+
+priv fn alert_test_has(feed: AlertFeed, server_id: u64, code: str) -> bool {
+    for alert in feed.alerts {
+        if alert.server_id == server_id && alert.code == code { return true }
+    }
+    false
+}
+
+test "alert feed coalesces active server and code alerts" {
+    let feed = new_alert_feed()
+    feed = push_alert(feed, alert_test_item(1, "disk", .Warn, 10))
+    feed = push_alert(feed, alert_test_item(1, "disk", .Error, 20))
+    assert feed.alerts.len() == 1
+    assert feed.alerts[0].occurrence_count == 2
+    assert feed.alerts[0].timestamp_unix == 20
+    assert feed.alerts[0].severity == .Error
+    assert feed.alerts[0].message == "message-disk"
+
+    feed = push_alert(feed, alert_test_item(2, "disk", .Warn, 30))
+    feed = push_alert(feed, alert_test_item(1, "memory", .Info, 40))
+    assert feed.alerts.len() == 3
+}
+
+test "dismissed alerts stop deduplicating and do not count as unread" {
+    let feed = new_alert_feed()
+    feed = push_alert(feed, alert_test_item(7, "offline", .Critical, 100))
+    assert unread_count(feed.clone()) == 1
+
+    feed = dismiss_alert(feed, 7, "offline")
+    assert unread_count(feed.clone()) == 0
+    assert feed.alerts[0].dismissed
+
+    feed = push_alert(feed, alert_test_item(7, "offline", .Error, 200))
+    assert feed.alerts.len() == 2
+    assert unread_count(feed.clone()) == 1
+    assert feed.alerts[1].occurrence_count == 1
+}
+
+test "sorted alerts prioritize severity then newest timestamp" {
+    let feed = new_alert_feed()
+    feed = push_alert(feed, alert_test_item(1, "new-info", .Info, 90))
+    feed = push_alert(feed, alert_test_item(1, "old-error", .Error, 10))
+    feed = push_alert(feed, alert_test_item(1, "new-error", .Error, 20))
+    feed = push_alert(feed, alert_test_item(1, "critical", .Critical, 1))
+
+    let sorted = sorted_alerts(feed)
+    assert sorted[0].code == "critical"
+    assert sorted[1].code == "new-error"
+    assert sorted[2].code == "old-error"
+    assert sorted[3].code == "new-info"
+}
+
+test "full alert feed evicts oldest dismissed alert before active items" {
+    let feed = new_alert_feed()
+    for i in 0..ALERT_FEED_CAPACITY {
+        feed = push_alert(feed, alert_test_item(i, "alert-$i", .Critical, i.to_i64()))
+    }
+    feed = dismiss_alert(feed, 20, "alert-20")
+    feed = dismiss_alert(feed, 10, "alert-10")
+    feed = push_alert(feed, alert_test_item(200, "incoming", .Info, 200))
+
+    assert feed.alerts.len() == ALERT_FEED_CAPACITY
+    assert !alert_test_has(feed.clone(), 10, "alert-10")
+    assert alert_test_has(feed.clone(), 20, "alert-20")
+    assert alert_test_has(feed.clone(), 200, "incoming")
+}
+
+test "full alert feed evicts lowest severity then oldest timestamp" {
+    let feed = new_alert_feed()
+    for i in 0..ALERT_FEED_CAPACITY {
+        let severity: AlertSeverity = if i == 4 || i == 7 {
+            AlertSeverity.Info
+        } else {
+            AlertSeverity.Critical
+        }
+        let timestamp = if i == 4 { 40 } else if i == 7 { 70 } else { i.to_i64() }
+        feed = push_alert(feed, alert_test_item(i, "alert-$i", severity, timestamp))
+    }
+    feed = push_alert(feed, alert_test_item(200, "incoming", .Warn, 200))
+
+    assert feed.alerts.len() == ALERT_FEED_CAPACITY
+    assert !alert_test_has(feed.clone(), 4, "alert-4")
+    assert alert_test_has(feed.clone(), 7, "alert-7")
+}

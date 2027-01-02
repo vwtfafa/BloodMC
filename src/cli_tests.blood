@@ -1,0 +1,77 @@
+namespace bloodmc
+
+test "cli defaults to UI with empty options" {
+    let (command, options) = parse_cli_args([])?
+    assert command == .Ui
+    assert options.data_dir.is_none()
+    assert options.port.is_none()
+    assert options.host.is_none()
+    assert options.token_file.is_none()
+    assert !options.verbose
+    assert parse_cli_args(["ui"])?.0 == .Ui
+}
+
+test "cli parses commands and option values" {
+    let (command, options) = parse_cli_args([
+        "--data-dir", "C:\\Blood Data",
+        "--port", "8080",
+        "--host", "127.0.0.1",
+        "--token-file", "token.txt",
+        "--verbose",
+        "mcp-http",
+    ])?
+    assert command == .McpHttp
+    assert options.data_dir == .Some("C:\\Blood Data")
+    assert options.port == .Some(8080)
+    assert options.host == .Some("127.0.0.1")
+    assert options.token_file == .Some("token.txt")
+    assert options.verbose
+
+    let (equals_command, equals_options) =
+        parse_cli_args(["--data-dir=C:\\BloodMC", "mcp"])?
+    assert equals_command == .Mcp
+    assert equals_options.data_dir == .Some("C:\\BloodMC")
+}
+
+test "cli parses help version doctor and mcp commands" {
+    assert parse_cli_args(["doctor"])?.0 == .Doctor
+    assert parse_cli_args(["mcp"])?.0 == .Mcp
+    assert parse_cli_args(["help"])?.0 == .Help
+    assert parse_cli_args(["-h"])?.0 == .Help
+    assert parse_cli_args(["--help"])?.0 == .Help
+    assert parse_cli_args(["-v"])?.0 == .Version
+    assert parse_cli_args(["--version"])?.0 == .Version
+    assert cli_usage_text().contains("mcp-http")
+}
+
+test "cli rejects unknown commands and malformed options" {
+    let unknown_command = try {
+        let _ = parse_cli_args(["launch"])?
+        false
+    } catch { Fail { .. } => true }
+    assert unknown_command
+
+    let unknown_flag = try {
+        let _ = parse_cli_args(["--unknown"])?
+        false
+    } catch { Fail { .. } => true }
+    assert unknown_flag
+
+    let missing_value = try {
+        let _ = parse_cli_args(["--host"])?
+        false
+    } catch { Fail { .. } => true }
+    assert missing_value
+
+    let invalid_port = try {
+        let _ = parse_cli_args(["--port", "not-a-number"])?
+        false
+    } catch { Fail { .. } => true }
+    assert invalid_port
+
+    let out_of_range_port = try {
+        let _ = parse_cli_args(["--port", "65536"])?
+        false
+    } catch { Fail { .. } => true }
+    assert out_of_range_port
+}

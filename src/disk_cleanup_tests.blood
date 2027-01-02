@@ -1,0 +1,54 @@
+namespace bloodmc
+
+test "disk_cleanup classifies safe and regenerable paths" {
+    assert classify_cleanup_path("logs/2025-01-01.log.gz", true) == .Safe
+    assert classify_cleanup_path("logs/2025-01-01.log.gz", false) == .Protected
+    assert classify_cleanup_path("crash-reports/crash-1.txt", false) == .Safe
+    assert classify_cleanup_path(".bloodmc-tmp-download", false) == .Safe
+    assert classify_cleanup_path("cache/item.bin", false) == .Regenerable
+    assert classify_cleanup_path("libraries/example/library.jar", false) == .Regenerable
+    assert classify_cleanup_path("versions/1.21/server.jar", false) == .Regenerable
+}
+
+test "disk_cleanup protects server data and invalid paths" {
+    let protected = [
+        "world/region/r.0.0.mca",
+        "world_nether/level.dat",
+        "plugins/Example.jar",
+        "server.properties",
+        "eula.txt",
+        "ops.json",
+        "whitelist.json",
+        "banned-players.json",
+        "libraries/../world/level.dat",
+        "C:/server/world/level.dat",
+        "unrecognized/file.dat",
+    ]
+    for path in protected {
+        assert classify_cleanup_path(path, true) == .Protected
+    }
+}
+
+test "disk_cleanup estimates totals, reviews old zips and sorts without protected candidates" {
+    let files: Vec<CleanupFile> = []
+    files.push(CleanupFile { path: "versions/1.20/server.jar", size_bytes: 300, old: false })
+    files.push(CleanupFile { path: "world/region/r.0.0.mca", size_bytes: 900, old: true })
+    files.push(CleanupFile { path: "logs/old.log.gz", size_bytes: 100, old: true })
+    files.push(CleanupFile { path: "backups/old-backup.zip", size_bytes: 500, old: true })
+    files.push(CleanupFile { path: "crash-reports/crash.txt", size_bytes: 200, old: false })
+    files.push(CleanupFile { path: "backups/new-backup.zip", size_bytes: 700, old: false })
+
+    let summary = estimate_cleanup(files)
+    assert summary.safe_bytes == 300
+    assert summary.regenerable_bytes == 300
+    assert summary.review_bytes == 500
+    assert summary.protected_bytes == 0
+    assert summary.candidates.len() == 4
+    assert summary.candidates[0].path == "backups/old-backup.zip"
+    assert summary.candidates[1].path == "crash-reports/crash.txt"
+    assert summary.candidates[2].path == "logs/old.log.gz"
+    assert summary.candidates[3].path == "versions/1.20/server.jar"
+    for candidate in summary.candidates {
+        assert candidate.path != "world/region/r.0.0.mca"
+    }
+}

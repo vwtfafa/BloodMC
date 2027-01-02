@@ -44,6 +44,51 @@ test "IMP-20 properties parse get set preserve comments order and CRLF" {
     assert set_property("", "motd", "Fresh") == "motd=Fresh\n"
 }
 
+test "IMP-20 properties handle escaped separators duplicates and line endings" {
+    let text = "  # comment\r\nserver-port : 25565 \r\nmotd = Say \\= and \\\\ now\r\nbare-key\r\nwhite\t: trimmed\r\nserver-port=25566\r\n"
+    assert (get_property(text.clone(), "server-port") ?? "") == "25565"
+    assert (get_property(text.clone(), "motd") ?? "") == "Say = and \\ now"
+    assert (get_property(text.clone(), "bare-key") ?? "") == ""
+    assert (get_property(text.clone(), "white") ?? "") == "trimmed"
+
+    let updated = set_property(text.clone(), "server-port", "25567")
+    assert updated.contains("server-port=25567\r\n")
+    assert !updated.contains("server-port :")
+    assert !updated.contains("server-port=25566")
+    assert updated.starts_with("  # comment\r\n")
+
+    let with_backslash = set_property("motd=old\n", "motd", "literal \\ value")
+    assert (get_property(with_backslash.clone(), "motd") ?? "") == "literal \\ value"
+    let appended = set_property("", "motd", "literal \\ value")
+    assert (get_property(appended, "motd") ?? "") == "literal \\ value"
+    let leading = set_property("", "motd", "  padded")
+    assert (get_property(leading, "motd") ?? "") == "  padded"
+    let multiline = set_property("motd=old\n", "motd", "line1\nline2")
+    assert !multiline.contains("line1\nline2")
+    assert validate_properties_text(multiline).is_some()
+    assert (get_property("motd=\\ leading\\tvalue", "motd") ?? "") == " leading\tvalue"
+    assert validate_properties_text("motd=one\\ntwo").is_some()
+}
+
+test "template overrides update existing properties and preserve unrelated content" {
+    let .Some(template) = find_template("survival_small") else { assert false; return }
+    let original = "# keep this comment\r\nserver-port=25570\r\nmotd=My server\r\ncustom=value\r\n"
+    let .Some(updated) = apply_template_properties(original.clone(), template, 25580) else { assert false; return }
+    assert updated.starts_with("# keep this comment\r\n")
+    assert updated.contains("server-port=25580\r\n")
+    assert updated.contains("motd=My server\r\n")
+    assert updated.contains("custom=value\r\n")
+    assert (get_property(updated.clone(), "view-distance") ?? "") == "6"
+    assert (get_property(updated.clone(), "white-list") ?? "") == "true"
+    assert validate_properties_text(updated).is_none()
+}
+
+test "template overrides reject invalid templates without changing properties" {
+    let .Some(template) = find_template("survival_small") else { assert false; return }
+    template.property_overrides[1].value = "33"
+    assert apply_template_properties("# comment\nmotd=Keep\n".clone(), template, 25565).is_none()
+}
+
 test "IMP-20 property validation accepts good values and rejects bad ones" {
     assert validate_property("server-port", "25565").is_none()
     assert validate_property("server-port", "1").is_none()
@@ -60,9 +105,15 @@ test "IMP-20 property validation accepts good values and rejects bad ones" {
     assert validate_property("max-players", "0").is_none()
     assert validate_property("max-players", "-2").is_some()
     assert validate_property("view-distance", "10").is_none()
+    assert validate_property("view-distance", "2").is_none()
+    assert validate_property("view-distance", "1").is_some()
+    assert validate_property("view-distance", "33").is_some()
     assert validate_property("simulation-distance", "12").is_none()
+    assert validate_property("simulation-distance", "33").is_some()
     assert validate_property("spawn-protection", "16").is_none()
     assert validate_property("spawn-protection", "x").is_some()
+    assert validate_property("spawn-protection", "2147483648").is_some()
+    assert validate_property("max-players", "2147483648").is_some()
 
     assert validate_property("difficulty", "peaceful").is_none()
     assert validate_property("difficulty", "easy").is_none()
@@ -200,6 +251,29 @@ test "IMP-20 properties editor loads validates and saves state" {
 
     assert handle(mut s, Msg.ToggleProperties { directory: "G:/srv".clone() }).is_none()
     assert !s.properties_open
+}
+
+test "IMP-20 stale properties results do not clear the current server operation" {
+    let s = State {}
+    s.properties_directory = "G:/srv/new".clone()
+    s.properties_loading = true
+    apply(mut s, Done.PropertiesLoaded {
+        directory: "G:/srv/old".clone(),
+        text: "motd=Old\n".clone(),
+        exists: true,
+        error: "".clone(),
+    })
+    assert s.properties_loading
+    assert s.properties_text.is_empty()
+
+    s.properties_saving = true
+    apply(mut s, Done.PropertiesSaved {
+        directory: "G:/srv/old".clone(),
+        backup_path: "".clone(),
+        error: "disk full".clone(),
+    })
+    assert s.properties_saving
+    assert s.properties_error.is_empty()
 }
 
 test "IMP-20 saving server.properties keeps a backup and rejects invalid text" {

@@ -1,0 +1,164 @@
+namespace bloodmc
+
+@derive(Copy, Eq)
+pub enum CleanupSafety {
+    Safe
+    Regenerable
+    Review
+    Protected
+}
+
+/// A relative server path and whether its age qualifies it as old.
+pub struct CleanupFile {
+    pub path: str
+    pub size_bytes: u64
+    pub old: bool
+}
+
+pub struct CleanupCandidate {
+    pub path: str
+    pub size_bytes: u64
+    pub safety: CleanupSafety
+}
+
+/// Reclaimable bytes by tier. `protected_bytes` is always zero.
+pub struct CleanupSummary {
+    pub safe_bytes: u64
+    pub regenerable_bytes: u64
+    pub review_bytes: u64
+    pub protected_bytes: u64
+    pub candidates: Vec<CleanupCandidate>
+}
+
+priv fn invalid_cleanup_path(path: str) -> bool {
+    path.is_empty()
+        || path.starts_with("/")
+        || path.contains(":")
+        || path.contains("//")
+        || path == "."
+        || path == ".."
+        || path.starts_with("./")
+        || path.starts_with("../")
+        || path.contains("/./")
+        || path.contains("/../")
+        || path.ends_with("/.")
+        || path.ends_with("/..")
+}
+
+priv fn direct_child_of(path: str, directory: str) -> bool {
+    if !path.starts_with("$directory/") { return false }
+    !path["$directory/".len()..path.len()].contains("/")
+}
+
+/// Classifies a server-relative path. `old` must be determined by the caller.
+/// Unrecognized or invalid paths are protected by default.
+pub fn classify_cleanup_path(path: str, old: bool) -> CleanupSafety {
+    let normalized = lower(path.replace("\\", "/"))
+    if invalid_cleanup_path(normalized.clone()) { return .Protected }
+
+    let root = if normalized.contains("/") {
+        let end: u64 = 0
+        for i in 0..normalized.len() {
+            if normalized.byte(i) == '/' {
+                end = i
+                break
+            }
+        }
+        "${normalized[0..end]}"
+    } else {
+        normalized.clone()
+    }
+
+    if root.starts_with("world")
+        || normalized == "server.properties"
+        || normalized == "eula.txt"
+        || normalized == "ops.json"
+        || normalized == "whitelist.json"
+        || (root.starts_with("banned-") && root.ends_with(".json"))
+        || (direct_child_of(normalized.clone(), "plugins") && normalized.ends_with(".jar")) {
+        return .Protected
+    }
+
+    if normalized.starts_with(".bloodmc-tmp") && !normalized.contains("/") {
+        return .Safe
+    }
+    if direct_child_of(normalized.clone(), "crash-reports") && normalized.ends_with(".txt") {
+        return .Safe
+    }
+    if old && direct_child_of(normalized.clone(), "logs") && normalized.ends_with(".log.gz") {
+        return .Safe
+    }
+    if normalized == "cache" || normalized.starts_with("cache/")
+        || normalized == "libraries" || normalized.starts_with("libraries/")
+        || normalized == "versions" || normalized.starts_with("versions/") {
+        return .Regenerable
+    }
+    if old && normalized.ends_with(".zip") {
+        return .Review
+    }
+    .Protected
+}
+
+priv fn safety_order(safety: CleanupSafety) -> u8 {
+    match safety {
+        .Safe => 0,
+        .Regenerable => 1,
+        .Review => 2,
+        .Protected => 3,
+    }
+}
+
+priv fn compare_cleanup_candidates(a: CleanupCandidate, b: CleanupCandidate) -> Ordering {
+    if a.path < b.path { return Ordering.Less }
+    if a.path > b.path { return Ordering.Greater }
+    let a_safety = safety_order(a.safety)
+    let b_safety = safety_order(b.safety)
+    if a_safety < b_safety { return Ordering.Less }
+    if a_safety > b_safety { return Ordering.Greater }
+    if a.size_bytes < b.size_bytes { return Ordering.Less }
+    if a.size_bytes > b.size_bytes { return Ordering.Greater }
+    Ordering.Equal
+}
+
+/// Totals recognized candidates without accessing the filesystem or changing data.
+pub fn estimate_cleanup(files: Vec<CleanupFile>) -> CleanupSummary {
+    let summary = CleanupSummary {
+        safe_bytes: 0,
+        regenerable_bytes: 0,
+        review_bytes: 0,
+        protected_bytes: 0,
+        candidates: [],
+    }
+    for file in files {
+        let safety = classify_cleanup_path(file.path.clone(), file.old)
+        match safety {
+            .Safe => {
+                summary.safe_bytes += file.size_bytes
+                summary.candidates.push(CleanupCandidate {
+                    path: file.path.clone(),
+                    size_bytes: file.size_bytes,
+                    safety,
+                })
+            },
+            .Regenerable => {
+                summary.regenerable_bytes += file.size_bytes
+                summary.candidates.push(CleanupCandidate {
+                    path: file.path.clone(),
+                    size_bytes: file.size_bytes,
+                    safety,
+                })
+            },
+            .Review => {
+                summary.review_bytes += file.size_bytes
+                summary.candidates.push(CleanupCandidate {
+                    path: file.path.clone(),
+                    size_bytes: file.size_bytes,
+                    safety,
+                })
+            },
+            .Protected => {},
+        }
+    }
+    summary.candidates.sort_by { a, b => compare_cleanup_candidates(a, b) }
+    summary
+}
