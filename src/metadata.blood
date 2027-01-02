@@ -34,6 +34,12 @@ pub fn jar_metadata_within_cap(size: u64, cap: u64) -> bool {
     size <= cap
 }
 
+/// True when a declared metadata-entry size can be decoded under the metadata
+/// entry cap. This rejects oversized entries before allocation/decompression.
+pub fn metadata_entry_within_cap(size: u64) -> bool {
+    size <= MAX_METADATA_ENTRY_BYTES
+}
+
 /// Safe ZIP parser bounds for a metadata-only read of a JAR capped at
 /// `max_archive_bytes`. Entry metadata limits are deliberately looser here;
 /// individual metadata entries are decoded with [[metadata_entry_zip_options]].
@@ -44,6 +50,7 @@ pub fn metadata_archive_zip_options(max_archive_bytes: u64) -> zip.Options {
         max_entry_bytes: max_archive_bytes,
         max_inflated_bytes: max_archive_bytes * 4,
         max_inflate_bytes: max_archive_bytes,
+        validate_paths: true,
     }
 }
 
@@ -57,6 +64,7 @@ pub fn metadata_entry_zip_options(max_archive_bytes: u64) -> zip.Options {
         max_entry_bytes: MAX_METADATA_ENTRY_BYTES,
         max_inflated_bytes: MAX_METADATA_ENTRY_BYTES,
         max_inflate_bytes: MAX_METADATA_ENTRY_BYTES,
+        validate_paths: true,
     }
 }
 
@@ -264,10 +272,18 @@ priv fn detect_jar_contents(path: str, name: str) -> JarInfo needs { std.sys.Fs 
         zip.Archive.from_bytes_with(data.view_of(), metadata_archive_zip_options(MAX_SERVER_JAR_METADATA_BYTES))?
     } catch { _e => return named }
     let manifest: str = ""
-    try {
-        let raw = zip.Archive.bytes(archive, "META-INF/MANIFEST.MF", metadata_entry_zip_options(MAX_SERVER_JAR_METADATA_BYTES))?
-        manifest = std.text.from_utf8_lossy(raw.view_of())
-    } catch { _e => {} }
+    match archive.find("META-INF/MANIFEST.MF") {
+        .Some(index) => {
+            let entries = archive.entries()
+            if metadata_entry_within_cap(entries[index].uncompressed_size) {
+                try {
+                    let raw = zip.Archive.bytes(archive, "META-INF/MANIFEST.MF", metadata_entry_zip_options(MAX_SERVER_JAR_METADATA_BYTES))?
+                    manifest = std.text.from_utf8_lossy(raw.view_of())
+                } catch { _e => {} }
+            }
+        }
+        .None => {}
+    }
     let folded = lower(manifest)
     let server_type: str = if folded.contains("implementation-title: purpur") || folded.contains("name: purpur") { "Purpur" }
         else if folded.contains("implementation-title: paper") || folded.contains("name: paper")

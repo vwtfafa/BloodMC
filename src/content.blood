@@ -281,13 +281,20 @@ priv fn zip_text(path: str, names: [str], max_bytes: u64) -> Option<str> needs {
     } catch { _e => return .None }
     let entry_opts = metadata_entry_zip_options(max_bytes)
     for name in names {
-        if archive.find(name).is_none() { continue }
+        let .Some(index) = archive.find(name) else { continue }
+        let entries = archive.entries()
+        if !metadata_entry_within_cap(entries[index].uncompressed_size) { continue }
         try {
             let raw = zip.Archive.bytes(archive, name, entry_opts)?
             return .Some(std.text.from_utf8_lossy(raw.view_of()))
-        } catch { _e => return .None }
+        } catch { _e => continue }
     }
     .None
+}
+
+priv fn read_bounded_text(path: str, max_bytes: u64) -> Option<str> needs { std.sys.Fs } {
+    let data = try { std.sys.Fs.read_regular_bounded(path, max_bytes)? } catch { _e => return .None }
+    .Some(std.text.from_utf8_lossy(data.view_of()))
 }
 
 priv fn yaml_field(content: str, key: str) -> Option<str> {
@@ -319,7 +326,7 @@ priv fn read_plugin_metadata(path: str) -> (Option<str>, Option<str>) needs { st
 /// Description and pack format from `pack.mcmeta`.
 priv fn read_datapack_metadata(path: str) -> (Option<str>, Option<u64>) needs { std.sys.Fs } {
     let none = (Option<str>.None, Option<u64>.None)
-    let found: Option<str> = if is_dir(path) { read_optional(std.path.join(path, "pack.mcmeta")) } else { zip_text(path, ["pack.mcmeta"], MAX_CONTENT_JAR_METADATA_BYTES) }
+    let found: Option<str> = if is_dir(path) { read_bounded_text(std.path.join(path, "pack.mcmeta"), MAX_METADATA_ENTRY_BYTES) } else { zip_text(path, ["pack.mcmeta"], MAX_CONTENT_JAR_METADATA_BYTES) }
     let .Some(text) = found else { return none }
     let value = try { parse_json(text, "pack.mcmeta")? } catch { _e => return none }
     let .Some(pack) = value.get_view("pack") else { return none }
