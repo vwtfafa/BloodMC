@@ -1,0 +1,52 @@
+namespace bloodmc
+
+test "mc_commands catalog contains syntax descriptions and safety tiers" {
+    let commands = mc_command_catalog()
+    assert commands.len() == 22
+    assert commands[0].name == "help"
+    assert commands[0].syntax == "help [command]"
+    assert commands[0].safety == .Safe
+
+    let found_save_off = false
+    let found_restart = false
+    for command in commands {
+        assert !command.name.is_empty()
+        assert !command.syntax.is_empty()
+        assert !command.description.is_empty()
+        if command.name == "save-off" {
+            found_save_off = true
+            assert command.safety == .Caution
+        }
+        if command.name == "restart" {
+            found_restart = true
+            assert command.safety == .Destructive
+        }
+    }
+    assert found_save_off
+    assert found_restart
+}
+
+test "mc_commands suggestions ignore case and a leading slash" {
+    let all = suggest_mc_commands("")
+    assert all.len() == 22
+
+    let slash_prefix = suggest_mc_commands("/SP")
+    assert slash_prefix.len() == 1
+    assert slash_prefix[0].name == "spark"
+
+    let partial = suggest_mc_commands("  /WHI")
+    assert partial.len() == 1
+    assert partial[0].name == "whitelist"
+    assert suggest_mc_commands("unknown").is_empty()
+}
+
+test "mc_commands safety parses command lines and treats unknown commands conservatively" {
+    assert classify_command_safety("help") == .Safe
+    assert classify_command_safety("/LiSt") == .Safe
+    assert classify_command_safety("  /save-off  ") == .Caution
+    assert classify_command_safety("gamerule doDaylightCycle false") == .Caution
+    assert classify_command_safety("/STOP") == .Destructive
+    assert classify_command_safety("restart now") == .Destructive
+    assert classify_command_safety("unknown-command") == .Caution
+    assert classify_command_safety("") == .Caution
+}

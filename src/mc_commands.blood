@@ -1,0 +1,76 @@
+namespace bloodmc
+
+@derive(Copy, Eq)
+pub enum CommandSafety {
+    Safe
+    Caution
+    Destructive
+}
+
+pub struct McCommand {
+    pub name: str
+    pub syntax: str
+    pub description: str
+    pub safety: CommandSafety
+}
+
+/// Curated Paper and Vanilla console commands for command help and completion.
+pub fn mc_command_catalog() -> Vec<McCommand> {
+    [
+        McCommand { name: "help", syntax: "help [command]", description: "Shows available commands or help for one command.", safety: .Safe },
+        McCommand { name: "list", syntax: "list [uuids]", description: "Lists online players.", safety: .Safe },
+        McCommand { name: "say", syntax: "say <message>", description: "Sends a message to all players.", safety: .Safe },
+        McCommand { name: "save-all", syntax: "save-all [flush]", description: "Saves player data and world chunks.", safety: .Caution },
+        McCommand { name: "save-off", syntax: "save-off", description: "Disables automatic world saving.", safety: .Caution },
+        McCommand { name: "save-on", syntax: "save-on", description: "Enables automatic world saving.", safety: .Caution },
+        McCommand { name: "stop", syntax: "stop", description: "Saves data and stops the server.", safety: .Destructive },
+        McCommand { name: "restart", syntax: "restart", description: "Restarts the server using the configured restart script.", safety: .Destructive },
+        McCommand { name: "whitelist", syntax: "whitelist <on|off|list|add|remove|reload> [player]", description: "Manages the player whitelist.", safety: .Caution },
+        McCommand { name: "op", syntax: "op <player>", description: "Grants operator privileges to a player.", safety: .Caution },
+        McCommand { name: "deop", syntax: "deop <player>", description: "Revokes operator privileges from a player.", safety: .Caution },
+        McCommand { name: "ban", syntax: "ban <player> [reason]", description: "Bans a player from the server.", safety: .Caution },
+        McCommand { name: "pardon", syntax: "pardon <player>", description: "Removes a player from the ban list.", safety: .Caution },
+        McCommand { name: "kick", syntax: "kick <player> [reason]", description: "Disconnects a player from the server.", safety: .Caution },
+        McCommand { name: "tps", syntax: "tps", description: "Shows server tick rates (Paper).", safety: .Safe },
+        McCommand { name: "spark", syntax: "spark [subcommand]", description: "Runs a spark profiler or performance command when installed.", safety: .Caution },
+        McCommand { name: "plugins", syntax: "plugins", description: "Lists installed plugins.", safety: .Safe },
+        McCommand { name: "version", syntax: "version [plugin]", description: "Shows server or plugin version information.", safety: .Safe },
+        McCommand { name: "gamerule", syntax: "gamerule <rule> [value]", description: "Queries or changes a world game rule.", safety: .Caution },
+        McCommand { name: "time", syntax: "time <set|add|query> <value>", description: "Queries or changes the world time.", safety: .Caution },
+        McCommand { name: "weather", syntax: "weather <clear|rain|thunder> [duration]", description: "Changes the weather in the world.", safety: .Caution },
+        McCommand { name: "difficulty", syntax: "difficulty <peaceful|easy|normal|hard>", description: "Changes the world difficulty.", safety: .Caution },
+    ].to_vec()
+}
+
+/// Returns catalog entries whose command names begin with the given prefix.
+/// Matching is ASCII case-insensitive and accepts the usual leading `/`.
+pub fn suggest_mc_commands(prefix: str) -> Vec<McCommand> {
+    let query = lower(prefix.trim())
+    let normalized = if query.starts_with("/") { query[1..query.len()].clone() } else { query }
+    let matches: Vec<McCommand> = []
+    for command in mc_command_catalog() {
+        if command.name.starts_with(normalized.clone()) {
+            matches.push(command.clone())
+        }
+    }
+    matches
+}
+
+/// Classifies the first command in a console line; unlisted commands default
+/// to Caution so unsupported commands are never treated as harmless.
+pub fn classify_command_safety(line: str) -> CommandSafety {
+    let trimmed = line.trim()
+    let without_slash = if trimmed.starts_with("/") { trimmed[1..trimmed.len()].clone() } else { trimmed }
+    let command_end: u64 = 0
+    while command_end < without_slash.len() {
+        let byte = without_slash.byte(command_end)
+        if byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n' { break }
+        command_end += 1
+    }
+    if command_end == 0 { return .Caution }
+    let name = lower("${without_slash[0..command_end]}")
+    for command in mc_command_catalog() {
+        if command.name == name { return command.safety }
+    }
+    .Caution
+}
