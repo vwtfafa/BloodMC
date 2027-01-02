@@ -126,6 +126,7 @@ test "IMP-25 quick actions select the server and open the destination page" {
         .Some(.ConsolePoll { directory, .. }) => directory == "G:/Minecraft/Survival",
         _ => false,
     }
+
     assert console_ok
     assert console_state.page == .Console
     assert console_state.console_directory == "G:/Minecraft/Survival"
@@ -222,4 +223,28 @@ test "IMP-25 servers list and detail tabs render with search and empty results" 
     s.server_tab = .Players
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert s.page == .Servers
+}
+
+test "Play starts the chosen server and makes it the active hub selection" {
+    let s = server_detail_state()
+    let job = handle(mut s, Msg.PlayServer { directory: "G:/Minecraft/Creative" })
+    match job {
+        .Some(.StartServer { directory }) => assert directory == "G:/Minecraft/Creative",
+        _ => assert false,
+    }
+    assert s.page == .Console
+    assert s.selected_server == .Some("G:/Minecraft/Creative")
+    assert s.console_directory == "G:/Minecraft/Creative"
+    assert s.console_busy
+
+    let busy = handle(mut s, Msg.PlayServer { directory: "G:/Minecraft/Survival" })
+    assert busy.is_none()
+    assert s.selected_server == .Some("G:/Minecraft/Creative")
+    assert s.console_message.contains("current server action")
+
+    let missing_state = server_detail_state()
+    let missing = handle(mut missing_state, Msg.PlayServer { directory: "G:/Minecraft/Missing" })
+    assert missing.is_none()
+    assert missing_state.selected_server.is_none()
+    assert missing_state.paper_message.contains("no longer exists")
 }

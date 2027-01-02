@@ -207,16 +207,20 @@ priv fn populated_test_state() -> State {
         id: "spark",
         slug: "spark",
         title: "spark",
+        author: "lucko",
         description: "Performance profiler for Minecraft servers.",
         downloads: 18_500_000,
+        icon_url: .None,
         kind: .Plugin,
     })
     s.results.push(ModrinthProject {
         id: "bluemap",
         slug: "bluemap",
         title: "BlueMap",
+        author: "BlueMap",
         description: "A 3D map of your Minecraft world.",
         downloads: 4_200_000,
+        icon_url: .Some("https://cdn.modrinth.com/data/bluemap/icon.png"),
         kind: .Plugin,
     })
     let required_dependencies: Vec<DependencyPreview> = []
@@ -286,6 +290,13 @@ priv fn render_populated_pages(width: f32) {
         assert page_title(s.page) == titles[i]
         assert s.servers.len() == 2
     }
+    s.page = Page.Content
+    s.content_tab = .Installed
+    window.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert s.installed.len() == 2
+    s.content_tab = .Discover
+    window.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert s.results.len() == 2
     s.palette_open = true
     s.page = Page.Home
     window.step_with(s, mut shell, ui.OutlineText {}, draw)

@@ -7,9 +7,16 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
     let item = item_style(mut v)
     let inset = inset_style(mut v)
 
-    v.col("server-card", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+    v.row("content-tabs", ui.Box { gap: 6.0 }) { mut v =>
+        let installed_style = if s.content_tab == .Installed { chip_selected(mut v) } else { chip_idle(mut v) }
+        v.button_styled("installed-tab", "Installed", installed_style, Msg.ContentTab { tab: .Installed })
+        let discover_style = if s.content_tab == .Discover { chip_selected(mut v) } else { chip_idle(mut v) }
+        v.button_styled("discover-tab", "Discover", discover_style, Msg.ContentTab { tab: .Discover })
+    }
+
+    v.col("server-card", ui.Box { style: panel, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
         v.col("head", ui.Box { gap: 4.0 }) { mut v =>
-            label_semi(mut v, "title", "Target server", C_TEXT, 17.0)
+            label_semi(mut v, "title", "Target server", C_TEXT, 16.0)
             label(
                 mut v,
                 "intro",
@@ -55,16 +62,16 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
                 )
             }
             v.row("inventory-actions", ui.Box { gap: 8.0 }) { mut v =>
-                let scan_style = btn_secondary(mut v)
+                let scan_style = btn_subtle(mut v)
                 v.button_styled(
                     "scan",
                     if s.content_loading { "Working..." } else { "Scan installed content" },
                     scan_style,
                     Msg.Scan,
                 )
-                let check_style = btn_secondary(mut v)
+                let check_style = btn_subtle(mut v)
                 v.button_styled("check", "Check for updates", check_style, Msg.CheckUpdates)
-                let update_style = btn_primary(mut v)
+                let update_style = btn_install(mut v)
                 v.button_styled(
                     "update-selected",
                     "Update selected (${s.selected_ids.len()})",
@@ -163,7 +170,8 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
         }
     }
 
-    v.col("installed-card", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+    if s.content_tab == .Installed {
+    v.col("installed-card", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
         v.row("head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
             label_semi(mut v, "title", "Installed on this server", C_TEXT, 17.0)
             badge(mut v, "count", "${s.installed.len()}", C_MUTED, C_CARD_HEAD, C_BORDER)
@@ -228,8 +236,10 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
+    }
 
-    v.col("discover-card", ui.Box { style: panel, gap: 14.0, pad: ui.Insets.all(20.0) }) { mut v =>
+    if s.content_tab == .Discover {
+    v.col("discover-card", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
         v.col("head", ui.Box { gap: 4.0 }) { mut v =>
             label_semi(mut v, "title", "Discover on Modrinth", C_TEXT, 17.0)
             label(
@@ -246,18 +256,37 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
             let pack_style = if s.kind == .Datapack { chip_selected(mut v) } else { chip_idle(mut v) }
             v.button_styled("datapacks", "Datapacks", pack_style, Msg.Kind { kind: .Datapack })
         }
-        v.row("search-row", ui.Box { gap: 10.0, align: .End }) { mut v =>
-            v.col("query", ui.Box { gap: 6.0 }) { mut v =>
-                eyebrow(mut v, "label", "MODRINTH SEARCH")
-                input(mut v, "input", "Search Modrinth…", s.query, { move value => Msg.Query { value } })
-            }
+        v.row("search-row", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            input(mut v, "input", "Search projects…", s.query, { move value => Msg.Query { value } })
             let search_style = btn_primary(mut v)
             v.button_styled(
                 "search",
-                if s.content_loading { "Searching..." } else { "Search Modrinth" },
+                if s.content_loading { "Searching..." } else { "Search" },
                 search_style,
                 Msg.Search,
             )
+        }
+        v.row("filters", ui.Box { gap: 10.0 }) { mut v =>
+            v.col("version-filter", ui.Box { gap: 5.0 }) { mut v =>
+                eyebrow(mut v, "label", "MINECRAFT VERSION")
+                input(
+                    mut v,
+                    "input",
+                    "Any version",
+                    s.content_version_filter,
+                    { move value => Msg.ContentVersionFilter { value } },
+                )
+            }
+            v.col("category-filter", ui.Box { gap: 5.0 }) { mut v =>
+                eyebrow(mut v, "label", "CATEGORY")
+                input(
+                    mut v,
+                    "input",
+                    "Modrinth category",
+                    s.content_category_filter,
+                    { move value => Msg.ContentCategoryFilter { value } },
+                )
+            }
         }
         if s.kind == .Datapack {
             v.col("world", ui.Box { gap: 6.0 }) { mut v =>
@@ -325,7 +354,7 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
             }
         }
         if s.results.is_empty() {
-            v.col("no-results", ui.Box { style: inset, gap: 4.0, pad: ui.Insets.all(16.0) }) { mut v =>
+            v.col("no-results", ui.Box { style: inset, gap: 4.0, pad: ui.Insets.all(14.0) }) { mut v =>
                 label_semi(mut v, "title", "Nothing to show yet", C_TEXT, 13.5)
                 label(
                     mut v,
@@ -342,29 +371,48 @@ priv fn content_page(s: State, mut v: ui.View<Msg>) {
         }
         v.col("results", ui.Box { gap: 8.0 }) { mut v =>
             for i in 0..s.results.len() {
-                v.col_ix(i, ui.Box { style: item, gap: 6.0, pad: ui.Insets.all(14.0) }) { mut v =>
-                    v.row("top", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
-                        label_med(mut v, "title", s.results[i].title, C_TEXT, 14.0)
+                v.row_ix(i, ui.Box { style: item, align: .Center, gap: 14.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    let project = s.results[i].clone()
+                    let icon = v.style(ui.Style {
+                        bg: .Some(rgb(C_INSET)),
+                        border: .Some(rgb(C_BORDER)),
+                        border_w: 1.0,
+                        radius: 12.0,
+                    })
+                    v.col("icon", ui.Box { style: icon, w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center }) { mut v =>
+                        let initial: str = truncate_utf8(project.title, 1)
+                        label_semi(mut v, "initial", if initial.is_empty() { "?" } else { initial }, C_ACCENT_TEXT, 20.0)
+                    }
+                    v.col("details", ui.Box { gap: 3.0 }) { mut v =>
+                        label_med(mut v, "title", project.title, C_TEXT, 15.0)
                         label(
                             mut v,
-                            "meta",
-                            "${s.results[i].downloads} downloads · ${s.results[i].slug}",
+                            "author",
+                            if project.author.is_empty() { project.slug } else { "by ${project.author}" },
                             C_MUTED,
-                            12.0,
+                            12.5,
+                        )
+                        label(
+                            mut v,
+                            "description",
+                            truncate_utf8(project.description, 96),
+                            C_TEXT_SOFT,
+                            13.0,
                         )
                     }
-                    para(mut v, "description", s.results[i].description, C_MUTED, 12.5, 100)
-                    v.row("action", ui.Box { justify: .End }) { mut v =>
-                        let go = btn_primary(mut v)
+                    v.col("actions", ui.Box { w: .Hug, align: .End, gap: 7.0 }) { mut v =>
+                        label(mut v, "downloads", "${project.downloads} downloads", C_MUTED, 12.0)
+                        let go = btn_install(mut v)
                         v.button_styled(
                             "install",
-                            "Install & verify",
+                            "Install",
                             go,
-                            Msg.Install { project_id: s.results[i].id.clone(), kind: s.results[i].kind },
+                            Msg.Install { project_id: project.id, kind: project.kind },
                         )
                     }
                 }
             }
         }
+    }
     }
 }

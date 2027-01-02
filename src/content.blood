@@ -22,8 +22,10 @@ pub struct ModrinthProject {
     pub id: str
     pub slug: str
     pub title: str
+    pub author: str
     pub description: str
     pub downloads: u64
+    pub icon_url: Option<str>
     pub kind: ContentKind
 }
 

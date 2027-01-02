@@ -534,8 +534,8 @@ pub fn run_job(
         .Scan { directory } => try {
             .Scanned { directory: directory.clone(), items: inventory(directory)?, error: "" }
         } catch { Fail { msg } => .Scanned { directory: directory.clone(), items: [], error: msg } }
-        .Search { query, kind } => try {
-            .Searched { projects: search_modrinth(query, kind)?, error: "" }
+        .Search { query, kind, mc_version, category } => try {
+            .Searched { projects: search_modrinth_filtered(query, kind, mc_version, category)?, error: "" }
         } catch { Fail { msg } => .Searched { projects: [], error: msg } }
         .PreviewContent { directory, project_id, kind, world } => try {
             let metadata = server_target(directory, "Rename the server JAR to include its version or identify it before installing.", dir)?

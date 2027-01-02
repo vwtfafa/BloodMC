@@ -21,6 +21,9 @@ priv fn reset_download_progress(mut s: State) {
 priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
     match move msg {
         .Query { value } => s.query = value
+        .ContentVersionFilter { value } => s.content_version_filter = value
+        .ContentCategoryFilter { value } => s.content_category_filter = value
+        .ContentTab { tab } => s.content_tab = tab
         .World { value } => s.world = value
         .ToggleWorldMenu => s.world_menu_open = !s.world_menu_open
         .PickWorld { world } => {
@@ -133,7 +136,12 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
             if s.content_loading { return .None }
             s.content_loading = true
             s.content_message = "Searching Modrinth for ${kind_name(s.kind)} projects..."
-            return .Some(.Search { query: s.query.trim().clone(), kind: s.kind })
+            return .Some(.Search {
+                query: s.query.trim().clone(),
+                kind: s.kind,
+                mc_version: s.content_version_filter.trim().clone(),
+                category: s.content_category_filter.trim().clone(),
+            })
         }
         .Install { project_id, kind } => {
             if s.content_loading { return .None }

@@ -68,6 +68,12 @@ pub enum ServerDestination {
 }
 
 @derive(Copy, Eq)
+pub enum ContentTab {
+    Installed
+    Discover
+}
+
+@derive(Copy, Eq)
 pub enum LogSource {
     BloodMc
     Paper
@@ -98,7 +104,7 @@ pub enum Job {
     UpdatePaper { directory: str, version: str, build: u64, jar: str },
     AcceptEula { directory: str },
     Scan { directory: str },
-    Search { query: str, kind: ContentKind },
+    Search { query: str, kind: ContentKind, mc_version: str, category: str },
     ListWorlds { directory: str },
     OpenConsoleFolder { directory: str, logs: bool },
     PreviewContent { directory: str, project_id: str, kind: ContentKind, world: str },
@@ -201,10 +207,14 @@ pub enum Msg {
     ServersQuery { value: str },
     OpenServerDetail { directory: str },
     CloseServerDetail,
+    PlayServer { directory: str },
     ServerTab { tab: ServerTab },
     ToggleServerSetup,
     OpenServerPage { directory: str, destination: ServerDestination },
     Query { value: str },
+    ContentVersionFilter { value: str },
+    ContentCategoryFilter { value: str },
+    ContentTab { tab: ContentTab },
     World { value: str },
     ToggleWorldMenu,
     PickWorld { world: str },
@@ -382,6 +392,9 @@ pub struct State {
     pub hints: Vec<ServerHint> = []
     pub update_confirmed_stopped: bool = false
     pub query: str = ""
+    pub content_version_filter: str = ""
+    pub content_category_filter: str = ""
+    pub content_tab: ContentTab = ContentTab.Discover
     pub world: str = "world"
     pub content_worlds: Vec<str> = []
     pub content_level_name: str = ""
