@@ -1,0 +1,151 @@
+namespace bloodmc
+
+@derive(Copy, Eq)
+pub struct CronExpression {
+    pub minute: u64
+    pub hour: u64
+    pub day_of_month: u64
+    pub month: u64
+    pub day_of_week: u64
+}
+
+priv fn cron_parse_number(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte < '0' || byte > '9' { return .None }
+    }
+    try { Option<u64>.Some(std.num.parse_u64(text)?) } catch { _e => .None }
+}
+
+priv fn cron_add_value(mask: u64, value: u64, day_of_week: bool) -> u64 {
+    let normalized = if day_of_week && value == 7 { 0 } else { value }
+    mask | (1u64 << normalized)
+}
+
+priv fn cron_parse_field(text: str, minimum: u64, maximum: u64, day_of_week: bool) -> Option<u64> {
+    let mask: u64 = 0
+    for part in text.split(",") {
+        if part.is_empty() { return .None }
+
+        let slash_parts = part.split("/")
+        if slash_parts.len() > 2 { return .None }
+        let has_step = slash_parts.len() == 2
+        let step = if has_step {
+            match cron_parse_number(slash_parts[1]) {
+                .Some(value) if value > 0 => value,
+                _ => return .None,
+            }
+        } else {
+            1
+        }
+
+        let range_text = slash_parts[0]
+        let range_parts = range_text.split("-")
+        let start: u64 = 0
+        let end: u64 = 0
+        if range_text == "*" {
+            start = minimum
+            end = maximum
+        } else if range_parts.len() == 2 {
+            start = match cron_parse_number(range_parts[0]) {
+                .Some(value) => value,
+                .None => return .None,
+            }
+            end = match cron_parse_number(range_parts[1]) {
+                .Some(value) => value,
+                .None => return .None,
+            }
+            if start > end { return .None }
+        } else if range_parts.len() == 1 {
+            start = match cron_parse_number(range_text) {
+                .Some(value) => value,
+                .None => return .None,
+            }
+            end = if has_step { maximum } else { start }
+        } else {
+            return .None
+        }
+
+        if start < minimum || end > maximum { return .None }
+        let value: u64 = start
+        while value <= end {
+            mask = cron_add_value(mask, value, day_of_week)
+            if end - value < step { break }
+            value += step
+        }
+    }
+    .Some(mask)
+}
+
+/// Parses exactly five cron fields: minute, hour, day of month, month, day of week.
+/// Invalid syntax or values return None. Sunday may be written as 0 or 7.
+pub fn parse_cron(expression: str) -> Option<CronExpression> {
+    let normalized = expression.trim().replace("\t", " ").replace("\r", " ").replace("\n", " ")
+    if normalized.is_empty() { return .None }
+
+    let fields: Vec<str> = []
+    for field in normalized.split(" ") {
+        if !field.is_empty() { fields.push(field.clone()) }
+    }
+    if fields.len() != 5 { return .None }
+
+    let minute = cron_parse_field(fields[0], 0, 59, false)?
+    let hour = cron_parse_field(fields[1], 0, 23, false)?
+    let day_of_month = cron_parse_field(fields[2], 1, 31, false)?
+    let month = cron_parse_field(fields[3], 1, 12, false)?
+    let day_of_week = cron_parse_field(fields[4], 0, 7, true)?
+    .Some(CronExpression { minute, hour, day_of_month, month, day_of_week })
+}
+
+/// Returns whether all five supplied calendar fields match the expression.
+/// Sunday is accepted as either 0 or 7; out-of-range calendar values never match.
+pub fn cron_matches(
+    expression: CronExpression,
+    minute: u64,
+    hour: u64,
+    day_of_month: u64,
+    month: u64,
+    day_of_week: u64,
+) -> bool {
+    if minute > 59 || hour > 23 || day_of_month < 1 || day_of_month > 31
+        || month < 1 || month > 12 || day_of_week > 7 {
+        return false
+    }
+    let normalized_dow = if day_of_week == 7 { 0 } else { day_of_week }
+    (expression.minute & (1u64 << minute)) != 0
+        && (expression.hour & (1u64 << hour)) != 0
+        && (expression.day_of_month & (1u64 << day_of_month)) != 0
+        && (expression.month & (1u64 << month)) != 0
+        && (expression.day_of_week & (1u64 << normalized_dow)) != 0
+}
+
+priv fn cron_field_values(mask: u64, minimum: u64, maximum: u64) -> str {
+    let values = ""
+    for value in minimum..(maximum + 1) {
+        if (mask & (1u64 << value)) == 0 { continue }
+        if !values.is_empty() { values = "${values}, " }
+        values = "${values}${value}"
+    }
+    values
+}
+
+priv fn cron_describe_field(
+    mask: u64,
+    minimum: u64,
+    maximum: u64,
+    label: str,
+    all_label: str,
+) -> str {
+    let full_mask: u64 = 0
+    for value in minimum..(maximum + 1) {
+        full_mask = full_mask | (1u64 << value)
+    }
+    if mask == full_mask { return all_label.clone() }
+    "${label} ${cron_field_values(mask, minimum, maximum)}"
+}
+
+/// Produces a readable summary of the selected values in each cron field.
+pub fn cron_description(expression: CronExpression) -> str {
+    "${cron_describe_field(expression.minute, 0, 59, "minute", "every minute")}; ${cron_describe_field(expression.hour, 0, 23, "hour", "every hour")}; ${cron_describe_field(expression.day_of_month, 1, 31, "day of month", "every day")}; ${cron_describe_field(expression.month, 1, 12, "month", "every month")}; ${cron_describe_field(expression.day_of_week, 0, 6, "day of week", "every day of the week")}"
+}
