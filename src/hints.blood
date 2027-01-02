@@ -14,6 +14,40 @@ pub struct ServerHint {
     pub detail: str
 }
 
+/// Suggests reviewing cleanup candidates when the estimate exceeds 1 GiB.
+pub fn disk_cleanup_hints(summary: CleanupSummary) -> Vec<ServerHint> {
+    let threshold: u64 = 1_073_741_824
+    let cap = threshold + 1
+    let reclaimable: u64 = 0
+
+    if summary.safe_bytes >= cap {
+        reclaimable = cap
+    } else {
+        reclaimable += summary.safe_bytes
+    }
+    if summary.regenerable_bytes >= cap - reclaimable {
+        reclaimable = cap
+    } else {
+        reclaimable += summary.regenerable_bytes
+    }
+    if summary.review_bytes >= cap - reclaimable {
+        reclaimable = cap
+    } else {
+        reclaimable += summary.review_bytes
+    }
+
+    let hints: Vec<ServerHint> = []
+    if reclaimable > threshold {
+        hints.push(ServerHint {
+            id: "disk-cleanup-reclaimable-space"
+            severity: .Warning
+            title: "Review significant disk cleanup opportunities"
+            detail: "The cleanup estimate includes ${format_mb(summary.safe_bytes)} safe, ${format_mb(summary.regenerable_bytes)} regenerable, and ${format_mb(summary.review_bytes)} review-only data. Review the cleanup candidates and remove only files you intend to discard; protected server data is excluded."
+        })
+    }
+    hints
+}
+
 priv fn hint_boolean(text: str) -> Option<bool> {
     let value = lower(text.trim())
     if value == "true" || value == "yes" || value == "on" || value == "1" {

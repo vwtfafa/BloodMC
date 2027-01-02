@@ -161,3 +161,41 @@ test "IMP-29 JVM memory mismatches use the strongest severity" {
     let valid = analyze_server_hints("xms=1G\nxmx=4G\n", [], true)
     assert valid.len() == 0
 }
+
+test "IMP-30 disk cleanup hint requires more than 1 GiB reclaimable" {
+    let below = CleanupSummary {
+        safe_bytes: 1_073_741_823,
+        regenerable_bytes: 0,
+        review_bytes: 0,
+        protected_bytes: 9_000_000_000,
+        candidates: [],
+    }
+    assert disk_cleanup_hints(below).len() == 0
+
+    let at_threshold = CleanupSummary {
+        safe_bytes: 1_073_741_824,
+        regenerable_bytes: 0,
+        review_bytes: 0,
+        protected_bytes: 0,
+        candidates: [],
+    }
+    assert disk_cleanup_hints(at_threshold).len() == 0
+}
+
+test "IMP-30 disk cleanup hint summarizes reclaimable tiers" {
+    let summary = CleanupSummary {
+        safe_bytes: 900_000_000,
+        regenerable_bytes: 200_000_000,
+        review_bytes: 25_000_000,
+        protected_bytes: 0,
+        candidates: [],
+    }
+    let hints = disk_cleanup_hints(summary)
+    assert hints.len() == 1
+    assert hints[0].id == "disk-cleanup-reclaimable-space"
+    assert hints[0].severity == .Warning
+    assert hints[0].detail.contains("safe")
+    assert hints[0].detail.contains("regenerable")
+    assert hints[0].detail.contains("review-only")
+    assert hints[0].detail.contains("protected server data is excluded")
+}
