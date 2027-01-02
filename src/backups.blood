@@ -50,6 +50,11 @@ pub struct BackupVerify {
     pub uncompressed: u64
 }
 
+/// Compares two backup manifests and returns their structured diff and summary.
+pub fn compare_backup_manifests(before: [BackupFileEntry], after: [BackupFileEntry]) -> BackupDiff {
+    diff_backups(before, after)
+}
+
 /// `<data_dir>/backups`, the shared root of every server's backup folder.
 pub fn backups_root(data_dir: str) -> str {
     std.path.join(data_dir, "backups")
