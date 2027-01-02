@@ -353,3 +353,48 @@ test "IMP-28 exit history replacement and SLP frame bounds" {
     assert !response_is_complete([0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x10u8])
     assert decode_status_response([0x01u8, 0x00u8]).is_none()
 }
+
+test "monitor anomalies create deduplicated alert feed entries" {
+    let feed = new_alert_feed()
+    feed = record_monitor_anomaly(
+        feed,
+        7,
+        .HighRam { ram_kb: 1024, limit_kb: 1024 },
+        1,
+    )
+    assert feed.alerts.is_empty()
+
+    feed = record_monitor_anomaly(
+        feed,
+        7,
+        .HighRam { ram_kb: 2048, limit_kb: 1024 },
+        2,
+    )
+    feed = record_monitor_anomaly(
+        feed,
+        7,
+        .HighRam { ram_kb: 3072, limit_kb: 1024 },
+        3,
+    )
+    assert feed.alerts.len() == 1
+    assert feed.alerts[0].code == "high-ram"
+    assert feed.alerts[0].severity == .Warn
+    assert feed.alerts[0].occurrence_count == 2
+    assert feed.alerts[0].timestamp_unix == 3
+    assert feed.alerts[0].message.contains("3 MB")
+
+    feed = record_monitor_anomaly(feed, 7, .UnexpectedExit { exit_code: 1 }, 4)
+    feed = record_monitor_anomaly(feed, 7, .OfflineSlp, 5)
+    feed = record_monitor_anomaly(feed, 7, .PortConflict { port: 25565 }, 6)
+    assert feed.alerts.len() == 4
+    assert feed.alerts[1].code == "unexpected-exit"
+    assert feed.alerts[1].severity == .Error
+    assert feed.alerts[2].code == "slp-offline"
+    assert feed.alerts[2].severity == .Warn
+    assert feed.alerts[3].code == "port-conflict"
+    assert feed.alerts[3].severity == .Critical
+    assert feed.alerts[3].message.contains("25565")
+
+    feed = record_monitor_anomaly(feed, 8, .OfflineSlp, 7)
+    assert feed.alerts.len() == 5
+}
