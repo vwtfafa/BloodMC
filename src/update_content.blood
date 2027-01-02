@@ -10,6 +10,14 @@ priv fn set_installed(mut s: State, move items: Vec<InstalledContent>) {
     s.selected_ids = []
 }
 
+priv fn reset_download_progress(mut s: State) {
+    s.download_active = false
+    s.download_label = ""
+    s.download_received = 0
+    s.download_total = 0
+    s.download_cancel_requested = false
+}
+
 priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
     match move msg {
         .Query { value } => s.query = value
@@ -29,13 +37,19 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
                 s.content_message = "Wait for the running content operation to finish before switching servers."
                 return .None
             }
+            if s.download_active {
+                s.content_message = "Wait for the active download to finish before switching servers."
+                return .None
+            }
             s.content_directory = directory.clone()
+            s.content_loading = false
             s.content_confirmed_stopped = false
             s.installed = []
             s.selected_ids = []
             s.content_compat_warning = ""
             s.content_install_preview = .None
             s.content_selected_optional_ids = []
+            reset_download_progress(mut s)
             s.content_worlds = []
             s.content_level_name = ""
             s.world_menu_open = false
@@ -79,12 +93,16 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
             let directory = s.content_directory.clone()
             if directory.is_empty() {
                 s.content_install_preview = .None
+                s.content_selected_optional_ids = []
+                s.content_confirmed_stopped = false
+                s.content_compat_warning = ""
                 s.content_message = "Select a server before installing content."
                 return .None
             }
             let optional_ids = s.content_selected_optional_ids.clone()
             s.content_install_preview = .None
             s.content_selected_optional_ids = []
+            reset_download_progress(mut s)
             s.content_loading = true
             s.content_confirmed_stopped = false
             s.content_compat_warning = ""
@@ -130,6 +148,7 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
             }
             s.content_loading = true
             s.content_install_preview = .None
+            s.content_selected_optional_ids = []
             s.content_compat_warning = ""
             s.content_message = "Fetching compatible version and dependency details for the install preview..."
             return .Some(.PreviewContent { directory, project_id, kind, world: s.world.trim().clone() })
@@ -180,6 +199,7 @@ priv fn handle_content(mut s: State, move msg: Msg) -> Option<Job> {
                 return .None
             }
             s.content_loading = true
+            reset_download_progress(mut s)
             s.content_confirmed_stopped = false
             s.content_compat_warning = ""
             s.content_message = "Preparing ${valid.len()} update(s); downloads are verified before replacement..."
@@ -214,11 +234,10 @@ priv fn apply_content(mut s: State, move done: Done) {
             }
         }
         .Scanned { directory, items, error } => {
-            s.content_loading = false
             if directory != s.content_directory {
-                s.content_message = "The scan finished for another server; select that server to view its inventory."
                 return
             }
+            s.content_loading = false
             if error.is_empty() {
                 s.content_message = "Found ${items.len()} installed plugin(s) and datapack(s)."
                 set_installed(mut s, move items)
@@ -236,15 +255,13 @@ priv fn apply_content(mut s: State, move done: Done) {
             }
         }
         .ContentPreview { directory, preview, error } => {
-            s.content_loading = false
             if directory != s.content_directory {
-                s.content_install_preview = .None
-                s.content_confirmed_stopped = false
-                s.content_message = "The install preview finished for another server."
                 return
             }
+            s.content_loading = false
             if !error.is_empty() {
                 s.content_install_preview = .None
+                s.content_selected_optional_ids = []
                 s.content_confirmed_stopped = false
                 s.content_compat_warning = ""
                 s.content_message = "Install preview failed: $error"
@@ -258,7 +275,9 @@ priv fn apply_content(mut s: State, move done: Done) {
                 }
                 .None => {
                     s.content_install_preview = .None
+                    s.content_selected_optional_ids = []
                     s.content_confirmed_stopped = false
+                    s.content_compat_warning = ""
                     s.content_message = "Install preview failed: Modrinth returned no version details."
                 }
             }
@@ -266,18 +285,19 @@ priv fn apply_content(mut s: State, move done: Done) {
         .DownloadProgress { active, label, received, total } => {
             s.download_active = active
             s.download_label = if active { label } else { "" }
-            s.download_received = received
-            s.download_total = total
-            if !active { s.download_cancel_requested = false }
+            if active {
+                s.download_received = received
+                s.download_total = total
+            } else {
+                reset_download_progress(mut s)
+            }
         }
         .Installed { directory, items, dependency_count, dependency_names, warning, error } => {
-            s.content_loading = false
-            s.download_active = false
-            s.download_cancel_requested = false
             if directory != s.content_directory {
-                s.content_message = "The install finished for another server."
                 return
             }
+            s.content_loading = false
+            reset_download_progress(mut s)
             if error.is_empty() {
                 set_installed(mut s, move items)
                 s.content_compat_warning = warning
@@ -298,11 +318,10 @@ priv fn apply_content(mut s: State, move done: Done) {
             }
         }
         .Checked { directory, items, error } => {
-            s.content_loading = false
             if directory != s.content_directory {
-                s.content_message = "The update check finished for another server."
                 return
             }
+            s.content_loading = false
             if error.is_empty() {
                 let count: u64 = 0
                 let failed: u64 = 0
@@ -321,13 +340,11 @@ priv fn apply_content(mut s: State, move done: Done) {
             }
         }
         .ContentUpdated { directory, count, items, error } => {
-            s.content_loading = false
-            s.download_active = false
-            s.download_cancel_requested = false
             if directory != s.content_directory {
-                s.content_message = "The update finished for another server."
                 return
             }
+            s.content_loading = false
+            reset_download_progress(mut s)
             if error.is_empty() {
                 set_installed(mut s, move items)
                 s.content_message = "$count update(s) installed successfully; previous files are backed up."
