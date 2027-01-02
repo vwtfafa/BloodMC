@@ -18,6 +18,13 @@ test "java version parser handles modern and legacy version strings" {
     assert parse_java_version("java version \"\" ").is_none()
 }
 
+test "java version parser handles vendor and prerelease strings" {
+    assert (parse_java_version("openjdk 21.0.9-ea 2025-09-16") ?? 0) == 21
+    assert (parse_java_version("Eclipse Temurin runtime version \"17.0.12+7\"") ?? 0) == 17
+    assert (parse_java_version("Corretto-25.0.1.8.1") ?? 0) == 25
+    assert (parse_java_version("java 1.8.0_402-b06") ?? 0) == 8
+}
+
 test "paper java requirement table" {
     // Table from https://docs.papermc.io/paper/admin/getting-started/getting-started/
     assert required_java_for_mc("1.11.2") == 8
@@ -112,6 +119,18 @@ test "memory input accepts MB and GB and enforces bounds" {
     assert memory_label(1536) == "1536 MB"
 }
 
+test "settings clamping helpers cover numeric bounds" {
+    assert clamp_memory_mb(100) == 512
+    assert clamp_memory_mb(40000) == 32768
+    assert clamp_memory_mb(4096) == 4096
+    assert clamp_stop_timeout_s(1) == 5
+    assert clamp_stop_timeout_s(5000) == 3600
+    assert clamp_stop_timeout_s(60) == 60
+    assert clamp_backup_keep(0) == 1
+    assert clamp_backup_keep(5000) == 1000
+    assert clamp_backup_keep(10) == 10
+}
+
 test "settings decode keeps defaults for missing or invalid fields" {
     let defaults = settings_from_text("{}")
     assert defaults.memory_mb == 2048
@@ -138,6 +157,15 @@ test "settings decode keeps defaults for missing or invalid fields" {
     assert clamped.memory_mb == 2048
     assert clamped.stop_timeout_s == 60
     assert clamped.backup_keep == 10
+    let out_of_range = settings_from_text("{\"memory_mb\":999999999999999999999,\"stop_timeout_s\":999999,\"backup_keep\":9999}")
+    assert out_of_range.memory_mb == 2048
+    assert out_of_range.stop_timeout_s == 60
+    assert out_of_range.backup_keep == 10
+    let wrong_types = settings_from_text("{\"memory_mb\":\"4096\",\"stop_timeout_s\":true,\"backup_keep\":[],\"java_exe_override\":12}")
+    assert wrong_types.memory_mb == 2048
+    assert wrong_types.stop_timeout_s == 60
+    assert wrong_types.backup_keep == 10
+    assert wrong_types.java_exe_override.is_none()
 }
 
 test "settings encode and decode round trip" {
@@ -248,6 +276,26 @@ test "java candidates include JAVA_HOME and PATH entries" {
             }
         }
         assert has_home
+    }
+}
+
+test "java candidate paths normalize trailing separators and deduplicate" {
+    provide { std.sys.MemFs } {
+        let env = JavaEnv {
+            java_home: "\"C:\\jdk-25\\\\\"",
+            path_env: "C:/jdk-25/bin",
+            local_appdata: "",
+        }
+        let found = collect_java_candidates(env)
+        let home_count: u64 = 0u64
+        for item in found {
+            if item.source == "JAVA_HOME" || item.source == "PATH" {
+                let path = lower(item.path.replace("\\", "/"))
+                if path.contains("jdk-25") { home_count += 1 }
+            }
+        }
+        assert home_count > 0
+        assert home_count <= 2
     }
 }
 

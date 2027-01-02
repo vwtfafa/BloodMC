@@ -32,11 +32,71 @@ pub struct JavaRuntime {
 /// `openjdk version "25.0.5" ...` -> 25, `java version "1.8.0_402"` -> 8.
 pub fn parse_java_version(text: str) -> Option<u64> {
     let marker = "version \""
-    let at = try { text.find(marker)? } catch { std.NotFound { .. } => return .None }
-    let rest = "${text[(at + marker.len())..text.len()]}"
-    let end = try { rest.find("\"")? } catch { std.NotFound { .. } => rest.len() }
-    let token = "${rest[0..end]}"
-    let parts = token.split(".")
+    let marker_at = try {
+        Option<u64>.Some(text.find(marker)?)
+    } catch {
+        std.NotFound { .. } => Option<u64>.None
+    }
+    if marker_at is .Some(at) {
+        let rest = "${text[(at + marker.len())..text.len()]}"
+        let end = try { rest.find("\"")? } catch { std.NotFound { .. } => rest.len() }
+        match java_version_token(rest[0..end]) {
+            .Some(major) => return .Some(major)
+            .None => {}
+        }
+    }
+
+    let lower_text = lower(text.clone())
+    for prefix in ["openjdk ", "java ", "zulu ", "temurin ", "corretto ", "corretto-"] {
+        let found = try {
+            Option<u64>.Some(lower_text.find(prefix)?)
+        } catch {
+            std.NotFound { .. } => Option<u64>.None
+        }
+        let .Some(pos) = found else { continue }
+        let rest = "${lower_text[(pos + prefix.len())..lower_text.len()]}"
+        let trimmed = rest.trim()
+        if trimmed.is_empty() { continue }
+        let token_end = try {
+            Option<u64>.Some(trimmed.find(" ")?)
+        } catch {
+            std.NotFound { .. } => Option<u64>.Some(trimmed.len())
+        }
+        let token_end = token_end ?? trimmed.len()
+        let token = trimmed[0..token_end].trim().replace("\"", "")
+        match java_version_token(token) {
+            .Some(major) => return .Some(major)
+            .None => {}
+        }
+    }
+    let quote_at = try {
+        Option<u64>.Some(text.find("\"")?)
+    } catch {
+        std.NotFound { .. } => Option<u64>.None
+    }
+    if quote_at is .Some(pos) {
+        let rest = "${text[(pos + 1)..text.len()]}"
+        let end = try { rest.find("\"")? } catch { std.NotFound { .. } => rest.len() }
+        match java_version_token(rest[0..end]) {
+            .Some(major) => return .Some(major)
+            .None => {}
+        }
+    }
+    let build_marker = "(build "
+    let build_at = try { Option<u64>.Some(lower_text.find(build_marker)?) } catch { std.NotFound { .. } => .None }
+    match build_at {
+        .Some(pos) => {
+            let rest = "${lower_text[(pos + build_marker.len())..lower_text.len()]}"
+            let end = try { rest.find(")")? } catch { std.NotFound { .. } => rest.len() }
+            java_version_token(rest[0..end])
+        }
+        .None => .None,
+    }
+}
+
+priv fn java_version_token(token: str) -> Option<u64> {
+    let cleaned = token.trim().replace("\"", "")
+    let parts = cleaned.split(".")
     if parts.len() == 0 { return .None }
     let first = match leading_number(parts[0]) {
         .Some(value) => value
@@ -152,6 +212,9 @@ pub fn extra_args_problem(extra: str) -> Option<str> {
         let token = raw.trim()
         if token.is_empty() { continue }
         let allowed = token.starts_with("-D") || token.starts_with("-X") || token.starts_with("-XX:")
+            || token.starts_with("--add-") || token.starts_with("--enable-")
+            || token.starts_with("--disable-") || token.starts_with("-javaagent:")
+            || token.starts_with("-agentlib:")
         let too_short = token == "-D" || token == "-X" || token == "-XX:"
         if !allowed || too_short {
             return .Some("Invalid extra JVM argument '$token'. Only individual -D, -X and -XX: arguments are allowed (no shell quoting).".clone())
@@ -218,6 +281,7 @@ pub fn build_java_args(memory_mb: u64, extra: str, jar: str, aikar: bool) -> Vec
 pub fn join_java_path(base: str, child: str) -> str {
     let b = base.trim().replace("\\", "/")
     let c = child.trim()
+    while b.len() > 1 && b.ends_with("/") { b = "${b[0..(b.len() - 1)]}" }
     if b.is_empty() { return c.clone() }
     if c.is_empty() { return b.clone() }
     if b.ends_with("/") { "$b$c" } else { "$b/$c" }
@@ -248,9 +312,13 @@ pub struct JavaCandidate {
 }
 
 priv fn push_candidate(mut out: Vec<JavaCandidate>, path: str, source: str) {
-    let normalized = lower(path.replace("\\", "/"))
+    let normalized = strip_quotes(path).replace("\\", "/")
+    while normalized.len() > 1 && normalized.ends_with("/") { normalized = "${normalized[0..(normalized.len() - 1)]}" }
+    normalized = lower(normalized)
     for i in 0..out.len() {
-        if lower(out[i].path.replace("\\", "/")) == normalized { return }
+        let existing = strip_quotes(out[i].path.clone()).replace("\\", "/")
+        while existing.len() > 1 && existing.ends_with("/") { existing = "${existing[0..(existing.len() - 1)]}" }
+        if lower(existing) == normalized { return }
     }
     out.push(JavaCandidate { path: path.clone(), source: source.clone() })
 }

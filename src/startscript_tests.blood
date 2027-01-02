@@ -13,6 +13,8 @@ test "start script memory flags convert units safely" {
     assert parse_memory_mb("4096M") == .None
     assert parse_memory_mb("-Xmx18446744073709551615G") == .None
     assert parse_memory_mb("-Xmx18446744073709551616M") == .None
+    assert parse_memory_mb("-Xmx=3G") == .Some(3072u64)
+    assert parse_memory_mb("-Xms=1024k") == .Some(1u64)
 }
 
 test "start script command tokenizer preserves quoted arguments" {
@@ -136,4 +138,39 @@ test "start script parser accepts Java environment-variable launchers" {
     let unix = parse_start_script("$$JAVA -Xmx1G -jar server.jar")
     assert unix.java_exe == .None
     assert unix.xmx_mb == .Some(1024u64)
+}
+
+test "start script parser handles comments, equals flags and extra flags" {
+    let script = "# comment\njava -Xmx=2048m -Xms 512M -jar \"My Paper Server.jar\" nogui # inline comment\n"
+    let parsed = parse_start_script(script)
+    assert parsed.xmx_mb == .Some(2048u64)
+    assert parsed.xms_mb == .Some(512u64)
+    assert parsed.jar_name == .Some("My Paper Server.jar")
+    assert parsed.nogui
+
+    let extras = parse_start_script("java --add-opens=java.base/java.lang=ALL-UNNAMED -javaagent:agent.jar -jar server.jar")
+    assert extras.extra_jvm_args.len() == 2
+    assert extras.extra_jvm_args[0] == "--add-opens=java.base/java.lang=ALL-UNNAMED"
+    assert extras.extra_jvm_args[1] == "-javaagent:agent.jar"
+}
+
+test "start script parser resolves shell variables and continuations" {
+    match shell_assignment("JAVA_EXE=\"/opt/java 25/bin/java\"") {
+        .Some((name, value)) => {
+            assert name == "java_exe"
+            assert value == "/opt/java 25/bin/java"
+        }
+        .None => assert false
+    }
+    let names = ["java_exe"]
+    let values = ["/opt/java 25/bin/java"]
+    assert resolve_script_variable("$$JAVA_EXE", names, values) == "/opt/java 25/bin/java"
+
+    let script = "JAVA_EXE=\"/opt/java 25/bin/java\"\nJAVA_JAR=\"Paper Server.jar\"\n$$JAVA_EXE -Xmx2G \\\n  -XX:+UseG1GC -jar \"$$JAVA_JAR\" --nogui\n"
+    let parsed = parse_start_script(script)
+    assert parsed.java_exe == .Some("/opt/java 25/bin/java")
+    assert parsed.xmx_mb == .Some(2048u64)
+    assert parsed.jar_name == .Some("Paper Server.jar")
+    assert parsed.nogui
+    assert parsed.extra_jvm_args.contains("-XX:+UseG1GC")
 }
