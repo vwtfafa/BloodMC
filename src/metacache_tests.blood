@@ -161,6 +161,27 @@ test "IMP-24 cache JSON round trip tolerates unknown fields and bad schema" {
     assert decode_meta_cache("[]").len() == 0
 }
 
+test "IMP-24 cache schema and duplicate entries are normalized safely" {
+    assert META_CACHE_SCHEMA == 2
+    let entries: Vec<CachedMeta> = []
+    entries.push(CachedMeta {
+        directory_key: "g:/mc/srv",
+        metadata: mc_metadata("Old"),
+        scanned_at: 10,
+        fingerprint: mc_fingerprint(),
+    })
+    entries.push(CachedMeta {
+        directory_key: "G:\\MC\\srv\\",
+        metadata: mc_metadata("New"),
+        scanned_at: 20,
+        fingerprint: mc_fingerprint(),
+    })
+    let clean = sanitize_cached_entries(entries.view_of())
+    assert clean.len() == 1
+    assert clean[0].metadata.server_type == "New"
+    assert clean[0].directory_key == canonical_key("g:/mc/srv")
+}
+
 test "IMP-24 scan and rescan messages choose cached or forced jobs" {
     let s = State {}
     let cached = handle(mut s, Msg.ScanServer { directory: "G:/srv" })
@@ -263,5 +284,30 @@ test "IMP-24 MemFs fingerprint tolerates missing optional server files" {
         assert !fp.server_properties.exists
         assert !fp.plugins.exists
         assert !fp.latest_log.exists
+    }
+}
+
+test "IMP-24 MemFs prunes only cache entries whose directories disappeared" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        mc_put("keep/server.jar", "x")?
+
+        let entries: Vec<CachedMeta> = []
+        entries.push(CachedMeta {
+            directory_key: "keep",
+            metadata: mc_metadata("Keep"),
+            scanned_at: 1,
+            fingerprint: mc_fingerprint(),
+        })
+        entries.push(CachedMeta {
+            directory_key: "missing",
+            metadata: mc_metadata("Missing"),
+            scanned_at: 2,
+            fingerprint: mc_fingerprint(),
+        })
+
+        let pruned = prune_missing_entries(entries.view_of())
+        assert pruned.len() == 1
+        assert pruned[0].directory_key == canonical_key("keep")
+        assert pruned[0].metadata.server_type == "Keep"
     }
 }

@@ -17,6 +17,8 @@ pub const MAX_DIAG_LOG_BYTES: u64 = 131_072
 pub const MAX_DIAG_REPORT_BYTES: u64 = 262_144
 /// Hard cap for the finished ZIP archive (entries are bounded above too).
 pub const MAX_DIAG_ARCHIVE_BYTES: u64 = 1_048_576
+/// Maximum number of files emitted in a finished support archive.
+pub const MAX_DIAG_ENTRY_COUNT: u64 = 3
 
 pub const REDACTED: str = "[redacted]"
 pub const REDACTED_IP: str = "[redacted-ip]"
@@ -340,13 +342,155 @@ pub fn redact_ipv4(text: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-/// Redacts one log line: bearer tokens, sensitive `key=value` / `key: value`
-/// pairs (also JSON-style quoted values) and IPv4 addresses.
+priv fn is_ipv6_char(b: u8) -> bool {
+    (b >= '0' && b <= '9')
+        || (b >= 'a' && b <= 'f')
+        || (b >= 'A' && b <= 'F')
+        || b == ':'
+        || b == '.'
+}
+
+priv fn looks_like_ipv6(candidate: str) -> bool {
+    if !candidate.contains(":") { return false }
+    if candidate.len() < 2 { return false }
+    let colon_count: u64 = 0
+    let has_ipv6_letter = false
+    let i: u64 = 0
+    while i < candidate.len() {
+        let b = candidate.byte(i)
+        if b == ':' { colon_count += 1 }
+        if (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') {
+            has_ipv6_letter = true
+        }
+        if !is_ipv6_char(b) { return false }
+        i += 1
+    }
+    colon_count >= 2 && (has_ipv6_letter || candidate.contains("::"))
+}
+
+/// Replaces IPv6 literals while avoiding ordinary clock-like colon text.
+pub fn redact_ipv6(text: str) -> str {
+    let out: Vec<u8> = []
+    let copy_from: u64 = 0
+    let i: u64 = 0
+    let changed = false
+    while i < text.len() {
+        if is_ipv6_char(text.byte(i)) {
+            let end = i
+            while end < text.len() && is_ipv6_char(text.byte(end)) { end += 1 }
+            let candidate = "${text[i..end]}"
+            if looks_like_ipv6(candidate) {
+                append_text(mut out, "${text[copy_from..i]}")
+                append_text(mut out, REDACTED_IP)
+                copy_from = end
+                i = end
+                changed = true
+                continue
+            }
+        }
+        i += 1
+    }
+    if !changed { return text.clone() }
+    append_text(mut out, "${text[copy_from..text.len()]}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn is_path_prefix(text: str, at: u64, prefix: str) -> bool {
+    ascii_eq_ci(text, at, prefix)
+}
+
+priv fn path_replacement_end(text: str, start: u64) -> u64 {
+    let pos = start
+    while pos < text.len() {
+        let b = text.byte(pos)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n'
+            || b == '"' || b == '\'' || b == ',' || b == ';'
+            || b == ')' || b == ']' || b == '}' {
+            break
+        }
+        pos += 1
+    }
+    pos
+}
+
+/// Redacts common private Windows and Unix user-home paths in free-form logs.
+pub fn redact_user_paths(text: str) -> str {
+    let out: Vec<u8> = []
+    let copy_from: u64 = 0
+    let i: u64 = 0
+    let changed = false
+    while i < text.len() {
+        let windows = is_path_prefix(text, i, "C:\\Users\\")
+            || is_path_prefix(text, i, "C:/Users/")
+        let unix = is_path_prefix(text, i, "/home/")
+            || is_path_prefix(text, i, "/Users/")
+            || is_path_prefix(text, i, "/root/")
+        if windows || unix {
+            let end = path_replacement_end(text, i)
+            if end > i {
+                append_text(mut out, "${text[copy_from..i]}")
+                append_text(mut out, "[redacted-path]")
+                copy_from = end
+                i = end
+                changed = true
+                continue
+            }
+        }
+        i += 1
+    }
+    if !changed { return text.clone() }
+    append_text(mut out, "${text[copy_from..text.len()]}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn redact_webhook_urls(text: str) -> str {
+    let out: Vec<u8> = []
+    let copy_from: u64 = 0
+    let i: u64 = 0
+    let changed = false
+    while i < text.len() {
+        let boundary = i == 0 || text.byte(i - 1) == ' ' || text.byte(i - 1) == '('
+        if boundary && (ascii_eq_ci(text, i, "https://") || ascii_eq_ci(text, i, "http://")) {
+            let end = i
+            while end < text.len() {
+                let b = text.byte(end)
+                if b == ' ' || b == '\t' || b == '\r' || b == '\n'
+                    || b == '"' || b == '\'' || b == ',' || b == ';'
+                    || b == ')' || b == ']' || b == '}' {
+                    break
+                }
+                end += 1
+            }
+            let candidate = "${text[i..end]}"
+            if lower(candidate).contains("/api/webhooks/")
+                || lower(candidate).contains("discord.com/api/")
+                || lower(candidate).contains("hooks.slack.com/")
+            {
+                append_text(mut out, "${text[copy_from..i]}")
+                append_text(mut out, "[redacted-webhook-url]")
+                copy_from = end
+                i = end
+                changed = true
+                continue
+            }
+        }
+        i += 1
+    }
+    if !changed { return text.clone() }
+    append_text(mut out, "${text[copy_from..text.len()]}")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Redacts one log line: bearer tokens, sensitive key/value pairs, webhook
+/// URLs, private user paths and network addresses.
 pub fn redact_log_line(line: str) -> str {
     let cleaned = line.replace("\r", "").replace("\n", " ")
     let step1 = redact_auth_tokens(cleaned)
     let step2 = redact_key_value_secrets(step1)
-    redact_ipv4(step2)
+    let step3 = redact_webhook_urls(step2)
+    let step4 = redact_user_paths(step3)
+    let step5 = redact_ipv4(step4)
+    redact_ipv6(step5)
 }
 
 /// Applies [[redact_log_line]] to every line and caps the result at
@@ -438,6 +582,7 @@ pub fn format_diagnostics_report(
 ) -> str {
     let display_name = server_name.trim()
     let name_text = if display_name.is_empty() { "(unnamed server)" } else { display_name.clone() }
+    let name_text = redact_log_line(name_text)
     let props = bound_text(redact_properties(properties_text), MAX_DIAG_PROPERTIES_BYTES)
     let props_body = if props.trim().is_empty() { "(no server.properties supplied)" } else { props }
     let log_tail = redact_log_tail(log_text, MAX_DIAG_LOG_LINES)
