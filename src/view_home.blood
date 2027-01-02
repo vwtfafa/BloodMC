@@ -2,15 +2,6 @@ namespace bloodmc
 
 // ---- Home -----------------------------------------------------------------
 
-priv fn stat_card(mut v: ui.View<Msg>, key: str, title: str, value: str, value_color: u32, caption: str) {
-    let style = panel_style(mut v)
-    v.col(key, ui.Box { style, gap: 6.0, pad: ui.Insets.all(18.0) }) { mut v =>
-        eyebrow(mut v, "label", title)
-        label_semi(mut v, "value", value, value_color, 24.0)
-        label(mut v, "caption", caption, C_MUTED, 12.0)
-    }
-}
-
 priv fn severity_colors(severity: AttentionSeverity) -> (u32, u32, u32) {
     match severity {
         .Critical => (C_DANGER, C_DANGER_SOFT, C_DANGER_BORDER)
@@ -167,144 +158,65 @@ priv fn onboarding_card(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn home_page(s: State, mut v: ui.View<Msg>) {
-    let panel = panel_style(mut v)
     let item = item_style(mut v)
-    let running_text = "—"
-    let attention_text = "—"
-    let attention_color = C_MUTED
-    let attention_caption = if s.dashboard_loading { "Checking server health..." } else { "Check server health for current status" }
-    let running_caption = if s.dashboard_loading { "Checking registered servers..." } else { "Dashboard status not loaded" }
-    if s.dashboard is .Some(found) {
-        running_text = "${found.running_servers}"
-        attention_text = "${found.servers_needing_attention}"
-        running_caption = "Servers started under BloodMC"
-        attention_color = C_SUCCESS
-        if found.servers_needing_attention > 0 {
-            attention_color = if found.critical_count > 0 { C_DANGER } else { C_WARN }
-            attention_caption = "${found.critical_count} critical · ${found.warning_count} warning · ${found.info_count} info"
-        } else {
-            attention_caption = "No attention items"
-        }
-    }
-    v.col("stats", ui.Box { gap: 12.0 }) { mut v =>
-        v.row("server-stats", ui.Box { gap: 12.0 }) { mut v =>
-            stat_card(
-                mut v,
-                "count",
-                "REGISTERED SERVERS",
-                "${s.servers.len()}",
-                C_TEXT,
-                if s.servers.is_empty() { "No servers registered yet" } else { "Local Paper server profiles" },
-            )
-            stat_card(
-                mut v,
-                "running",
-                "RUNNING NOW",
-                running_text,
-                if s.dashboard.is_some() && running_text != "0" { C_SUCCESS } else { C_MUTED },
-                running_caption,
-            )
-        }
-        v.row("health-stats", ui.Box { gap: 12.0 }) { mut v =>
-            stat_card(
-                mut v,
-                "attention",
-                "NEEDS ATTENTION",
-                attention_text,
-                attention_color,
-                attention_caption,
-            )
-            stat_card(
-                mut v,
-                "backend",
-                "BACKEND STATUS",
-                if s.online { "Connected" } else { "Offline" },
-                if s.online { C_SUCCESS } else { C_DANGER },
-                if s.online { "Local worker is ready" } else { "Check the connection details below" },
-            )
-        }
-    }
     if s.servers.is_empty() {
         onboarding_card(s, mut v)
     } else {
-        dashboard_panel(s, mut v)
-    }
-    v.col("setup", ui.Box { style: panel, gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
-        v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
-            v.col("titles", ui.Box { gap: 4.0 }) { mut v =>
-                label_semi(mut v, "title", "Your Minecraft setup", C_TEXT, 18.0)
-                label(
-                    mut v,
-                    "state",
-                    if s.online { "Your server registry is ready." } else { "The server registry could not be loaded." },
-                    C_MUTED,
-                    13.0,
-                )
-            }
-            if s.online {
-                badge(mut v, "online", "Operational", C_SUCCESS, C_SUCCESS_SOFT, C_SUCCESS_BORDER)
-            } else {
-                badge(mut v, "offline", "Needs attention", C_DANGER, C_DANGER_SOFT, C_DANGER_BORDER)
-            }
-        }
-        para(mut v, "detail", s.detail, C_MUTED, 12.5, 100)
-        v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-            let secondary = btn_secondary(mut v)
-            v.button_styled("refresh", "Refresh", secondary, Msg.Refresh)
-            let primary = btn_primary(mut v)
-            v.button_styled("manage", "Manage servers", primary, Msg.Nav { page: .Servers })
-        }
-    }
-    if !s.servers.is_empty() {
         v.row("list-head", ui.Box { justify: .SpaceBetween, align: .Center }) { mut v =>
-            label_semi(mut v, "title", "Your servers", C_TEXT, 17.0)
-            badge(mut v, "count", "${s.servers.len()} registered", C_MUTED, C_CARD_HEAD, C_BORDER)
+            label_semi(mut v, "title", "Your servers", C_TEXT, 20.0)
+            badge(mut v, "count", "${s.servers.len()}", C_MUTED, C_CARD_HEAD, C_BORDER)
         }
         v.col("servers", ui.Box { gap: 8.0 }) { mut v =>
             for i in 0..s.servers.len() {
-                v.col_ix(i, ui.Box { style: item, gap: 4.0, pad: ui.Insets.all(14.0) }) { mut v =>
-                    v.row("head", ui.Box { justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
-                        label_med(mut v, "name", s.servers[i].name, C_TEXT, 14.0)
-                        badge(mut v, "badge", "Registered", C_MUTED, C_INSET, C_BORDER)
+                let directory = s.servers[i].directory.clone()
+                let status_known = s.console_directory == directory
+                let running = status_known && s.console_running
+                v.row_ix(i, ui.Box { style: item, justify: .SpaceBetween, align: .Center, gap: 16.0, pad: ui.Insets.all(18.0) }) { mut v =>
+                    v.row("identity", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+                        let icon = v.style(ui.Style {
+                            bg: .Some(rgb(C_ACCENT_SOFT)),
+                            border: .Some(rgb(C_ACCENT_BORDER)),
+                            border_w: 1.0,
+                            radius: 12.0,
+                        })
+                        v.col("icon", ui.Box { style: icon, w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center }) { mut v =>
+                            let initial: str = truncate_utf8(s.servers[i].name, 1)
+                            label_semi(mut v, "initial", if initial.is_empty() { "S" } else { initial }, C_ACCENT_TEXT, 21.0)
+                        }
+                        v.col("description", ui.Box { gap: 5.0 }) { mut v =>
+                            v.row("title-line", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                                label_semi(mut v, "name", s.servers[i].name, C_TEXT, 17.0)
+                                badge(
+                                    mut v,
+                                    "status",
+                                    if !status_known { "Status unknown" } else if running { "Running" } else { "Stopped" },
+                                    if running { C_SUCCESS } else { C_MUTED },
+                                    if running { C_SUCCESS_SOFT } else { C_INSET },
+                                    if running { C_SUCCESS_BORDER } else { C_BORDER },
+                                )
+                            }
+                            label(mut v, "directory", directory.clone(), C_MUTED, 13.0)
+                        }
                     }
-                    label(mut v, "dir", s.servers[i].directory, C_MUTED, 12.0)
+                    v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        let secondary = btn_secondary(mut v)
+                        v.button_styled(
+                            "manage",
+                            "Manage",
+                            secondary,
+                            Msg.OpenServerDetail { directory: directory.clone() },
+                        )
+                        if running {
+                            let stop = btn_danger(mut v)
+                            v.button_styled("stop", "Stop", stop, Msg.ConsoleStop { force: false })
+                        } else {
+                            let play = btn_primary(mut v)
+                            v.button_styled("play", "Play", play, Msg.PlayServer { directory })
+                        }
+                    }
                 }
             }
         }
-    }
-    label_semi(mut v, "quick-title", "Quick actions", C_TEXT, 17.0)
-    v.row("quick", ui.Box { gap: 14.0 }) { mut v =>
-        let warm = v.style(ui.Style {
-            bg: .Some(rgb(C_CARD_HEAD)),
-            border: .Some(rgb(C_ACCENT_BORDER)),
-            border_w: 1.0,
-            radius: 12.0,
-            pad: ui.Insets.all(16.0),
-        })
-        v.col("discover", ui.Box { style: warm, gap: 8.0 }) { mut v =>
-            eyebrow(mut v, "kicker", "MODRINTH")
-            label_semi(mut v, "title", "Discover content", C_TEXT, 15.0)
-            label(mut v, "text", "Find plugins and datapacks for your servers.", C_MUTED, 12.5)
-            v.row("action", ui.Box {}) { mut v =>
-                let primary = btn_primary(mut v)
-                v.button_styled("browse", "Browse content", primary, Msg.Nav { page: .Content })
-            }
-        }
-        let cool = v.style(ui.Style {
-            bg: .Some(rgb(C_CARD_HEAD)),
-            border: .Some(rgb(C_BORDER)),
-            border_w: 1.0,
-            radius: 12.0,
-            pad: ui.Insets.all(16.0),
-        })
-        v.col("add", ui.Box { style: cool, gap: 8.0 }) { mut v =>
-            eyebrow(mut v, "kicker", "PAPER")
-            label_semi(mut v, "title", "Add a server", C_TEXT, 15.0)
-            label(mut v, "text", "Create a Paper server or import an existing folder.", C_MUTED, 12.5)
-            v.row("action", ui.Box {}) { mut v =>
-                let secondary = btn_secondary(mut v)
-                v.button_styled("open", "New Server", secondary, Msg.NewServer)
-            }
-        }
+        dashboard_panel(s, mut v)
     }
 }

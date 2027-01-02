@@ -14,13 +14,16 @@ pub fn parse_search(text: str, kind: ContentKind) -> Vec<ModrinthProject> fails 
         let .Some(id) = json_str(hit, "project_id") else { continue }
         let .Some(slug) = json_str(hit, "slug") else { continue }
         let title: str = json_str(hit, "title") ?? slug.clone()
+        let author: str = json_str(hit, "author") ?? ""
         let description: str = json_str(hit, "description") ?? ""
         results.push(ModrinthProject {
             id: id.clone(),
             slug: slug.clone(),
             title,
+            author,
             description,
             downloads: json_u64(hit, "downloads") ?? 0,
+            icon_url: json_str(hit, "icon_url"),
             kind,
         })
     }
@@ -28,11 +31,21 @@ pub fn parse_search(text: str, kind: ContentKind) -> Vec<ModrinthProject> fails 
 }
 
 pub fn search_modrinth(query: str, kind: ContentKind) -> Vec<ModrinthProject> needs { std.sys.Process } fails { Fail } {
-    // Facets keep an empty/broad query on the right project type; without them the
-    // first 40 hits are mostly unrelated mods that the client-side type filter drops.
-    let facet = if kind == .Plugin { "[[\"project_type:plugin\"]]" } else { "[[\"project_type:datapack\"]]" }
-    let params = ["query=$query", "limit=40", "facets=$facet"]
-    let text = try { http_get("$MODRINTH_API/search", params)? } catch { Fail { msg } => fail failure("Modrinth search failed: $msg") }
+    search_modrinth_filtered(query, kind, "", "")?
+}
+
+pub fn search_modrinth_filtered(query: str, kind: ContentKind, mc_version: str, category: str) -> Vec<ModrinthProject> needs { std.sys.Process } fails { Fail } {
+    let project_type = kind_name(kind)
+    let url = build_modrinth_search_url(ModrinthQuery {
+        text: query.clone(),
+        project_type,
+        mc_version: mc_version.clone(),
+        loader: category.clone(),
+        sort_index: "relevance",
+        limit: 40,
+        offset: 0,
+    })
+    let text = try { http_get(url, [])? } catch { Fail { msg } => fail failure("Modrinth search failed: $msg") }
     parse_search(text, kind)?
 }
 

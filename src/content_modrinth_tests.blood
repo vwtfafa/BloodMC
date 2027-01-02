@@ -54,10 +54,47 @@ test "Modrinth malformed search responses fail clearly and partial hits are skip
         false
     } catch { Fail { .. } => true }
 
-    let results = parse_search("{\"hits\":[null,{\"all_project_types\":[\"plugin\"],\"project_id\":\"ok\",\"slug\":\"valid\"},{\"all_project_types\":[\"plugin\"],\"slug\":\"missing-id\"},{\"all_project_types\":\"plugin\",\"project_id\":\"bad\",\"slug\":\"bad\"}]}", .Plugin)?
-    assert results.len() == 1
+    let results = parse_search("{\"hits\":[null,{\"all_project_types\":[\"plugin\"],\"project_id\":\"ok\",\"slug\":\"valid\",\"title\":\"Valid Project\",\"author\":\"example\",\"description\":\"A server plugin\",\"icon_url\":\"https://cdn.modrinth.com/data/ok/icon.png\"},{\"all_project_types\":[\"plugin\"],\"project_id\":\"plain\",\"slug\":\"plain-project\"},{\"all_project_types\":[\"plugin\"],\"slug\":\"missing-id\"},{\"all_project_types\":\"plugin\",\"project_id\":\"bad\",\"slug\":\"bad\"}]}", .Plugin)?
+    assert results.len() == 2
     assert results[0].id == "ok"
+    assert results[0].author == "example"
+    assert results[0].icon_url == .Some("https://cdn.modrinth.com/data/ok/icon.png")
+    assert results[0].description == "A server plugin"
+    assert results[1].author.is_empty()
+    assert results[1].icon_url.is_none()
 
     let malformed_versions = parse_json("[null,{\"version_type\":\"release\",\"game_versions\":[\"1.21.4\"],\"loaders\":[\"paper\"],\"files\":\"invalid\"}]", "versions")?
     assert find_compatible_version(malformed_versions, .Some("1.21.4"), .Some("paper"), .Plugin).is_none()
+}
+
+test "content search carries selected version and category facets" {
+    let s = State {
+        query: "permissions",
+        content_version_filter: "1.21.4",
+        content_category_filter: "admin-tools",
+        kind: .Plugin,
+    }
+    let job = handle(mut s, Msg.Search)
+    match job {
+        .Some(.Search { query, kind, mc_version, category }) => {
+            assert query == "permissions"
+            assert kind == .Plugin
+            assert mc_version == "1.21.4"
+            assert category == "admin-tools"
+        }
+        _ => assert false,
+    }
+    assert s.content_loading
+}
+
+test "content view tabs switch without changing selected server or inventory" {
+    let s = State {
+        content_directory: "G:/Minecraft/Survival",
+        content_tab: .Discover,
+    }
+    assert handle(mut s, Msg.ContentTab { tab: .Installed }).is_none()
+    assert s.content_tab == .Installed
+    assert s.content_directory == "G:/Minecraft/Survival"
+    assert handle(mut s, Msg.ContentTab { tab: .Discover }).is_none()
+    assert s.content_tab == .Discover
 }

@@ -78,6 +78,7 @@ priv fn handle_servers(mut s: State, move msg: Msg) -> Option<Job> {
             if destination == .Console {
                 let job = handle(mut s, Msg.ConsoleSelect { directory: profile.directory.clone() })
                 s.page = .Console
+                if job.is_some() { s.selected_server = .Some(profile.directory.clone()) }
                 return job
             }
             if destination == .Backups {
@@ -86,12 +87,18 @@ priv fn handle_servers(mut s: State, move msg: Msg) -> Option<Job> {
                     name: profile.name.clone(),
                     directory: profile.directory.clone(),
                 })
-                if job.is_some() { s.page = .Backups }
+                if job.is_some() {
+                    s.page = .Backups
+                    s.selected_server = .Some(profile.directory.clone())
+                }
                 return job
             }
             if destination == .Content {
                 let job = handle(mut s, Msg.SelectServer { directory: profile.directory.clone() })
-                if job.is_some() { s.page = .Content }
+                if job.is_some() {
+                    s.page = .Content
+                    s.selected_server = .Some(profile.directory.clone())
+                }
                 return job
             }
             let job = handle(mut s, Msg.SelectPlayersServer {
@@ -99,8 +106,41 @@ priv fn handle_servers(mut s: State, move msg: Msg) -> Option<Job> {
                 name: profile.name.clone(),
                 directory: profile.directory.clone(),
             })
-            if job.is_some() { s.page = .Players }
+            if job.is_some() {
+                s.page = .Players
+                s.selected_server = .Some(profile.directory.clone())
+            }
             return job
+        }
+        .PlayServer { directory } => {
+            let .Some(profile) = find_server_profile(s.servers.view_of(), directory.clone()) else {
+                s.paper_message = "That server profile no longer exists."
+                return .None
+            }
+            if s.console_busy {
+                s.console_message = "Wait for the current server action to finish before switching servers."
+                return .None
+            }
+            s.selected_server = .Some(profile.directory.clone())
+            s.page = .Console
+            s.console_directory = profile.directory.clone()
+            s.console_lines = []
+            s.console_shown_lines = []
+            s.console_paused = false
+            s.console_history_pos = .None
+            s.console_running = false
+            s.console_exit_code = 0
+            s.console_poll_inflight = false
+            s.console_idle_polls = 0
+            s.console_message = "Starting server..."
+            s.console_started_ns = 0
+            s.console_diagnosis = ""
+            s.console_warning = ""
+            s.console_restart_pending = false
+            s.console_restart_ready = false
+            clear_console_metrics(mut s)
+            clear_console_slp(mut s)
+            return handle(mut s, Msg.ConsoleStart)
         }
         .ChooseCreate => {
             if s.choosing_folder { return .None }

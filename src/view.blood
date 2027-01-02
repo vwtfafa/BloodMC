@@ -2,26 +2,26 @@ namespace bloodmc
 
 // ---- Theme tokens ---------------------------------------------------------
 
-priv const C_BG: u32 = 0x0f0e13
-priv const C_SIDEBAR: u32 = 0x131118
-priv const C_CARD: u32 = 0x19171f
-priv const C_CARD_HEAD: u32 = 0x1f1c26
-priv const C_INSET: u32 = 0x121017
-priv const C_INPUT: u32 = 0x121017
-priv const C_BORDER: u32 = 0x2a2634
-priv const C_BORDER_STRONG: u32 = 0x393345
-priv const C_HOVER: u32 = 0x26222f
-priv const C_PRESSED: u32 = 0x302b3b
-priv const C_TEXT: u32 = 0xf2f0f6
-priv const C_TEXT_SOFT: u32 = 0xcfcbd8
-priv const C_MUTED: u32 = 0x9a96a8
-priv const C_FAINT: u32 = 0x6f6a7c
-priv const C_ACCENT: u32 = 0xc42a48
-priv const C_ACCENT_HOVER: u32 = 0xd73b59
-priv const C_ACCENT_PRESS: u32 = 0xa8203a
-priv const C_ACCENT_SOFT: u32 = 0x2c1620
-priv const C_ACCENT_BORDER: u32 = 0x6e2438
-priv const C_ACCENT_TEXT: u32 = 0xffb8c5
+priv const C_BG: u32 = 0x111315
+priv const C_SIDEBAR: u32 = 0x151819
+priv const C_CARD: u32 = 0x1b1f20
+priv const C_CARD_HEAD: u32 = 0x222728
+priv const C_INSET: u32 = 0x171b1c
+priv const C_INPUT: u32 = 0x171b1c
+priv const C_BORDER: u32 = 0x303738
+priv const C_BORDER_STRONG: u32 = 0x41494a
+priv const C_HOVER: u32 = 0x2a3031
+priv const C_PRESSED: u32 = 0x343b3c
+priv const C_TEXT: u32 = 0xf1f4f2
+priv const C_TEXT_SOFT: u32 = 0xcbd1ce
+priv const C_MUTED: u32 = 0x9ba5a0
+priv const C_FAINT: u32 = 0x737d78
+priv const C_ACCENT: u32 = 0x36b878
+priv const C_ACCENT_HOVER: u32 = 0x47c988
+priv const C_ACCENT_PRESS: u32 = 0x289a62
+priv const C_ACCENT_SOFT: u32 = 0x173226
+priv const C_ACCENT_BORDER: u32 = 0x286b49
+priv const C_ACCENT_TEXT: u32 = 0x9ce8bc
 priv const C_SUCCESS: u32 = 0x7fd8a0
 priv const C_SUCCESS_SOFT: u32 = 0x152b20
 priv const C_SUCCESS_BORDER: u32 = 0x275840
@@ -118,7 +118,7 @@ priv fn item_style(mut v: ui.View<Msg>) -> ui.StyleId {
         bg: .Some(rgb(C_CARD_HEAD)),
         border: .Some(rgb(C_BORDER)),
         border_w: 1.0,
-        radius: 10.0,
+        radius: 12.0,
     })
 }
 
@@ -127,7 +127,7 @@ priv fn inset_style(mut v: ui.View<Msg>) -> ui.StyleId {
         bg: .Some(rgb(C_INSET)),
         border: .Some(rgb(C_BORDER)),
         border_w: 1.0,
-        radius: 10.0,
+        radius: 12.0,
     })
 }
 
@@ -139,7 +139,7 @@ priv fn button_style(mut v: ui.View<Msg>, bg: u32, hover: u32, pressed: u32, bor
         border: .Some(rgb(border)),
         border_w: 1.0,
         color: .Some(rgb(color)),
-        radius: 8.0,
+        radius: 12.0,
         pad: ui.Insets.xy(13.0, 8.0),
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
     })
@@ -150,7 +150,7 @@ priv fn btn_primary(mut v: ui.View<Msg>) -> ui.StyleId {
 }
 
 priv fn btn_secondary(mut v: ui.View<Msg>) -> ui.StyleId {
-    button_style(mut v, 0x23202c, 0x2e2a39, 0x3a3448, C_BORDER_STRONG, C_TEXT)
+    button_style(mut v, 0x242a2b, 0x2d3536, 0x384142, C_BORDER_STRONG, C_TEXT)
 }
 
 priv fn btn_subtle(mut v: ui.View<Msg>) -> ui.StyleId {
@@ -165,13 +165,17 @@ priv fn btn_danger_solid(mut v: ui.View<Msg>) -> ui.StyleId {
     button_style(mut v, 0xb3233a, 0xc92d46, 0x951c30, 0xb3233a, 0xffffff)
 }
 
+priv fn btn_install(mut v: ui.View<Msg>) -> ui.StyleId {
+    button_style(mut v, C_INSET, C_DANGER_SOFT, 0x3d2026, C_BORDER, C_DANGER)
+}
+
 priv fn toggle_on(mut v: ui.View<Msg>) -> ui.StyleId {
     button_style(mut v, C_SUCCESS_SOFT, 0x1c3a2b, 0x224534, C_SUCCESS_BORDER, C_SUCCESS)
 }
 
 /// Selected chip/tab/option style.
 priv fn chip_selected(mut v: ui.View<Msg>) -> ui.StyleId {
-    button_style(mut v, C_ACCENT_SOFT, 0x371b27, 0x401f2d, C_ACCENT_BORDER, C_ACCENT_TEXT)
+    button_style(mut v, C_ACCENT_SOFT, 0x214631, 0x2a553b, C_ACCENT_BORDER, C_ACCENT_TEXT)
 }
 
 /// Idle chip/tab/option style.
@@ -188,7 +192,7 @@ priv fn item_button_idle(mut v: ui.View<Msg>) -> ui.StyleId {
         border: .Some(rgb(C_CARD)),
         border_w: 1.0,
         color: .Some(rgb(C_TEXT_SOFT)),
-        radius: 7.0,
+        radius: 12.0,
         pad: ui.Insets.xy(12.0, 7.0),
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
     })
@@ -203,7 +207,7 @@ priv fn dropdown_style(mut v: ui.View<Msg>) -> ui.StyleId {
         border: .Some(rgb(C_BORDER_STRONG)),
         border_w: 1.0,
         color: .Some(rgb(C_TEXT)),
-        radius: 8.0,
+        radius: 12.0,
         pad: ui.Insets.xy(12.0, 8.0),
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
     })
@@ -266,7 +270,7 @@ priv fn input(mut v: ui.View<Msg>, key: str, placeholder: str, value: str, send:
         bg: .Some(rgb(C_INPUT)),
         border: .Some(rgb(C_BORDER_STRONG)),
         border_w: 1.0,
-        radius: 8.0,
+        radius: 12.0,
         color: .Some(rgb(C_TEXT)),
         font: ui.Font.sized(13.0, ui.FACE_REGULAR),
         pad: ui.Insets.xy(12.0, 8.0),
@@ -313,14 +317,14 @@ priv fn nav_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
     if active {
         v.style(ui.Style {
             bg: .Some(rgb(C_ACCENT_SOFT)),
-            hover_bg: .Some(rgb(0x371b27)),
-            pressed_bg: .Some(rgb(0x401f2d)),
+            hover_bg: .Some(rgb(0x214631)),
+            pressed_bg: .Some(rgb(0x2a553b)),
             border: .Some(rgb(C_ACCENT_BORDER)),
             border_w: 1.0,
             color: .Some(rgb(C_ACCENT_TEXT)),
-            radius: 9.0,
-            pad: ui.Insets.xy(12.0, 10.0),
-            font: ui.Font.sized(13.5, ui.FACE_MEDIUM),
+            radius: 12.0,
+            pad: ui.Insets.all(8.0),
+            font: ui.Font.sized(18.0, ui.FACE_MEDIUM),
         })
     } else {
         v.style(ui.Style {
@@ -330,61 +334,167 @@ priv fn nav_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
             border: .Some(rgb(C_SIDEBAR)),
             border_w: 1.0,
             color: .Some(rgb(C_TEXT_SOFT)),
-            radius: 9.0,
-            pad: ui.Insets.xy(12.0, 10.0),
-            font: ui.Font.sized(13.5, ui.FACE_MEDIUM),
+            radius: 12.0,
+            pad: ui.Insets.all(8.0),
+            font: ui.Font.sized(18.0, ui.FACE_MEDIUM),
         })
     }
 }
 
-priv fn nav_item(mut v: ui.View<Msg>, key: str, title: str, page: Page, current: Page) {
+priv fn nav_item(mut v: ui.View<Msg>, key: str, icon: str, title: str, page: Page, current: Page) {
     let style = nav_style(mut v, page == current)
-    v.button_box(key, title, .Fill, .Hug, style, Msg.Nav { page })
+    v.button_box(key, icon, .Fill, .Fixed { pt: 42.0 }, style, Msg.Nav { page })
+    v.describe(0u8, title)
+    let control = ui.key("window").child("sidebar").child("nav").child(key)
+    if v.is_hovered(control) {
+        ui.kit.tooltip(mut v, "$key-tooltip", title, .Dark)
+    }
 }
 
 priv fn sidebar(s: State, mut v: ui.View<Msg>) {
     let bg = v.style(ui.Style { bg: .Some(rgb(C_SIDEBAR)) })
-    v.col("sidebar", ui.Box { style: bg, w: .Fixed { pt: 248.0 }, h: .Fill, gap: 18.0, pad: ui.Insets.all(18.0) }) { mut v =>
-        v.row("brand", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+    v.col("sidebar", ui.Box { style: bg, w: .Fixed { pt: 68.0 }, h: .Fill, gap: 10.0, pad: ui.Insets.xy(8.0, 12.0) }) { mut v =>
+        v.row("brand", ui.Box { justify: .Center, align: .Center }) { mut v =>
             let mark = v.style(ui.Style {
                 bg: .Some(rgb(C_ACCENT_SOFT)),
                 border: .Some(rgb(C_ACCENT_BORDER)),
                 border_w: 1.0,
-                radius: 9.0,
+                radius: 12.0,
             })
             v.col("mark", ui.Box {
                 style: mark,
-                w: .Fixed { pt: 32.0 },
-                h: .Fixed { pt: 32.0 },
+                w: .Fixed { pt: 42.0 },
+                h: .Fixed { pt: 42.0 },
                 align: .Center,
                 justify: .Center,
             }) { mut v =>
-                let letter = ink_semi(mut v, C_ACCENT_TEXT, 16.0)
+                let letter = ink_semi(mut v, C_ACCENT_TEXT, 20.0)
                 v.text("letter", "B", letter)
-            }
-            v.col("names", ui.Box { gap: 1.0, w: .Hug }) { mut v =>
-                v.row("logo", ui.Box { gap: 0.0, w: .Hug }) { mut v =>
-                    label_semi(mut v, "blood", "Blood", C_TEXT, 18.0)
-                    label_semi(mut v, "mc", "MC", C_ACCENT_TEXT, 18.0)
-                }
-                eyebrow(mut v, "tagline", "SERVER MANAGER")
             }
         }
         divider(mut v, "nav-divider")
-        v.col("nav", ui.Box { gap: 4.0, h: .Fill }) { mut v =>
-            nav_item(mut v, "home", "Home", .Home, s.page)
-            nav_item(mut v, "servers", "Servers", .Servers, s.page)
-            nav_item(mut v, "content", "Content", .Content, s.page)
-            nav_item(mut v, "console", "Console", .Console, s.page)
-            nav_item(mut v, "backups", "Backups", .Backups, s.page)
-            nav_item(mut v, "players", "Players", .Players, s.page)
-            nav_item(mut v, "settings", "Settings", .Settings, s.page)
+        if !s.servers.is_empty() {
+            v.col("server-icons", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                for i in 0..s.servers.len() {
+                    let active = s.selected_server == .Some(s.servers[i].directory.clone())
+                    let icon_style = nav_style(mut v, active)
+                    let initial: str = truncate_utf8(s.servers[i].name, 1)
+                    let icon = if initial.is_empty() { "S" } else { initial }
+                    v.row_ix(i, ui.Box {}) { mut v =>
+                        v.button_box(
+                            "server",
+                            icon,
+                            .Fill,
+                            .Fixed { pt: 42.0 },
+                            icon_style,
+                            Msg.OpenServerPage {
+                                directory: s.servers[i].directory.clone(),
+                                destination: .Console,
+                            },
+                        )
+                        v.describe(0u8, s.servers[i].name)
+                    }
+                }
+            }
         }
-        v.col("footer", ui.Box { gap: 8.0 }) { mut v =>
-            divider(mut v, "footer-divider")
-            v.col("footer-text", ui.Box { gap: 3.0 }) { mut v =>
-                eyebrow(mut v, "name", "BLOODMC  ·  LOCAL-FIRST")
-                label(mut v, "claim", "Servers, content and backups stay on this PC.", C_FAINT, 11.0)
+        v.col("nav", ui.Box { gap: 5.0, h: .Fill }) { mut v =>
+            nav_item(mut v, "home", "⌂", "Home", .Home, s.page)
+            nav_item(mut v, "servers", "▣", "Servers", .Servers, s.page)
+            nav_item(mut v, "content", "◇", "Content", .Content, s.page)
+            nav_item(mut v, "console", "›_", "Console", .Console, s.page)
+            nav_item(mut v, "backups", "◷", "Backups", .Backups, s.page)
+            nav_item(mut v, "players", "♙", "Players", .Players, s.page)
+            v.col("nav-spacer", ui.Box { h: .Fill }) { mut v => }
+            let settings_style = nav_style(mut v, s.page == Page.Settings)
+            v.button_box("settings", "⚙", .Fill, .Fixed { pt: 42.0 }, settings_style, Msg.Nav { page: .Settings })
+            v.describe(0u8, "Settings")
+            if v.is_hovered(ui.key("window").child("sidebar").child("nav").child("settings")) {
+                ui.kit.tooltip(mut v, "settings-tooltip", "Settings", .Dark)
+            }
+        }
+    }
+}
+
+priv fn server_hub(s: State, mut v: ui.View<Msg>) {
+    let .Some(directory) = s.selected_server.clone() else { return }
+    let .Some(profile) = find_server_profile(s.servers.view_of(), directory.clone()) else { return }
+    let panel = v.style(ui.Style {
+        bg: .Some(rgb(C_CARD)),
+        border: .Some(rgb(C_BORDER)),
+        border_w: 1.0,
+        radius: 12.0,
+        pad: ui.Insets.xy(16.0, 12.0),
+    })
+    let status_known = s.console_directory == directory
+    let is_running = status_known && s.console_running
+    let metadata_matches = s.metadata_directory == .Some(directory.clone())
+    let version = if metadata_matches && s.metadata is .Some(found) {
+        let version: str = found.minecraft_version.clone() ?? "Version unknown"
+        "${found.server_type} ${version}"
+    } else {
+        "Version not detected"
+    }
+    v.col("server-hub", ui.Box { style: panel, gap: 10.0 }) { mut v =>
+        v.row("server-header", ui.Box { justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+            v.row("identity", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                let icon = v.style(ui.Style {
+                    bg: .Some(rgb(C_ACCENT_SOFT)),
+                    border: .Some(rgb(C_ACCENT_BORDER)),
+                    border_w: 1.0,
+                    radius: 12.0,
+                    pad: ui.Insets.all(9.0),
+                })
+                v.col("server-icon", ui.Box { style: icon, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }) { mut v =>
+                    let initial: str = truncate_utf8(profile.name, 1)
+                    label_semi(mut v, "initial", if initial.is_empty() { "S" } else { initial }, C_ACCENT_TEXT, 18.0)
+                }
+                v.col("server-meta", ui.Box { gap: 2.0 }) { mut v =>
+                    label_semi(mut v, "server-name", profile.name, C_TEXT, 16.0)
+                    label(mut v, "version", version, C_MUTED, 12.5)
+                }
+                badge(
+                    mut v,
+                    "server-status",
+                    if !status_known { "Status unknown" } else if is_running { "Running" } else { "Stopped" },
+                    if is_running { C_SUCCESS } else { C_MUTED },
+                    if is_running { C_SUCCESS_SOFT } else { C_INSET },
+                    if is_running { C_SUCCESS_BORDER } else { C_BORDER },
+                )
+            }
+            if !status_known {
+                let secondary = btn_secondary(mut v)
+                v.button_styled(
+                    "open-console",
+                    "Open Console",
+                    secondary,
+                    Msg.OpenServerPage { directory: directory.clone(), destination: .Console },
+                )
+            } else if is_running {
+                let stop = btn_danger(mut v)
+                v.button_styled("stop-server", "Stop", stop, Msg.ConsoleStop { force: false })
+            } else {
+                let play = btn_primary(mut v)
+                v.button_styled("play-server", "Play", play, Msg.PlayServer { directory: directory.clone() })
+            }
+        }
+        v.row("server-tabs", ui.Box { gap: 6.0 }) { mut v =>
+            let destinations = [
+                (Page.Content, "Content", ServerDestination.Content),
+                (Page.Console, "Console", ServerDestination.Console),
+                (Page.Players, "Players", ServerDestination.Players),
+                (Page.Backups, "Backups", ServerDestination.Backups),
+            ]
+            for i in 0..destinations.len() {
+                let (page, title, destination) = destinations[i]
+                let style = if s.page == page { chip_selected(mut v) } else { chip_idle(mut v) }
+                v.row_ix(i, ui.Box {}) { mut v =>
+                    v.button_styled(
+                        "tab",
+                        title,
+                        style,
+                        Msg.OpenServerPage { directory: directory.clone(), destination },
+                    )
+                }
             }
         }
     }
@@ -428,7 +538,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let window = v.style(ui.Style { bg: .Some(rgb(C_BG)), color: .Some(rgb(C_TEXT)) })
     v.row("window", ui.Box { style: window, h: .Fill }) { mut v =>
         sidebar(s, mut v)
-        v.col("main", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.all(26.0) }) { mut v =>
+        v.col("main", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
             v.row("header", ui.Box { justify: .SpaceBetween, align: .Center, gap: 16.0 }) { mut v =>
                 v.col("titles", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
                     label_semi(mut v, "heading", page_title(s.page), C_TEXT, 24.0)
@@ -457,6 +567,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
             divider(mut v, "header-divider")
+            server_hub(s, mut v)
             if s.quitting {
                 banner(
                     mut v,
