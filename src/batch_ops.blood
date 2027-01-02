@@ -1,0 +1,112 @@
+namespace bloodmc
+
+@derive(Copy, Eq)
+pub enum BatchAction {
+    Start
+    Stop
+    Restart
+    Backup
+    CheckUpdates
+}
+
+pub struct BatchItem {
+    pub server_name: str
+    pub is_running: bool
+    pub has_eula: bool
+    pub has_port_conflict: bool
+}
+
+pub struct BatchSkip {
+    pub item: BatchItem
+    pub reasons: Vec<str>
+}
+
+pub struct BatchPlan {
+    pub action: BatchAction
+    pub eligible: Vec<BatchItem>
+    pub skipped: Vec<BatchSkip>
+    pub max_concurrent: u64
+    pub confirmation_summary: str
+}
+
+priv fn batch_action_name(action: BatchAction) -> str {
+    match action {
+        .Start => "Start",
+        .Stop => "Stop",
+        .Restart => "Restart",
+        .Backup => "Backup",
+        .CheckUpdates => "Check updates",
+    }
+}
+
+fn batch_confirmation_summary(
+    action: BatchAction,
+    eligible_count: u64,
+    skipped_count: u64,
+    max_concurrent: u64,
+) -> str {
+    let eligible_label = if eligible_count == 1 { "server" } else { "servers" }
+    let skipped_label = if skipped_count == 1 { "server" } else { "servers" }
+    "${batch_action_name(action)} ${eligible_count} ${eligible_label}; ${skipped_count} ${skipped_label} skipped; concurrency limit ${max_concurrent}."
+}
+
+/// Creates a pure action plan. A zero concurrency request becomes one when
+/// there is eligible work; otherwise concurrency is capped at eligible count.
+pub fn build_batch_plan(
+    action: BatchAction,
+    items: Vec<BatchItem>,
+    max_concurrent: u64,
+) -> BatchPlan {
+    let eligible: Vec<BatchItem> = []
+    let skipped: Vec<BatchSkip> = []
+
+    for item in items {
+        let candidate = BatchItem {
+            server_name: item.server_name.clone(),
+            is_running: item.is_running,
+            has_eula: item.has_eula,
+            has_port_conflict: item.has_port_conflict,
+        }
+        let reasons: Vec<str> = []
+        match action {
+            .Start => {
+                if item.is_running { reasons.push("already running") }
+                if !item.has_eula { reasons.push("EULA not accepted") }
+                if item.has_port_conflict { reasons.push("port conflict") }
+            },
+            .Stop => {
+                if !item.is_running { reasons.push("not running") }
+            },
+            .Restart => {
+                if !item.is_running { reasons.push("not running") }
+            },
+            .Backup | .CheckUpdates => {},
+        }
+
+        if reasons.is_empty() {
+            eligible.push(candidate)
+        } else {
+            skipped.push(BatchSkip { item: candidate, reasons })
+        }
+    }
+
+    let eligible_count = eligible.len()
+    let skipped_count = skipped.len()
+    let concurrency = if eligible_count == 0 {
+        0
+    } else if max_concurrent == 0 {
+        1
+    } else if max_concurrent > eligible_count {
+        eligible_count
+    } else {
+        max_concurrent
+    }
+
+    BatchPlan {
+        action,
+        eligible,
+        skipped,
+        max_concurrent: concurrency,
+        confirmation_summary: batch_confirmation_summary(action, eligible_count, skipped_count, concurrency),
+    }
+}
