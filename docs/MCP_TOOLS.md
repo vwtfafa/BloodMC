@@ -15,17 +15,22 @@ fixed, safe tool set:
 - `content.inventory` - installed content of a server (alias `plugin_list`)
 - `server.start`, `server.stop` - confirmed lifecycle actions for registered servers
 - `backup.create` - confirmed ZIP backup for a stopped registered server
+- `backup.list` - list ZIP backups for a registered server (alias `backup_list`)
+- `server.logs` - bounded read-only tail of `logs/latest.log` or BloodMC console log (alias `server_logs`)
+- `content.check_updates` - check managed content updates for a registered server (alias `plugin_check_updates`)
+- `server.restart` - confirmed stop/start lifecycle action for a registered server (alias `server_restart`)
 
 Action tools require `"confirm": true`. The stdio and desktop processes share a
 runtime lock; another process cannot start a second UI or MCP runtime. Server
-start/stop and backup creation are constrained to registered server directories.
+start/stop/restart and backup creation are constrained to registered server
+directories. Read-only directory tools also reject unregistered directories.
 
 stdout is reserved for JSON-RPC messages; diagnostics go to stderr. There is no generic shell,
 terminal, or arbitrary process-execution tool.
 
 ## Planned
 
-### Read-only tools
+### Read-only aliases
 
 - `server_status`, `server_logs`, `plugin_check_updates`, `backup_list`
 

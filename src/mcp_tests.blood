@@ -1,5 +1,12 @@
 namespace bloodmc
 
+priv fn mcp_test_bytes(text: str) -> Vec<u8> {
+    let bytes: [u8] = text
+    let out: Vec<u8> = []
+    for b in bytes { out.push(b) }
+    out
+}
+
 test "IMP-33 MCP actions require explicit confirmation" {
     let confirmed = std.json.object()
     confirmed.push("confirm", mcp_bool(true))
@@ -31,4 +38,96 @@ test "IMP-33 MCP action schemas require directory and confirmation" {
     assert !mcp_encode(stop).is_empty()
     let backup = mcp_backup_create_schema()
     assert !mcp_encode(backup).is_empty()
+}
+
+test "IMP-33 MCP expanded tool listing includes safe read and restart tools" {
+    assert mcp_tool_known("backup.list")
+    assert mcp_tool_known("backup_list")
+    assert mcp_tool_known("server.logs")
+    assert mcp_tool_known("server_logs")
+    assert mcp_tool_known("content.check_updates")
+    assert mcp_tool_known("plugin_check_updates")
+    assert mcp_tool_known("server.restart")
+    assert mcp_tool_known("server_restart")
+
+    assert mcp_canonical_name("backup_list") == "backup.list"
+    assert mcp_canonical_name("server_logs") == "server.logs"
+    assert mcp_canonical_name("plugin_check_updates") == "content.check_updates"
+    assert mcp_canonical_name("server_restart") == "server.restart"
+
+    let listing = mcp_encode(mcp_tools_list_result())
+    assert listing.contains("\"backup.list\"")
+    assert listing.contains("\"backup_list\"")
+    assert listing.contains("\"server.logs\"")
+    assert listing.contains("\"server_logs\"")
+    assert listing.contains("\"content.check_updates\"")
+    assert listing.contains("\"plugin_check_updates\"")
+    assert listing.contains("\"server.restart\"")
+    assert listing.contains("\"server_restart\"")
+}
+
+test "IMP-33 MCP restart confirmation is mandatory" {
+    let arguments = std.json.object()
+    arguments.push("directory", mcp_s("servers/test"))
+    let missing = try {
+        mcp_require_confirm(arguments.finish())?
+        false
+    } catch { Fail { .. } => true }
+    assert missing
+
+    let confirmed = std.json.object()
+    confirmed.push("directory", mcp_s("servers/test"))
+    confirmed.push("confirm", mcp_bool(true))
+    mcp_require_confirm(confirmed.finish())?
+}
+
+test "IMP-33 MCP server log tail is line and byte bounded" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("logs")?
+        let text = ""
+        for i in 0..205 {
+            if i > 0 { text = "$text\n" }
+            text = "${text}line-$i"
+        }
+        std.sys.Fs.write("logs/latest.log", mcp_test_bytes(text))?
+        let (tail, truncated, bytes_read) = mcp_read_bounded_tail("logs/latest.log")
+        assert tail.contains("line-204")
+        assert tail.contains("line-5")
+        assert !tail.contains("line-4\n")
+        assert truncated
+        assert bytes_read <= MCP_LOG_MAX_BYTES
+
+        let (missing_text, missing_truncated, missing_bytes) = mcp_read_bounded_tail("logs/missing.log")
+        assert missing_text.is_empty()
+        assert !missing_truncated
+        assert missing_bytes == 0
+    }
+}
+
+test "IMP-33 MCP registered directory and backup happy path" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let directory = "servers/registered"
+        std.sys.Fs.make_dir_all(directory)?
+        let directory_for_profile = data_dir()
+        std.sys.Fs.make_dir_all(directory_for_profile)?
+        let registry_path = std.path.join(directory_for_profile, "servers.json")
+        let registry = register_server_at(registry_path, "Registered", directory)?
+
+        let profile = mcp_registered_profile(directory)?
+        assert profile.id == registry.servers[0].id
+
+        let rejected = try {
+            let _ = mcp_registered_profile("servers/unregistered")?
+            false
+        } catch { Fail { .. } => true }
+        assert rejected
+
+        let backup_folder = std.path.join(backups_root(directory_for_profile), backup_folder_name(profile.id, profile.name.clone()))
+        std.sys.Fs.make_dir_all(backup_folder)?
+        std.sys.Fs.write(std.path.join(backup_folder, "manual-test.zip"), mcp_test_bytes("not-a-real-zip-but-listable"))?
+
+        let result = mcp_tool_backup_list(directory)?
+        assert result.contains("\"count\":1")
+        assert result.contains("\"file_name\":\"manual-test.zip\"")
+    }
 }
