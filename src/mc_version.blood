@@ -1,0 +1,150 @@
+namespace bloodmc.mc_version
+
+@derive(Copy, Eq)
+pub enum McVersionKind {
+    Snapshot
+    Pre
+    Rc
+    Release
+}
+
+pub struct McVersion {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+    pub kind: McVersionKind
+    pub stage_number: u64
+    pub snapshot_letter: u64
+}
+
+priv fn parse_version_digits(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return .None }
+    }
+    try { Option<u64>.Some(std.num.parse_u64(text)?) } catch { _e => .None }
+}
+
+priv fn parse_snapshot(text: str) -> Option<McVersion> {
+    if text.len() != 6 || text.byte(2) != 'w' { return .None }
+    let year = parse_version_digits("${text[0..2]}")?
+    let week = parse_version_digits("${text[3..5]}")?
+    let letter = text.byte(5)
+    if week == 0 || week > 53 || letter < 'a' || letter > 'z' { return .None }
+    .Some(McVersion {
+        major: year,
+        minor: week,
+        patch: 0,
+        kind: McVersionKind.Snapshot,
+        stage_number: 0,
+        snapshot_letter: letter.to_u64(),
+    })
+}
+
+/// Parses dotted Minecraft/Paper releases, pre-releases, release candidates,
+/// and weekly snapshots into their numeric and stage components.
+pub fn parse_mc_version(text: str) -> Option<McVersion> {
+    let cleaned = text.trim()
+    if cleaned.is_empty() { return .None }
+
+    if cleaned.len() > 2 && cleaned.byte(2) == 'w' {
+        return parse_snapshot(cleaned)
+    }
+
+    let base: str = ""
+    let suffix: str = ""
+    let split_at = cleaned.len()
+    for i in 0..cleaned.len() {
+        if cleaned.byte(i) == '-' {
+            if split_at != cleaned.len() { return .None }
+            split_at = i
+        }
+    }
+    if split_at < cleaned.len() {
+        base = "${cleaned[0..split_at]}"
+        suffix = "${cleaned[(split_at + 1)..cleaned.len()]}"
+        if suffix.is_empty() { return .None }
+    } else {
+        base = cleaned.clone()
+        suffix = ""
+    }
+
+    let segments = base.split(".")
+    if segments.len() < 2 || segments.len() > 3 { return .None }
+    let major = parse_version_digits(segments[0])?
+    let minor = parse_version_digits(segments[1])?
+    let patch = if segments.len() == 3 { parse_version_digits(segments[2])? } else { 0 }
+    if major == 0 { return .None }
+
+    let kind: McVersionKind = McVersionKind.Release
+    let stage_number: u64 = 0
+    if suffix.is_empty() {
+        kind = McVersionKind.Release
+        stage_number = 0
+    } else if suffix.starts_with("pre") {
+        kind = McVersionKind.Pre
+        stage_number = parse_version_digits("${suffix[3..suffix.len()]}")?
+    } else if suffix.starts_with("rc") {
+        kind = McVersionKind.Rc
+        stage_number = parse_version_digits("${suffix[2..suffix.len()]}")?
+    } else {
+        return .None
+    }
+
+    .Some(McVersion {
+        major,
+        minor,
+        patch,
+        kind,
+        stage_number,
+        snapshot_letter: 0,
+    })
+}
+
+priv fn version_kind_rank(kind: McVersionKind) -> u64 {
+    match kind {
+        .Snapshot => 0
+        .Pre => 1
+        .Rc => 2
+        .Release => 3
+    }
+}
+
+/// Compares numeric version components before release stage, never as strings.
+pub fn compare_mc_version(a: McVersion, b: McVersion) -> Ordering {
+    if a.major < b.major { return Ordering.Less }
+    if a.major > b.major { return Ordering.Greater }
+    if a.minor < b.minor { return Ordering.Less }
+    if a.minor > b.minor { return Ordering.Greater }
+    if a.patch < b.patch { return Ordering.Less }
+    if a.patch > b.patch { return Ordering.Greater }
+
+    let a_rank = version_kind_rank(a.kind)
+    let b_rank = version_kind_rank(b.kind)
+    if a_rank < b_rank { return Ordering.Less }
+    if a_rank > b_rank { return Ordering.Greater }
+    if a.stage_number < b.stage_number { return Ordering.Less }
+    if a.stage_number > b.stage_number { return Ordering.Greater }
+    if a.snapshot_letter < b.snapshot_letter { Ordering.Less }
+    else if a.snapshot_letter > b.snapshot_letter { Ordering.Greater }
+    else { Ordering.Equal }
+}
+
+/// Returns the recommended Java major for a parsed Minecraft version, or 0
+/// when the version is outside the known Minecraft/Paper ranges.
+pub fn recommended_java_major(v: McVersion) -> u64 {
+    if v.major >= 26 { return 25 }
+    if v.major != 1 { return 0 }
+
+    if v.minor <= 11 { return 8 }
+    if v.minor <= 16 { return 11 }
+    if v.minor == 17 { return 16 }
+    if v.minor <= 19 { return 17 }
+    if v.minor == 20 {
+        if v.patch <= 4 { return 17 }
+        return 21
+    }
+    if v.minor >= 21 { return 21 }
+    0
+}

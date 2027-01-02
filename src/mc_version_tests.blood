@@ -1,0 +1,97 @@
+namespace bloodmc.mc_version
+
+test "Minecraft versions parse numeric releases and stages" {
+    let .Some(classic) = parse_mc_version("1.20.4") else { assert false
+        return }
+    assert classic.major == 1
+    assert classic.minor == 20
+    assert classic.patch == 4
+    assert classic.kind is .Release
+
+    let .Some(short) = parse_mc_version("1.21") else { assert false
+        return }
+    assert short.patch == 0
+
+    let .Some(year_based) = parse_mc_version("26.4.1") else { assert false
+        return }
+    assert year_based.major == 26
+    assert year_based.minor == 4
+    assert year_based.patch == 1
+
+    let .Some(pre) = parse_mc_version("1.21-pre1") else { assert false
+        return }
+    assert pre.kind is .Pre
+    assert pre.stage_number == 1
+
+    let .Some(rc) = parse_mc_version("1.21.4-rc2") else { assert false
+        return }
+    assert rc.kind is .Rc
+    assert rc.stage_number == 2
+
+    let .Some(snapshot) = parse_mc_version("24w14a") else { assert false
+        return }
+    assert snapshot.kind is .Snapshot
+    assert snapshot.major == 24
+    assert snapshot.minor == 14
+    assert snapshot.snapshot_letter == 97u64
+}
+
+test "Minecraft version parser rejects malformed inputs" {
+    assert parse_mc_version("").is_none()
+    assert parse_mc_version("unknown").is_none()
+    assert parse_mc_version("1").is_none()
+    assert parse_mc_version("1.21.").is_none()
+    assert parse_mc_version("1.21.4-preview1").is_none()
+    assert parse_mc_version("1.21-rc").is_none()
+    assert parse_mc_version("24w54a").is_none()
+    assert parse_mc_version("24w14aa").is_none()
+}
+
+test "Minecraft version comparison is numeric and stage ordered" {
+    let .Some(v19) = parse_mc_version("1.9") else { assert false
+        return }
+    let .Some(v120) = parse_mc_version("1.20") else { assert false
+        return }
+    let .Some(pre) = parse_mc_version("1.21.4-pre2") else { assert false
+        return }
+    let .Some(rc) = parse_mc_version("1.21.4-rc1") else { assert false
+        return }
+    let .Some(release) = parse_mc_version("1.21.4") else { assert false
+        return }
+    assert compare_mc_version(v19, v120) == Ordering.Less
+    assert compare_mc_version(pre, rc) == Ordering.Less
+    assert compare_mc_version(rc, release) == Ordering.Less
+    assert compare_mc_version(pre, release) == Ordering.Less
+    assert compare_mc_version(release, release) == Ordering.Equal
+}
+
+test "recommended Java major follows Minecraft release thresholds" {
+    let .Some(v111) = parse_mc_version("1.11.2") else { assert false
+        return }
+    let .Some(v112) = parse_mc_version("1.12") else { assert false
+        return }
+    let .Some(v116) = parse_mc_version("1.16.5") else { assert false
+        return }
+    let .Some(v117) = parse_mc_version("1.17") else { assert false
+        return }
+    let .Some(v118) = parse_mc_version("1.18") else { assert false
+        return }
+    let .Some(v1204) = parse_mc_version("1.20.4") else { assert false
+        return }
+    let .Some(v1205) = parse_mc_version("1.20.5") else { assert false
+        return }
+    let .Some(v1214) = parse_mc_version("1.21.4") else { assert false
+        return }
+    let .Some(v2641) = parse_mc_version("26.4.1") else { assert false
+        return }
+
+    assert recommended_java_major(v111) == 8
+    assert recommended_java_major(v112) == 11
+    assert recommended_java_major(v116) == 11
+    assert recommended_java_major(v117) == 16
+    assert recommended_java_major(v118) == 17
+    assert recommended_java_major(v1204) == 17
+    assert recommended_java_major(v1205) == 21
+    assert recommended_java_major(v1214) == 21
+    assert recommended_java_major(v2641) == 25
+}
