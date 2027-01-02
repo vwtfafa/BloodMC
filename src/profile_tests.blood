@@ -76,6 +76,37 @@ test "IMP-13 copy names stay unique" {
     assert suggest_copy_name(registry, "Fresh") == "Fresh copy"
 }
 
+test "registry duplicate names and directories are case-insensitively validated" {
+    let registry = profile_registry()
+    let renamed = try { rename_profile(mut registry, 1, "creative")?
+        "" } catch { Fail { msg } => "$msg" }
+    assert renamed == "that profile name is already in use"
+    let duplicated = try { duplicate_profile(mut registry, 1, " CREATIVE ")?
+        "" } catch { Fail { msg } => "$msg" }
+    assert duplicated == "that profile name is already in use"
+    assert canonical_key("g:\\mc\\SURVIVAL") == canonical_key("G:/mc/survival")
+}
+
+test "registry JSON parser skips malformed and duplicate entries" {
+    let parsed = parse_registry_text("{\"servers\":[
+        {\"id\":1,\"name\":\"  Survival  \",\"directory\":\"G:\\\\mc\\\\survival\"},
+        {\"id\":1,\"name\":\"Duplicate id\",\"directory\":\"G:/mc/other\"},
+        {\"id\":2,\"name\":\"Duplicate directory\",\"directory\":\"g:/MC/SURVIVAL.\"},
+        {\"id\":3,\"name\":\"\",\"directory\":\"G:/mc/empty-name\"},
+        {\"id\":4,\"name\":\"Broken\",\"directory\":5},
+        {\"name\":\"Missing id\",\"directory\":\"G:/mc/missing\"}
+    ],\"next_id\":2}")?
+    assert parsed.servers.len() == 1
+    assert parsed.servers[0].id == 1
+    assert parsed.servers[0].name == "Survival"
+    assert parsed.servers[0].directory == "G:\\mc\\survival"
+    assert parsed.next_id == 2
+
+    let malformed = try { let _ = parse_registry_text("{broken")?
+        "" } catch { Fail { msg } => "$msg" }
+    assert malformed == "The server registry is invalid JSON."
+}
+
 test "IMP-13 delete confirmation requires the exact profile or folder name" {
     assert delete_confirms("Survival", "Survival")
     assert delete_confirms("Survival", "  Survival  ")

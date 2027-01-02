@@ -73,6 +73,14 @@ test "palette search is case insensitive and excludes nonmatches" {
     assert filtered.is_empty()
 }
 
+test "palette search normalizes whitespace and matches every token" {
+    let commands = default_palette_commands()
+    assert filter_palette_commands(commands.clone(), "   CONSOLE   \t backup ").is_empty()
+    assert palette_selected_action(commands.clone(), "  go   servers ", 0) == .Some(.NavServers)
+    assert palette_selected_action(commands.clone(), "\nCONTENT\tmods\n", 0) == .Some(.NavContent)
+    assert palette_score(palette_test_command(.NavSettings, "Server Console", "logs"), "server console").is_some()
+}
+
 test "palette navigation actions map to the existing pages only" {
     assert palette_page_for(.NavHome) == .Some(.Home)
     assert palette_page_for(.NavServers) == .Some(.Servers)

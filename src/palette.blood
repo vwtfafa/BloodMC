@@ -73,11 +73,46 @@ priv fn palette_find(haystack: str, query: str) -> Option<u64> {
     try { .Some(haystack.find(query)?) } catch { std.NotFound { .. } => .None }
 }
 
+priv fn palette_normalize_query(query: str) -> str {
+    let folded = lower(query.trim())
+        .replace("\t", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+    let parts: Vec<str> = []
+    for piece in folded.split(" ") {
+        let token = piece.trim()
+        if !token.is_empty() { parts.push(token.clone()) }
+    }
+    std.text.join(parts, " ")
+}
+
+priv fn palette_score_token(label: str, keywords: str, token: str) -> Option<u64> {
+    if label.starts_with(token.clone()) {
+        return .Some(label.len() - token.len())
+    }
+    match palette_find(label.clone(), token.clone()) {
+        .Some(at) => return .Some(100_000_000 + at)
+        .None => {}
+    }
+    match palette_find(keywords.clone(), token.clone()) {
+        .Some(at) => return .Some(200_000_000 + at)
+        .None => {}
+    }
+    let label_subsequence = palette_subsequence_penalty(label.clone(), token.clone())
+    let keyword_subsequence = palette_subsequence_penalty(keywords.clone(), token.clone())
+    match (label_subsequence, keyword_subsequence) {
+        (.Some(label_penalty), .Some(keyword_penalty)) =>
+            .Some(300_000_000 + if label_penalty < keyword_penalty { label_penalty } else { keyword_penalty })
+        (.Some(penalty), .None) | (.None, .Some(penalty)) => .Some(300_000_000 + penalty)
+        (.None, .None) => .None
+    }
+}
+
 /// Scores a command for case-insensitive palette search. Lower scores rank first.
 pub fn palette_score(cmd: PaletteCommand, query: str) -> Option<u64> {
-    if query.is_empty() { return .Some(0) }
+    let folded_query = palette_normalize_query(query)
+    if folded_query.is_empty() { return .Some(0) }
 
-    let folded_query = lower(query)
     let label = lower(cmd.label)
     let keywords = lower(cmd.keywords)
 
@@ -94,15 +129,34 @@ pub fn palette_score(cmd: PaletteCommand, query: str) -> Option<u64> {
         .None => {}
     }
 
-    let label_subsequence = palette_subsequence_penalty(label, folded_query)
-    let keyword_subsequence = palette_subsequence_penalty(keywords, folded_query)
-    match (label_subsequence, keyword_subsequence) {
-        (.Some(label_penalty), .Some(keyword_penalty)) => {
-            .Some(3_000_000_000 + if label_penalty < keyword_penalty { label_penalty } else { keyword_penalty })
-        }
-        (.Some(penalty), .None) | (.None, .Some(penalty)) => .Some(3_000_000_000 + penalty)
-        (.None, .None) => .None
+    let token_count: u64 = 0
+    for token in folded_query.split(" ") {
+        if !token.is_empty() { token_count += 1 }
     }
+    if token_count == 1 {
+        let label_subsequence = palette_subsequence_penalty(label.clone(), folded_query.clone())
+        let keyword_subsequence = palette_subsequence_penalty(keywords.clone(), folded_query.clone())
+        match (label_subsequence, keyword_subsequence) {
+            (.Some(label_penalty), .Some(keyword_penalty)) => {
+                let penalty = if label_penalty < keyword_penalty { label_penalty } else { keyword_penalty }
+                return .Some(3_000_000_000 + penalty)
+            }
+            (.Some(penalty), .None) | (.None, .Some(penalty)) => return .Some(3_000_000_000 + penalty)
+            (.None, .None) => return .None
+        }
+    }
+
+    let score: u64 = 0
+    for token in folded_query.split(" ") {
+        if token.is_empty() { continue }
+        token_count += 1
+        match palette_score_token(label.clone(), keywords.clone(), token.clone()) {
+            .Some(token_score) => score += token_score
+            .None => return .None
+        }
+    }
+    if token_count == 1 { return .None }
+    .Some(4_000_000_000 + score)
 }
 
 /// Returns matching commands from best to worst, preserving input order for ties.
@@ -184,6 +238,25 @@ pub fn palette_selected_action(commands: [PaletteCommand], query: str, index: u6
     if filtered.is_empty() { return .None }
     let selected = palette_clamp_index(index, filtered.len())
     .Some(filtered[selected].id)
+}
+
+/// Stable human-readable category labels for UI chrome and accessibility hints.
+pub fn palette_category_label(category: PaletteCategory) -> str {
+    match category {
+        .Navigation => "Navigation"
+        .Server => "Server"
+        .Content => "Content"
+        .Backups => "Backups"
+        .Settings => "Settings"
+    }
+}
+
+/// Returns a concise hint for a command, preferring its keyboard shortcut.
+pub fn palette_command_hint(cmd: PaletteCommand) -> str {
+    if !cmd.shortcut.is_empty() { return cmd.shortcut.clone() }
+    let keywords = cmd.keywords.trim()
+    if keywords.is_empty() { return palette_category_label(cmd.category.clone()) }
+    keywords.clone()
 }
 
 pub fn default_palette_commands() -> Vec<PaletteCommand> {
