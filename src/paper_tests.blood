@@ -1,0 +1,131 @@
+namespace bloodmc
+
+test "Paper version validation and ordering handle numeric releases and prereleases" {
+    try { validate_version("1.21.10")? }
+    try { validate_version("1.21.10-pre2")? }
+    try { validate_version("1.21.10-rc1")? }
+
+    let bad_dots = try { validate_version("1..21")?; false } catch { Fail { .. } => true }
+    let bad_suffix = try { validate_version("1.21-preview1")?; false } catch { Fail { .. } => true }
+    let bad_number = try { validate_version("1.21-rc")?; false } catch { Fail { .. } => true }
+    assert bad_dots
+    assert bad_suffix
+    assert bad_number
+
+    assert compare_versions("1.21.10", "1.21.9") == Ordering.Greater
+    assert compare_versions("1.21.10-pre2", "1.21.10-pre1") == Ordering.Greater
+    assert compare_versions("1.21.10-rc1", "1.21.10") == Ordering.Less
+}
+
+test "Paper version groups parse, deduplicate, and sort numeric versions" {
+    let versions = parse_versions(
+        "{\"versions\":{\"1.21\":[\"1.21.9\",\"1.21.10\",\"1.21.9\"],\"1.20\":[\"1.20.6\"]}}"
+    )?
+    assert versions.len() == 3
+    assert versions[0] == "1.21.10"
+    assert versions[1] == "1.21.9"
+    assert versions[2] == "1.20.6"
+}
+
+test "Paper build lists parse fields, sort by build ID, and prefer stable channel" {
+    let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let builds = parse_builds(
+        "[{\"id\":8,\"channel\":\"BETA\",\"downloads\":{\"server:default\":{\"name\":\"paper-8.jar\",\"url\":\"https://fill-data.papermc.io/files/8\",\"checksums\":{\"sha256\":\"$hash\"},\"size\":80}}},{\"id\":5,\"channel\":\"STABLE\",\"downloads\":{\"server:default\":{\"name\":\"paper-5.jar\",\"url\":\"https://fill-data.papermc.io/files/5\",\"checksums\":{\"sha256\":\"$hash\"},\"size\":50}}},{\"id\":7,\"channel\":\"stable\",\"downloads\":{\"server:default\":{\"name\":\"paper-7.jar\",\"url\":\"https://fill-data.papermc.io/files/7\",\"checksums\":{\"sha256\":\"$hash\"},\"size\":70}}}]"
+    )?
+    assert builds.len() == 3
+    assert builds[0].id == 8
+    assert builds[0].size == .Some(80)
+    assert preferred_build(builds.view_of()) == .Some(7)
+    assert latest_stable_build_id(builds.view_of()) == .Some(7)
+
+    let only_beta = parse_builds(
+        "[{\"id\":3,\"channel\":\"BETA\",\"downloads\":{\"server:default\":{\"name\":\"paper-3.jar\",\"url\":\"https://fill-data.papermc.io/files/3\",\"checksums\":{\"sha256\":\"$hash\"}}}}]"
+    )?
+    assert preferred_build(only_beta.view_of()) == .Some(3)
+    assert latest_stable_build_id(only_beta.view_of()).is_none()
+    let empty: Vec<PaperBuild> = []
+    assert preferred_build(empty.view_of()).is_none()
+}
+
+test "Paper checksum and download size validation report actionable failures" {
+    let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let valid = PaperBuild {
+        id: 1,
+        channel: "stable",
+        name: "paper.jar",
+        url: "https://fill-data.papermc.io/files/paper.jar",
+        sha256: hash.clone(),
+        size: .Some(10),
+    }
+    try { check_download(valid.clone())? }
+    try { validate_download_size(valid.size, 10)? }
+    try { validate_download_checksum(hash, hash)? }
+
+    let bad_hash = try { validate_download_checksum(hash, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")?; ""; }
+        catch { Fail { msg } => msg }
+    let bad_size = try { validate_download_size(.Some(10), 9)?; ""; }
+        catch { Fail { msg } => msg }
+    let malformed_hash = try { check_download(PaperBuild {
+        id: 1,
+        channel: "stable",
+        name: "paper.jar",
+        url: "https://fill-data.papermc.io/files/paper.jar",
+        sha256: "not-a-hash",
+        size: .None,
+    })?; ""; } catch { Fail { msg } => msg }
+    let zero_size = try { check_download(PaperBuild {
+        id: 1,
+        channel: "stable",
+        name: "paper.jar",
+        url: "https://fill-data.papermc.io/files/paper.jar",
+        sha256: hash,
+        size: .Some(0),
+    })?; ""; } catch { Fail { msg } => msg }
+
+    assert bad_hash.contains("SHA-256")
+    assert bad_size.contains("expected 10 bytes")
+    assert malformed_hash.contains("64 hexadecimal characters")
+    assert zero_size.contains("positive byte count")
+}
+
+test "Paper parser rejects malformed API shapes and invalid download metadata" {
+    let bad_json = try { let _ = parse_versions("{")?; ""; } catch { Fail { msg } => msg }
+    let missing_versions = try { let _ = parse_versions("{\"other\":{}}")?; ""; } catch { Fail { msg } => msg }
+    let bad_group = try { let _ = parse_versions("{\"versions\":{\"1.21\":\"1.21.1\"}}")?; ""; }
+        catch { Fail { msg } => msg }
+    let bad_version = try { let _ = parse_versions("{\"versions\":{\"1.21\":[\"1..21\"]}}")?; ""; }
+        catch { Fail { msg } => msg }
+    let bad_build_list = try { let _ = parse_builds("{\"builds\":[]}")?; ""; } catch { Fail { msg } => msg }
+    let incomplete_build = try { let _ = parse_builds("[{}]")?; ""; } catch { Fail { msg } => msg }
+    let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let bad_checksum = try {
+        let _ = parse_builds("[{\"id\":1,\"channel\":\"STABLE\",\"downloads\":{\"server:default\":{\"name\":\"paper.jar\",\"url\":\"https://fill-data.papermc.io/x\",\"checksums\":{\"sha256\":\"abc\"}}}}]")?
+        ""
+    } catch { Fail { msg } => msg }
+    let bad_size = try {
+        let _ = parse_builds("[{\"id\":1,\"channel\":\"STABLE\",\"downloads\":{\"server:default\":{\"name\":\"paper.jar\",\"url\":\"https://fill-data.papermc.io/x\",\"checksums\":{\"sha256\":\"$hash\"},\"size\":\"10\"}}}]")?
+        ""
+    } catch { Fail { msg } => msg }
+
+    assert bad_json.contains("not valid JSON")
+    assert missing_versions.contains("did not contain version groups")
+    assert bad_group.contains("invalid version group")
+    assert bad_version.contains("invalid Minecraft version")
+    assert bad_build_list.contains("did not return a build list")
+    assert incomplete_build.contains("numeric ID")
+    assert bad_checksum.contains("64 hexadecimal characters")
+    assert bad_size.contains("invalid size")
+}
+
+test "Paper server filenames cannot escape paths or corrupt build markers" {
+    assert safe_jar_name("paper.jar")
+    assert safe_jar_name("Paper-1.21.jar")
+    assert !safe_jar_name("../paper.jar")
+    assert !safe_jar_name("paper|1.jar")
+    assert !safe_jar_name("paper\r\nid=999.jar")
+
+    assert build_marker_text("paper.jar", 7)? == "paper.jar|7\n"
+    let invalid = try { let _ = build_marker_text("paper|7.jar", 8)?; false }
+        catch { Fail { .. } => true }
+    assert invalid
+}
